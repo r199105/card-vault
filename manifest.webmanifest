@@ -1,0 +1,17 @@
+{
+  "name": "刷卡權益管家｜個人信用卡福利與額度追蹤",
+  "short_name": "刷卡管家",
+  "description": "統整主力信用卡市區停車、機場接送、貴賓室、五星餐飲與每月回饋刷卡上限，支援 Supabase 雲端同步與離線使用。",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#F6F7FB",
+  "theme_color": "#0F172A",
+  "lang": "zh-Hant",
+  "icons": [
+    { "src": "./icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" },
+    { "src": "./icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any maskable" },
+    { "src": "./icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" }
+  ]
+}

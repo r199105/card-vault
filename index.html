@@ -1,0 +1,1523 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>刷卡權益管家｜信用卡福利＆額度追蹤</title>
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="刷卡管家" />
+  <meta name="theme-color" content="#F6F7FB" />
+  <link rel="manifest" href="./manifest.webmanifest" />
+  <link rel="apple-touch-icon" href="./apple-touch-icon.png" />
+  <link rel="icon" type="image/svg+xml" href="./icon.svg" />
+  <link rel="icon" type="image/png" sizes="192x192" href="./icon-192.png" />
+  <style>
+    :root {
+      --bg: #F6F7FB;
+      --surface: #FFFFFF;
+      --surface-soft: #EEF1F7;
+      --border: #E2E8F0;
+      --ink: #0F172A;
+      --muted: #64748B;
+      --primary: #1E3A8A;
+      --primary-soft: #EFF6FF;
+      --gold: #B45309;
+      --gold-soft: #FEF3C7;
+      --emerald: #047857;
+      --emerald-soft: #ECFDF5;
+      --rose: #BE123C;
+      --rose-soft: #FFF1F2;
+      --purple: #6D28D9;
+      --purple-soft: #F5F3FF;
+      --shadow: 0 2px 12px rgba(15, 23, 42, 0.06);
+      --radius: 16px;
+    }
+    body.dark {
+      --bg: #0B1120;
+      --surface: #151E32;
+      --surface-soft: #1E293B;
+      --border: #2B3954;
+      --ink: #F8FAFC;
+      --muted: #94A3B8;
+      --primary: #93C5FD;
+      --primary-soft: #172554;
+      --gold: #FBBF24;
+      --gold-soft: #3B270C;
+      --emerald: #34D399;
+      --emerald-soft: #064E3B;
+      --rose: #FB7185;
+      --rose-soft: #4C0519;
+      --purple: #C4B5FD;
+      --purple-soft: #2E1065;
+      --shadow: 0 4px 16px rgba(0, 0, 0, 0.4);
+    }
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+    html, body {
+      margin: 0; padding: 0; background: var(--bg); color: var(--ink);
+      font-family: -apple-system, BlinkMacSystemFont, "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", sans-serif;
+      font-size: 14.5px; line-height: 1.5; transition: background 0.2s, color 0.2s;
+    }
+    .app-shell {
+      max-width: 560px; margin: 0 auto; min-height: 100vh;
+      padding-bottom: calc(84px + env(safe-area-inset-bottom));
+    }
+    /* Topbar */
+    .topbar {
+      position: sticky; top: 0; z-index: 30;
+      background: color-mix(in srgb, var(--bg) 92%, transparent);
+      backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
+      border-bottom: 1px solid var(--border);
+      padding: calc(10px + env(safe-area-inset-top)) 14px 10px;
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    }
+    .brand { display: flex; align-items: center; gap: 8px; min-width: 0; }
+    .brand-ic {
+      width: 34px; height: 34px; border-radius: 10px;
+      background: linear-gradient(135deg, #0F172A, #1E3A8A);
+      color: #FDE68A; display: grid; place-items: center; font-size: 17px; flex-shrink: 0;
+    }
+    .brand-title { font-size: 15px; font-weight: 800; white-space: nowrap; }
+    .month-nav {
+      display: inline-flex; align-items: center; gap: 3px;
+      background: var(--surface); border: 1px solid var(--border);
+      border-radius: 999px; padding: 2px 5px; font-size: 12px; font-weight: 800;
+    }
+    .month-nav button {
+      border: none; background: transparent; color: var(--ink); cursor: pointer;
+      padding: 2px 5px; font-size: 12px; font-weight: 800;
+    }
+    .topbar-right { display: flex; align-items: center; gap: 5px; flex-shrink: 0; }
+    .icon-btn {
+      width: 32px; height: 32px; border-radius: 10px; border: 1px solid var(--border);
+      background: var(--surface); color: var(--ink); display: grid; place-items: center;
+      cursor: pointer; font-size: 14px;
+    }
+    .sync-btn {
+      height: 32px; padding: 0 9px; border-radius: 10px; border: 1px solid var(--border);
+      background: var(--surface); color: var(--muted); font-size: 12px; font-weight: 700;
+      cursor: pointer; font-family: inherit; white-space: nowrap;
+    }
+    .sync-btn.synced { background: var(--emerald-soft); color: var(--emerald); border-color: color-mix(in srgb, var(--emerald) 35%, transparent); }
+
+    /* Views & Cards */
+    .view { display: none; padding: 14px 15px 18px; animation: fadeIn 0.16s ease; }
+    .view.active { display: block; }
+    @keyframes fadeIn { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: translateY(0); } }
+
+    .card {
+      background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
+      padding: 14px 15px; box-shadow: var(--shadow); margin-bottom: 12px;
+    }
+    .card.vault-hero {
+      background: linear-gradient(135deg, #0F172A 0%, #1E3A8A 60%, #1D4ED8 100%);
+      color: #FFFFFF; border: none;
+    }
+    body.dark .card.vault-hero {
+      background: linear-gradient(135deg, #0F172A 0%, #1E293B 55%, #1E3A8A 100%);
+    }
+    .hero-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; margin-top: 10px; }
+    .hero-box {
+      background: rgba(255, 255, 255, 0.13); border: 1px solid rgba(255, 255, 255, 0.15);
+      border-radius: 12px; padding: 8px 10px; font-size: 11.5px; color: rgba(255,255,255,0.9);
+      text-align: left; cursor: pointer; font-family: inherit;
+    }
+    .hero-box b { display: block; font-size: 16px; color: #FFFFFF; margin-top: 2px; }
+
+    .sec-title {
+      font-size: 14.5px; font-weight: 800; margin: 0 0 9px;
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    }
+    .small-muted { font-size: 12px; color: var(--muted); }
+    .badge {
+      display: inline-flex; align-items: center; gap: 3px; font-size: 11.5px; font-weight: 700;
+      padding: 2px 8px; border-radius: 999px; white-space: nowrap;
+    }
+    .badge-glass { background: rgba(255,255,255,0.18); color: #FFFFFF; }
+    .badge-primary { background: var(--primary-soft); color: var(--primary); }
+    .badge-emerald { background: var(--emerald-soft); color: var(--emerald); }
+    .badge-gold { background: var(--gold-soft); color: var(--gold); }
+    .badge-rose { background: var(--rose-soft); color: var(--rose); }
+    .badge-purple { background: var(--purple-soft); color: var(--purple); }
+
+    /* Filter Pills & Scene Chips */
+    .pill-bar { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 8px; scrollbar-width: none; }
+    .pill-bar::-webkit-scrollbar { display: none; }
+    .pill {
+      flex: 0 0 auto; border: 1px solid var(--border); background: var(--surface); color: var(--ink);
+      border-radius: 999px; padding: 5px 11px; font-size: 12px; font-weight: 700;
+      cursor: pointer; font-family: inherit; white-space: nowrap;
+    }
+    .pill.active { background: var(--primary); color: #FFFFFF; border-color: var(--primary); }
+    body.dark .pill.active { background: #3B82F6; border-color: #3B82F6; color: #FFFFFF; }
+
+    /* Scene Recommendation Row */
+    .rec-row {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      padding: 10px 11px; border-radius: 12px; background: var(--surface-soft);
+      border: 1px solid var(--border); margin-bottom: 7px;
+    }
+    .rec-row.top-pick { border-left: 4px solid var(--emerald); }
+    .rec-row.capped { border-left: 4px solid var(--rose); opacity: 0.78; }
+
+    /* Quick Plan & Task Row */
+    .task-row {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      padding: 9px 0; border-bottom: 1px solid var(--border);
+    }
+    .task-row:last-child { border-bottom: none; padding-bottom: 2px; }
+
+    /* Progress Bars */
+    .prog-track { height: 8px; border-radius: 999px; background: var(--surface-soft); overflow: hidden; margin: 6px 0 4px; }
+    .prog-fill { height: 100%; border-radius: 999px; background: var(--emerald); transition: width 0.25s ease; }
+    .prog-fill.warn { background: #F59E0B; }
+    .prog-fill.over { background: #EF4444; }
+
+    /* Benefit Cards */
+    .ben-card {
+      background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
+      padding: 13px 14px; margin-bottom: 10px; box-shadow: var(--shadow);
+    }
+    .ben-actions { display: flex; align-items: center; gap: 6px; margin-top: 8px; flex-wrap: wrap; }
+    .step-btn {
+      border: 1px solid var(--border); background: var(--surface-soft); color: var(--ink);
+      border-radius: 9px; padding: 5px 10px; font-size: 12px; font-weight: 800;
+      cursor: pointer; font-family: inherit;
+    }
+    .step-btn.plus { background: var(--primary); color: #FFFFFF; border-color: var(--primary); }
+    body.dark .step-btn.plus { background: #3B82F6; border-color: #3B82F6; }
+
+    /* Realistic Credit Card Visuals */
+    .credit-card-visual {
+      border-radius: 16px; padding: 15px 16px; color: #FFFFFF; margin-bottom: 12px;
+      position: relative; overflow: hidden; box-shadow: 0 6px 18px rgba(15, 23, 42, 0.16);
+    }
+    .cc-emerald { background: linear-gradient(135deg, #065F46 0%, #0D9488 100%); }
+    .cc-crimson { background: linear-gradient(135deg, #991B1B 0%, #E11D48 100%); }
+    .cc-cathay  { background: linear-gradient(135deg, #047857 0%, #10B981 60%, #064E3B 100%); }
+    .cc-obsidian{ background: linear-gradient(135deg, #111827 0%, #374151 55%, #92400E 100%); }
+    .cc-platinum{ background: linear-gradient(135deg, #475569 0%, #94A3B8 55%, #334155 100%); }
+    .cc-premier { background: linear-gradient(135deg, #18181B 0%, #3F3F46 60%, #B91C1C 100%); }
+    .cc-eva     { background: linear-gradient(135deg, #064E3B 0%, #0F766E 65%, #B45309 100%); }
+    .cc-navy    { background: linear-gradient(135deg, #1E3A8A 0%, #2563EB 100%); }
+
+    .cc-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; }
+    .cc-bank { font-size: 11.5px; opacity: 0.88; font-weight: 700; letter-spacing: 0.04em; }
+    .cc-name { font-size: 18px; font-weight: 900; margin: 2px 0 6px; }
+    .cc-chip-bar { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 8px; }
+    .cc-footer {
+      display: flex; justify-content: space-between; align-items: center; gap: 8px;
+      margin-top: 10px; padding-top: 9px; border-top: 1px solid rgba(255,255,255,0.2);
+      font-size: 12px;
+    }
+
+    /* Forms & Buttons */
+    .form-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 8px; }
+    .inp, .sel {
+      width: 100%; padding: 8px 10px; border-radius: 10px; border: 1px solid var(--border);
+      background: var(--surface-soft); color: var(--ink); font-size: 13px; font-family: inherit;
+    }
+    .lbl { font-size: 11px; color: var(--muted); font-weight: 700; margin-bottom: 3px; display: block; }
+    .primary-btn {
+      width: 100%; border: none; background: var(--primary); color: #FFFFFF;
+      border-radius: 11px; padding: 10px 14px; font-size: 13.5px; font-weight: 800;
+      cursor: pointer; font-family: inherit;
+    }
+    body.dark .primary-btn { background: #3B82F6; }
+    .ghost-btn {
+      flex: 1; border: 1px solid var(--border); background: var(--surface-soft); color: var(--ink);
+      border-radius: 10px; padding: 8px 10px; font-size: 12.5px; font-weight: 700;
+      cursor: pointer; font-family: inherit;
+    }
+    .row-btns { display: flex; gap: 8px; margin-top: 8px; }
+    .mini-btn {
+      border: 1px solid var(--border); background: var(--surface-soft); color: var(--ink);
+      border-radius: 999px; padding: 3px 9px; font-size: 11.5px; font-weight: 700;
+      cursor: pointer; font-family: inherit;
+    }
+    .del-btn { border: none; background: transparent; color: var(--muted); cursor: pointer; font-size: 14px; padding: 2px 5px; }
+    .inline-edit {
+      margin-top: 9px; padding: 11px; border-radius: 12px; background: var(--surface-soft);
+      border: 1px dashed color-mix(in srgb, var(--primary) 40%, transparent);
+    }
+
+    /* Spend Log Items */
+    .log-row {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      padding: 9px 2px; border-bottom: 1px solid var(--border);
+    }
+    .log-row:last-child { border-bottom: none; }
+
+    /* Bottom Nav (4 Tabs) */
+    .bottom-nav {
+      position: fixed; bottom: 0; left: 50%; transform: translateX(-50%); width: 100%; max-width: 560px;
+      background: color-mix(in srgb, var(--surface) 95%, transparent);
+      backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
+      border-top: 1px solid var(--border);
+      display: grid; grid-template-columns: repeat(4, 1fr);
+      padding: 6px 6px calc(8px + env(safe-area-inset-bottom)); gap: 4px; z-index: 40;
+    }
+    .nav-btn {
+      border: none; background: transparent; color: var(--muted);
+      display: flex; flex-direction: column; align-items: center; gap: 2px;
+      padding: 6px 2px; border-radius: 12px; cursor: pointer; font-family: inherit; font-size: 11px; font-weight: 700;
+    }
+    .nav-btn .ic { font-size: 18px; line-height: 1.1; }
+    .nav-btn.active { color: var(--primary); background: var(--primary-soft); }
+
+    /* Modal & Toast */
+    .modal-bg {
+      position: fixed; inset: 0; background: rgba(15,23,42,0.65); z-index: 100;
+      display: none; align-items: center; justify-content: center; padding: 16px;
+    }
+    .modal-bg.open { display: flex; }
+    .modal-box {
+      width: 100%; max-width: 450px; background: var(--surface); border: 1px solid var(--border);
+      border-radius: 18px; padding: 18px; max-height: 88vh; overflow-y: auto;
+    }
+    details summary { cursor: pointer; font-weight: 800; font-size: 13.5px; list-style: none; display: flex; justify-content: space-between; align-items: center; }
+    details summary::-webkit-details-marker { display: none; }
+    details summary::after { content: "▾"; color: var(--muted); }
+    details[open] summary::after { content: "▴"; }
+    .toast {
+      position: fixed; bottom: 84px; left: 50%; transform: translateX(-50%);
+      background: #0F172A; color: #FFFFFF; padding: 8px 16px; border-radius: 999px;
+      font-size: 13px; font-weight: 600; z-index: 140; opacity: 0; pointer-events: none; transition: opacity 0.2s;
+      max-width: 90vw; text-align: center;
+    }
+    .toast.show { opacity: 1; }
+  </style>
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Topbar -->
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-ic">💳</div>
+        <div>
+          <div class="brand-title">刷卡權益管家</div>
+          <div class="month-nav">
+            <button id="prevMonthBtn" type="button" aria-label="上個月">◀</button>
+            <span id="currentYmLabel">2026-12</span>
+            <button id="nextMonthBtn" type="button" aria-label="下個月">▶</button>
+          </div>
+        </div>
+      </div>
+      <div class="topbar-right">
+        <button id="cloudBtn" type="button" class="sync-btn">☁️ 雲端</button>
+        <button id="themeBtn" type="button" class="icon-btn" aria-label="切換外觀">🌓</button>
+      </div>
+    </header>
+
+    <!-- View 1: Overview Dashboard -->
+    <main id="view-overview" class="view active">
+      <div class="card vault-hero">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+          <span style="font-size:12px;opacity:0.88;font-weight:700;">💎 個人信用卡權益＆額度儀表板</span>
+          <span id="ovCloudBadge" class="badge badge-glass">💾 本機體驗</span>
+        </div>
+        <div style="display:flex;justify-content:space-between;align-items:baseline;margin-top:6px;">
+          <div>
+            <div style="font-size:11.5px;opacity:0.82;">本月追蹤刷卡累計</div>
+            <div id="ovMonthSpend" style="font-size:26px;font-weight:900;line-height:1.15;">NT$ 0</div>
+          </div>
+          <div style="text-align:right;">
+            <div style="font-size:11.5px;opacity:0.82;">今年福利已回本</div>
+            <div id="ovYearSaved" style="font-size:18px;font-weight:800;color:#FDE68A;">NT$ 0</div>
+          </div>
+        </div>
+        <div class="hero-grid">
+          <button type="button" class="hero-box" data-jump="benefits" data-jcat="parking">🅿️ 本月市區停車剩<b id="ovParkingLeft">0 小時</b></button>
+          <button type="button" class="hero-box" data-jump="benefits" data-jcat="transfer">✈️ 年度機接剩餘<b id="ovTransferLeft">0 次</b></button>
+          <button type="button" class="hero-box" data-jump="benefits" data-jcat="lounge">🛋️ 貴賓室／點數剩<b id="ovLoungeLeft">0 次</b></button>
+          <button type="button" class="hero-box" data-jump="spending">📈 本月額度警戒<b id="ovCapAlerts">全部充裕</b></button>
+        </div>
+      </div>
+
+      <!-- Scene Recommender: Which Card to Swipe? -->
+      <div class="card">
+        <div class="sec-title"><span>🎯 結帳刷哪張最划算？</span><span class="small-muted">依餘額動態排序</span></div>
+        <div id="sceneBar" class="pill-bar"></div>
+        <div id="sceneResults"></div>
+      </div>
+
+      <!-- Monthly Tasks & Active Plan Quick Switcher -->
+      <div class="card">
+        <div class="sec-title"><span>⚡ 本月必做任務＆權益切換</span><span id="ovTaskBadge" class="badge badge-gold">0 / 0</span></div>
+        <div id="quickTasksBox"></div>
+      </div>
+    </main>
+
+    <!-- View 2: Benefits & Quotas (Monthly / Yearly / Always) -->
+    <main id="view-benefits" class="view">
+      <div class="card" style="padding:11px 13px;">
+        <div id="benCatBar" class="pill-bar"></div>
+        <div id="benCycleBar" class="pill-bar" style="padding-bottom:0;"></div>
+      </div>
+
+      <div class="card">
+        <details id="addBenDetails">
+          <summary>➕ 新增信用卡福利／額度項目</summary>
+          <div style="margin-top:10px;">
+            <div class="form-2">
+              <div><label class="lbl">所屬信用卡</label><select id="nbCard" class="sel"></select></div>
+              <div>
+                <label class="lbl">福利分類</label>
+                <select id="nbCat" class="sel">
+                  <option value="parking">🅿️ 市區／機場停車</option>
+                  <option value="transfer">✈️ 機場接送</option>
+                  <option value="lounge">🛋️ 機場貴賓室／通關</option>
+                  <option value="dining">🍽️ 五星餐飲／住宿</option>
+                  <option value="task">⚡ 每月任務／門檻</option>
+                  <option value="other">🎁 其他權益</option>
+                </select>
+              </div>
+            </div>
+            <div style="margin-bottom:8px;">
+              <label class="lbl">福利名稱 *</label>
+              <input id="nbTitle" class="inp" type="text" placeholder="例：市區免費停車、免費機場接送" />
+            </div>
+            <div class="form-2">
+              <div>
+                <label class="lbl">重置週期</label>
+                <select id="nbCycle" class="sel">
+                  <option value="monthly">📅 每月重置</option>
+                  <option value="yearly">📆 每年重置</option>
+                  <option value="always">♾️ 常駐／不限次</option>
+                </select>
+              </div>
+              <div><label class="lbl">週期上限（0＝不限次）</label><input id="nbQuota" class="inp" type="number" value="4" /></div>
+            </div>
+            <div class="form-2">
+              <div><label class="lbl">單位（次／小時／點／天）</label><input id="nbUnit" class="inp" type="text" value="次" /></div>
+              <div><label class="lbl">單次預估價值 NT$（算回本）</label><input id="nbVal" class="inp" type="number" value="1000" /></div>
+            </div>
+            <div style="margin-bottom:8px;">
+              <label class="lbl">使用條件／備註</label>
+              <input id="nbCond" class="inp" type="text" placeholder="例：當期任刷1筆、刷全額機票、支援嘟嘟房/聯通" />
+            </div>
+            <button id="nbAddBtn" type="button" class="primary-btn">新增福利項目</button>
+          </div>
+        </details>
+      </div>
+
+      <div id="benefitsList"></div>
+    </main>
+
+    <!-- View 3: Monthly Spending Caps Tracker -->
+    <main id="view-spending" class="view">
+      <div class="card">
+        <div class="sec-title"><span>📊 本月各卡回饋額度＆消費門檻</span><span class="small-muted" id="spMonthTag">2026-12</span></div>
+        <div id="spendCapsList"></div>
+      </div>
+
+      <div class="card">
+        <div class="sec-title"><span>➕ 記錄一筆刷卡（即時扣算額度）</span></div>
+        <div class="form-2">
+          <div><label class="lbl">刷哪張卡</label><select id="spCard" class="sel"></select></div>
+          <div><label class="lbl">消費日期</label><input id="spDate" class="inp" type="date" /></div>
+        </div>
+        <div class="form-2">
+          <div><label class="lbl">金額 (NT$) *</label><input id="spAmount" class="inp" type="number" inputmode="decimal" placeholder="例：2500" /></div>
+          <div><label class="lbl">通路／項目 *</label><input id="spTitle" class="inp" type="text" placeholder="例：Apple Pay、餐廳、機票" /></div>
+        </div>
+        <div style="margin-bottom:8px;">
+          <input id="spNote" class="inp" type="text" placeholder="備註（選填 例：CUBE 切樂饗購）" />
+        </div>
+        <button id="spAddBtn" type="button" class="primary-btn">記錄刷卡並更新餘額</button>
+      </div>
+
+      <div class="card">
+        <div class="sec-title"><span>🧾 本月刷卡＆福利使用明細</span><span id="spLogCount" class="badge badge-primary">0 筆</span></div>
+        <div id="spLogsList"></div>
+      </div>
+    </main>
+
+    <!-- View 4: Card Wallet (7 Main Cards + ROI + Add/Edit) -->
+    <main id="view-cards" class="view">
+      <div class="card">
+        <details id="addCardDetails">
+          <summary>➕ 新增一張信用卡到卡夾</summary>
+          <div style="margin-top:10px;">
+            <div class="form-2">
+              <div><label class="lbl">卡片名稱 *</label><input id="ncName" class="inp" type="text" placeholder="例：富邦 J 卡" /></div>
+              <div><label class="lbl">發卡銀行</label><input id="ncBank" class="inp" type="text" placeholder="例：台北富邦" /></div>
+            </div>
+            <div class="form-2">
+              <div><label class="lbl">年費 (NT$)</label><input id="ncFee" class="inp" type="number" value="0" /></div>
+              <div><label class="lbl">每月結帳日</label><input id="ncDay" class="inp" type="number" min="1" max="28" value="15" /></div>
+            </div>
+            <div class="form-2">
+              <div><label class="lbl">月加碼刷卡上限 (NT$，0=無上限)</label><input id="ncCap" class="inp" type="number" value="0" /></div>
+              <div><label class="lbl">主力回饋說明</label><input id="ncRate" class="inp" type="text" placeholder="例：日本 3% / 最高 6%" /></div>
+            </div>
+            <div class="form-2">
+              <div>
+                <label class="lbl">卡面色系</label>
+                <select id="ncTheme" class="sel">
+                  <option value="navy">經典深藍</option>
+                  <option value="emerald">玉山翡翠綠</option>
+                  <option value="crimson">永豐熱血紅</option>
+                  <option value="cathay">國泰清新綠</option>
+                  <option value="obsidian">黑金無限</option>
+                  <option value="platinum">白金銀灰</option>
+                  <option value="premier">黑紅理財</option>
+                  <option value="eva">長榮典雅綠</option>
+                </select>
+              </div>
+              <div><label class="lbl">目前權益方案</label><input id="ncPlan" class="inp" type="text" placeholder="選填 例：UP選 / 樂饗購" /></div>
+            </div>
+            <div style="margin-bottom:8px;">
+              <label class="lbl">適用場景（逗號分隔：行動支付,機票旅遊,五星聚餐,市區停車,百貨網購,海外消費,加油充電）</label>
+              <input id="ncBest" class="inp" type="text" placeholder="例：海外消費, 行動支付" />
+            </div>
+            <button id="ncAddBtn" type="button" class="primary-btn">加入卡夾</button>
+          </div>
+        </details>
+      </div>
+
+      <div id="cardsDeckList"></div>
+
+      <div class="card">
+        <div class="sec-title"><span>📦 資料備份與還原</span></div>
+        <div class="row-btns" style="margin-top:0;">
+          <button id="exportJsonBtn" type="button" class="ghost-btn">💾 匯出備份 (JSON)</button>
+          <button id="importJsonBtn" type="button" class="ghost-btn">📂 匯入還原</button>
+          <input id="importJsonFile" type="file" accept="application/json,.json" style="display:none;" />
+        </div>
+        <div style="text-align:center;margin-top:10px;">
+          <button id="resetSeedBtn" type="button" class="mini-btn" style="color:var(--rose);">↺ 重置為 7 張主力卡預設範本</button>
+        </div>
+      </div>
+    </main>
+
+    <!-- Bottom Nav (4 Tabs) -->
+    <nav class="bottom-nav" aria-label="主導覽列">
+      <button type="button" class="nav-btn active" data-tab="overview"><span class="ic">📊</span>總覽</button>
+      <button type="button" class="nav-btn" data-tab="benefits"><span class="ic">🅿️</span>福利</button>
+      <button type="button" class="nav-btn" data-tab="spending"><span class="ic">📈</span>額度</button>
+      <button type="button" class="nav-btn" data-tab="cards"><span class="ic">💳</span>卡夾</button>
+    </nav>
+  </div>
+
+  <!-- Supabase Cloud Modal (Shares same backend project as Travel Hub!) -->
+  <div id="cloudModal" class="modal-bg" role="dialog" aria-modal="true">
+    <div class="modal-box">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+        <span style="font-size:16px;font-weight:800;">☁️ Supabase 雲端同步（共用旅遊專案）</span>
+        <button id="cloudCloseBtn" type="button" class="icon-btn">✕</button>
+      </div>
+      <div id="cloudStatusBox" style="background:var(--surface-soft);border-radius:10px;padding:9px 11px;font-size:12.5px;margin-bottom:10px;">
+        尚未連線雲端（目前資料存於本機瀏覽器，所有功能皆可直接體驗）。
+      </div>
+      <details id="sbCfgBox" open>
+        <summary style="margin-bottom:8px;">🔧 1. Supabase 專案連線（與旅遊 App 相同）</summary>
+        <label class="lbl">Project URL（例：https://xxxx.supabase.co）</label>
+        <input id="sbUrl" class="inp" type="url" style="margin-bottom:7px;" placeholder="https://xxxx.supabase.co" />
+        <label class="lbl">Publishable / Anon Key</label>
+        <input id="sbKey" class="inp" type="password" style="margin-bottom:8px;" placeholder="eyJhbGci... 或 sb_publishable_..." />
+        <button id="sbSaveBtn" type="button" class="ghost-btn" style="width:100%;margin-bottom:10px;">💾 儲存連線設定</button>
+      </details>
+
+      <div id="authOutBox" style="padding-top:10px;border-top:1px dashed var(--border);">
+        <div style="font-size:13px;font-weight:800;margin-bottom:7px;">🔐 2. 使用原本旅遊 App 的帳號登入</div>
+        <input id="authEmail" class="inp" type="email" placeholder="Email" style="margin-bottom:7px;" />
+        <input id="authPw" class="inp" type="password" placeholder="密碼" style="margin-bottom:8px;" />
+        <button id="authLoginBtn" type="button" class="primary-btn">登入並同步信用卡資料庫</button>
+      </div>
+
+      <div id="authInBox" style="display:none;padding-top:10px;border-top:1px dashed var(--border);">
+        <div id="authUserLbl" style="font-size:13px;font-weight:800;color:var(--emerald);margin-bottom:8px;"></div>
+        <button id="cloudPullBtn" type="button" class="primary-btn">🔄 從雲端重新載入</button>
+        <div class="row-btns">
+          <button id="cloudPushBtn" type="button" class="ghost-btn">⬆️ 上傳這 7 張卡到雲端</button>
+          <button id="authLogoutBtn" type="button" class="ghost-btn" style="color:var(--rose);">登出</button>
+        </div>
+      </div>
+
+      <div style="margin-top:10px;padding-top:10px;border-top:1px dashed var(--border);">
+        <button id="forceReloadBtn" type="button" class="ghost-btn" style="width:100%;">⚡ 強制清快取並更新 App</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast"></div>
+
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <script>
+  (() => {
+    "use strict";
+
+    const STORE_KEY = "card_vault_db_v1";
+    const SB_CFG_KEY = "card_vault_sb_cfg_v1";
+    const TRAVEL_HUB_SB_KEY = "travel_hub_sb_cfg_v1"; // Auto-inherits your Travel Hub Supabase URL/Key!
+    const UI_KEY = "card_vault_ui_v1";
+
+    const SCENES = [
+      { id: "行動支付", label: "📱 行動支付" },
+      { id: "市區停車", label: "🅿️ 市區停車" },
+      { id: "機票旅遊", label: "✈️ 機票旅遊" },
+      { id: "五星聚餐", label: "🍽️ 五星聚餐" },
+      { id: "百貨網購", label: "🛍️ 百貨網購" },
+      { id: "海外消費", label: "🇯🇵 海外消費" },
+      { id: "加油充電", label: "⛽ 加油充電" }
+    ];
+    const BEN_CATS = {
+      parking: "🅿️ 停車",
+      transfer: "✈️ 機接",
+      lounge: "🛋️ 貴賓室",
+      dining: "🍽️ 餐飲住宿",
+      task: "⚡ 每月任務",
+      other: "🎁 其他"
+    };
+    const CYCLE_LABELS = { monthly: "📅 每月重置", yearly: "📆 每年重置", always: "♾️ 常駐優惠" };
+
+    // Quick plan presets for switchable cards
+    const UNI_PLANS = {
+      "簡單選 (3%)": { cap: 50000, rate: "最高 3%（加碼2% 上限1,000點）" },
+      "任意選 (3.5%)": { cap: 40000, rate: "最高 3.5%（8家加碼2.5% 上限1,000點）" },
+      "UP選 (4.5%)": { cap: 142857, rate: "最高 4.5%（加碼3.5% 上限5,000點）" }
+    };
+    const CUBE_PLANS = ["玩數位 (3%~3.3%)", "樂饗購 (3%~3.3%)", "趣旅行 (3%~3.3%)", "集精選 (3%~3.3%)", "慶生月 (高回饋)"];
+
+    function uuid() {
+      if (crypto && crypto.randomUUID) return crypto.randomUUID();
+      return "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, c => {
+        const r = (Math.random() * 16) | 0;
+        return (c === "x" ? r : (r & 0x3) | 0x8).toString(16);
+      });
+    }
+
+    function esc(s) {
+      return String(s == null ? "" : s).replace(/[&<>"']/g, m => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[m]));
+    }
+    function fmt(n) { return Math.round(Number(n) || 0).toLocaleString("zh-TW"); }
+    function toast(msg) {
+      const el = document.getElementById("toast");
+      el.textContent = msg; el.classList.add("show");
+      clearTimeout(window.__ct); window.__ct = setTimeout(() => el.classList.remove("show"), 2300);
+    }
+
+    // Build realistic seed for user's 7 main cards (100% editable!)
+    function buildSeed(ownerId = "local") {
+      const cUni = uuid(), cSport = uuid(), cCube = uuid(), cEvr = uuid(), cAmex = uuid(), cHsbc = uuid(), cEva = uuid();
+      const cards = [
+        {
+          id: cUni, owner_id: ownerId, name: "玉山 Unicard", bank: "玉山銀行", network: "VISA", theme: "emerald",
+          annual_fee: 0, statement_day: 15, active_plan: "UP選 (4.5%)", monthly_cap: 142857,
+          cap_rate: "最高 4.5%（加碼3.5% 上限5,000點）",
+          best_for: ["行動支付", "百貨網購", "海外消費", "機票旅遊"],
+          note: "玉山 Wallet 切換方案；UP 選需上月刷 3 萬＋資產 30 萬或 149 點訂閱。", sort_order: 1
+        },
+        {
+          id: cSport, owner_id: ownerId, name: "永豐 SPORT 卡", bank: "永豐銀行", network: "Mastercard", theme: "crimson",
+          annual_fee: 0, statement_day: 12, active_plan: "行動支付 5%", monthly_cap: 10000,
+          cap_rate: "Apple/Google Pay 最高 5%（加碼3% 月上限300點 ≈ 刷$10,000）",
+          best_for: ["行動支付", "百貨網購"],
+          note: "每月需透過大咖 App 達成 10,000 大卡／Apple Watch 畫圈＋永豐自扣。", sort_order: 2
+        },
+        {
+          id: cCube, owner_id: ownerId, name: "國泰 CUBE 卡", bank: "國泰世華", network: "VISA", theme: "cathay",
+          annual_fee: 0, statement_day: 10, active_plan: "樂饗購 (3%~3.3%)", monthly_cap: 0,
+          cap_rate: "Lv2 3% / Lv3 3.3% 小樹點無上限",
+          best_for: ["百貨網購", "海外消費", "加油充電", "機票旅遊"],
+          note: "每日透過 CUBE App 免費切換權益；集精選含停車／充電／加油，大額無上限主力！", sort_order: 3
+        },
+        {
+          id: cEvr, owner_id: ownerId, name: "台新 昇恆昌無限卡", bank: "台新銀行", network: "VISA", theme: "obsidian",
+          annual_fee: 25000, statement_day: 18, active_plan: "無限卡頂級權益", monthly_cap: 0,
+          cap_rate: "免稅店折扣＋最強市區停車＆機場接送",
+          best_for: ["市區停車", "機票旅遊"],
+          note: "停車神卡！當期任刷一筆即享市區每日 4 小時／每期最高 40 小時。", sort_order: 4
+        },
+        {
+          id: cAmex, owner_id: ownerId, name: "美國運通 信用白金卡", bank: "American Express", network: "AMEX", theme: "platinum",
+          annual_fee: 8500, statement_day: 20, active_plan: "五星美饌 5 折", monthly_cap: 0,
+          cap_rate: "五星自助餐 2人同行1人免費／精選餐廳 85 折",
+          best_for: ["五星聚餐", "機票旅遊"],
+          note: "年費 NT$8,500（附卡 4 張免費）；刷機票享機場外圍停車每次最高 20 天。", sort_order: 5
+        },
+        {
+          id: cHsbc, owner_id: ownerId, name: "滙豐 Premier 卓越理財", bank: "滙豐銀行", network: "Mastercard", theme: "premier",
+          annual_fee: 0, statement_day: 15, active_plan: "卓越理財專屬", monthly_cap: 0,
+          cap_rate: "旅遊點數自由兌換機接／貴賓室／環宇通關",
+          best_for: ["機票旅遊", "五星聚餐", "海外消費"],
+          note: "依卓越理財等級發放年度旅遊點數（可依實際額度點 ✏️ 調整點數上限）。", sort_order: 6
+        },
+        {
+          id: cEva, owner_id: ownerId, name: "國泰 長榮航空無限卡", bank: "國泰世華", network: "VISA", theme: "eva",
+          annual_fee: 2400, statement_day: 10, active_plan: "長榮哩程累積", monthly_cap: 20000,
+          cap_rate: "近月滿 $20,000（或三期 $60,000）解鎖機接",
+          best_for: ["機票旅遊", "海外消費"],
+          note: "買長榮機票＆海外累積哩程主力；如為極致無限卡可將機接改為 6 次、貴賓室改為 10 次。", sort_order: 7
+        }
+      ];
+
+      const benefits = [
+        // Monthly parking & tasks
+        { id: uuid(), owner_id: ownerId, card_id: cEvr, category: "parking", title: "市區免費停車（每日最高4hr）", cycle: "monthly", quota: 40, unit: "小時", est_value: 60, condition: "當期任刷1筆（嘟嘟房／台灣聯通／車麻吉／永固）", note: "每期上限 40 小時，記得停完車點 +2hr 記錄！", sort_order: 1 },
+        { id: uuid(), owner_id: ownerId, card_id: cSport, category: "task", title: "每月運動達標 10,000 大卡（大咖 App）", cycle: "monthly", quota: 1, unit: "任務", est_value: 300, condition: "需綁定永豐自扣＋大咖 App 同步運動數據", note: "沒達標就少了 1%+3% 加碼，月初優先勾選！", sort_order: 2 },
+        { id: uuid(), owner_id: ownerId, card_id: cEvr, category: "task", title: "當期任刷 1 筆解鎖市區停車", cycle: "monthly", quota: 1, unit: "任務", est_value: 0, condition: "帳單新增一般消費 > $0", note: "可刷一筆小額或保費確保次月市區停車無縫使用", sort_order: 3 },
+        { id: uuid(), owner_id: ownerId, card_id: cUni, category: "task", title: "確認玉山 Uni 本月方案（UP選／任意選）", cycle: "monthly", quota: 1, unit: "任務", est_value: 0, condition: "上月刷 3 萬＋資產 30 萬或扣 149 點升級 UP 選", note: "月底記得檢查是否需要訂閱或切換方案", sort_order: 4 },
+        // Yearly Airport Transfers
+        { id: uuid(), owner_id: ownerId, card_id: cEvr, category: "transfer", title: "免費機場接送（單程計次）", cycle: "yearly", quota: 6, unit: "次", est_value: 1400, condition: "依當年度刷機票／團費或理財門檻預約", note: "支援全鋒、格上、台灣快綫車隊", sort_order: 5 },
+        { id: uuid(), owner_id: ownerId, card_id: cEva, category: "transfer", title: "免費機場接送（無限卡 2 次）", cycle: "yearly", quota: 2, unit: "次", est_value: 1400, condition: "當月或前月消費滿 NT$20,000（或三期滿 6 萬）", note: "若是極致無限卡可按 ✏️ 改成 6 次", sort_order: 6 },
+        { id: uuid(), owner_id: ownerId, card_id: cHsbc, category: "transfer", title: "卓越理財旅遊點數（機接／貴賓室／通關）", cycle: "yearly", quota: 12, unit: "點", est_value: 1200, condition: "依滙豐卓越理財等級發放（可依實際點數編輯）", note: "可自由混搭兌換機接、貴賓室或環宇通關", sort_order: 7 },
+        // Yearly Airport Lounges
+        { id: uuid(), owner_id: ownerId, card_id: cEvr, category: "lounge", title: "機場貴賓室／環宇商務通關禮遇", cycle: "yearly", quota: 6, unit: "次", est_value: 1200, condition: "依台新當年度活動登錄與扣抵規範", note: "桃園機場環宇通關＋全球合作貴賓室", sort_order: 8 },
+        { id: uuid(), owner_id: ownerId, card_id: cEva, category: "lounge", title: "長榮貴賓室／合作貴賓室", cycle: "yearly", quota: 4, unit: "次", est_value: 1000, condition: "搭乘長榮航空或依卡等使用 U.First 額度", note: "極致無限卡可按 ✏️ 改為 10 次", sort_order: 9 },
+        // Always-on Dining & Airport Parking
+        { id: uuid(), owner_id: ownerId, card_id: cAmex, category: "dining", title: "五星飯店自助餐 2 人同行 1 人免費（5 折）", cycle: "always", quota: 0, unit: "次", est_value: 1600, condition: "台北晶華柏麗廳、美福彩匯、君悅凱菲屋等（需提前訂位）", note: "每次吃完按 +1 記錄省下金額，自動幫你算年費 NT$8,500 回本進度！", sort_order: 10 },
+        { id: uuid(), owner_id: ownerId, card_id: cAmex, category: "parking", title: "機場外圍免費停車（每次最高 20 天）", cycle: "always", quota: 0, unit: "天", est_value: 200, condition: "刷當次全額機票或 80% 團費（嘟嘟房／大鵬）", note: "不限次數，出國自駕超好用", sort_order: 11 },
+        { id: uuid(), owner_id: ownerId, card_id: cEva, category: "parking", title: "機場外圍免費停車（每次最高 30 天）", cycle: "always", quota: 0, unit: "天", est_value: 200, condition: "刷機票或團費滿額即可使用", note: "長天數出國首選", sort_order: 12 },
+        { id: uuid(), owner_id: ownerId, card_id: cEvr, category: "other", title: "昇恆昌免稅店專屬折扣", cycle: "always", quota: 0, unit: "次", est_value: 500, condition: "出示台新昇恆昌無限卡結帳", note: "出國免稅店購物直接打折", sort_order: 13 }
+      ];
+      return { cards, benefits, logs: [] };
+    }
+
+    // ---- State & Persistence ----
+    function loadUi() {
+      try { return Object.assign({ theme: "auto", tab: "overview", ym: new Date().toISOString().slice(0, 7) }, JSON.parse(localStorage.getItem(UI_KEY) || "{}")); }
+      catch (e) { return { theme: "auto", tab: "overview", ym: new Date().toISOString().slice(0, 7) }; }
+    }
+    let ui = loadUi();
+    function saveUi() { try { localStorage.setItem(UI_KEY, JSON.stringify(ui)); } catch (e) {} }
+
+    function loadStore() {
+      try {
+        const raw = localStorage.getItem(STORE_KEY);
+        if (raw) {
+          const p = JSON.parse(raw);
+          if (Array.isArray(p.cards) && p.cards.length) return p;
+        }
+      } catch (e) {}
+      const seed = buildSeed("local");
+      localStorage.setItem(STORE_KEY, JSON.stringify(seed));
+      return seed;
+    }
+    let store = loadStore();
+    function saveStore() { try { localStorage.setItem(STORE_KEY, JSON.stringify(store)); } catch (e) {} }
+
+    // Supabase Integration (auto-inherits Travel Hub Supabase URL/Key on same origin!)
+    function normalizeUrl(u) {
+      const s = (u || "").trim();
+      if (!s) return "";
+      try { return new URL(s).origin; } catch (e) { return s.replace(/\/+$/, ""); }
+    }
+    function loadSbCfg() {
+      try {
+        const own = JSON.parse(localStorage.getItem(SB_CFG_KEY) || "null");
+        if (own && own.url && own.anonKey) return own;
+        const inherited = JSON.parse(localStorage.getItem(TRAVEL_HUB_SB_KEY) || "null");
+        if (inherited && inherited.url && inherited.anonKey) return { url: normalizeUrl(inherited.url), anonKey: inherited.anonKey };
+      } catch (e) {}
+      return { url: "", anonKey: "" };
+    }
+    let sbCfg = loadSbCfg();
+    let sb = null;
+    let user = null;
+
+    function connectSb(url, key) {
+      if (url !== undefined) {
+        sbCfg = { url: normalizeUrl(url), anonKey: (key || "").trim() };
+        try { localStorage.setItem(SB_CFG_KEY, JSON.stringify(sbCfg)); } catch (e) {}
+      }
+      sb = null;
+      if (sbCfg.url && sbCfg.anonKey && window.supabase) {
+        try { sb = window.supabase.createClient(sbCfg.url, sbCfg.anonKey, { auth: { persistSession: true, autoRefreshToken: true } }); }
+        catch (e) { sb = null; }
+      }
+    }
+    function isCloud() { return !!(sb && user && navigator.onLine); }
+
+    async function cloudLoad() {
+      if (!isCloud()) return;
+      const [cRes, bRes, lRes] = await Promise.all([
+        sb.from("cc_cards").select("*").order("sort_order", { ascending: true }),
+        sb.from("cc_benefits").select("*").order("sort_order", { ascending: true }),
+        sb.from("cc_logs").select("*").order("log_date", { ascending: false }).order("created_at", { ascending: false })
+      ]);
+      for (const r of [cRes, bRes, lRes]) if (r.error) throw r.error;
+      store = { cards: cRes.data || [], benefits: bRes.data || [], logs: lRes.data || [] };
+      saveStore();
+    }
+
+    async function cloudPushAll() {
+      if (!isCloud()) throw new Error("請先登入 Supabase");
+      const uid = user.id;
+      const cards = store.cards.map(c => Object.assign({}, c, { owner_id: uid }));
+      const benefits = store.benefits.map(b => Object.assign({}, b, { owner_id: uid }));
+      const logs = store.logs.map(l => Object.assign({}, l, { owner_id: uid }));
+      if (cards.length) { const { error } = await sb.from("cc_cards").upsert(cards); if (error) throw error; }
+      if (benefits.length) { const { error } = await sb.from("cc_benefits").upsert(benefits); if (error) throw error; }
+      if (logs.length) { const { error } = await sb.from("cc_logs").upsert(logs); if (error) throw error; }
+      await cloudLoad();
+    }
+
+    async function upsertCard(c) {
+      c.owner_id = user ? user.id : "local";
+      const i = store.cards.findIndex(x => x.id === c.id);
+      if (i >= 0) store.cards[i] = c; else store.cards.push(c);
+      saveStore();
+      if (isCloud()) { const { error } = await sb.from("cc_cards").upsert(c); if (error) throw error; }
+    }
+    async function deleteCard(id) {
+      store.cards = store.cards.filter(x => x.id !== id);
+      store.benefits = store.benefits.filter(x => x.card_id !== id);
+      store.logs = store.logs.filter(x => x.card_id !== id);
+      saveStore();
+      if (isCloud()) { const { error } = await sb.from("cc_cards").delete().eq("id", id); if (error) throw error; }
+    }
+    async function upsertBenefit(b) {
+      b.owner_id = user ? user.id : "local";
+      const i = store.benefits.findIndex(x => x.id === b.id);
+      if (i >= 0) store.benefits[i] = b; else store.benefits.push(b);
+      saveStore();
+      if (isCloud()) { const { error } = await sb.from("cc_benefits").upsert(b); if (error) throw error; }
+    }
+    async function deleteBenefit(id) {
+      store.benefits = store.benefits.filter(x => x.id !== id);
+      saveStore();
+      if (isCloud()) { const { error } = await sb.from("cc_benefits").delete().eq("id", id); if (error) throw error; }
+    }
+    async function upsertLog(l) {
+      l.owner_id = user ? user.id : "local";
+      const i = store.logs.findIndex(x => x.id === l.id);
+      if (i >= 0) store.logs[i] = l; else store.logs.unshift(l);
+      saveStore();
+      if (isCloud()) { const { error } = await sb.from("cc_logs").upsert(l); if (error) throw error; }
+    }
+    async function deleteLog(id) {
+      store.logs = store.logs.filter(x => x.id !== id);
+      saveStore();
+      if (isCloud()) { const { error } = await sb.from("cc_logs").delete().eq("id", id); if (error) throw error; }
+    }
+
+    // ---- Computations ----
+    let selectedScene = "行動支付";
+    let benCatFilter = "all";
+    let benCycleFilter = "all";
+    let editingBenId = null;
+    let editingCardId = null;
+    let editingLogId = null;
+
+    function curYear() { return ui.ym.slice(0, 4); }
+    function cardById(id) { return store.cards.find(c => c.id === id) || { name: "未知卡片", bank: "" }; }
+
+    function getBenefitUsed(b) {
+      return store.logs.filter(l => {
+        if (l.log_type !== "benefit" || l.benefit_id !== b.id) return false;
+        if (b.cycle === "monthly") return l.period_ym === ui.ym;
+        if (b.cycle === "yearly") return String(l.period_ym || "").startsWith(curYear());
+        return String(l.period_ym || "").startsWith(curYear());
+      }).reduce((s, l) => s + (Number(l.amount) || 0), 0);
+    }
+
+    function getCardMonthSpend(cardId) {
+      return store.logs.filter(l => l.log_type === "spend" && l.card_id === cardId && l.period_ym === ui.ym)
+        .reduce((s, l) => s + (Number(l.amount) || 0), 0);
+    }
+
+    function getCardYearSaved(cardId) {
+      return store.logs.filter(l => l.card_id === cardId && String(l.period_ym || "").startsWith(curYear()))
+        .reduce((s, l) => s + (Number(l.saved_value) || 0), 0);
+    }
+
+    // ---- Theme & Navigation ----
+    const darkMQ = window.matchMedia ? window.matchMedia("(prefers-color-scheme: dark)") : null;
+    function applyTheme() {
+      const m = ui.theme || "auto";
+      const isDark = m === "dark" || (m === "auto" && !!(darkMQ && darkMQ.matches));
+      document.body.classList.toggle("dark", isDark);
+      document.getElementById("themeBtn").textContent = m === "auto" ? "🌓" : isDark ? "☀️" : "🌙";
+      const meta = document.querySelector('meta[name="theme-color"]');
+      if (meta) meta.setAttribute("content", isDark ? "#0B1120" : "#F6F7FB");
+    }
+    document.getElementById("themeBtn").addEventListener("click", () => {
+      const seq = ["auto", "dark", "light"];
+      ui.theme = seq[(seq.indexOf(ui.theme || "auto") + 1) % 3];
+      saveUi(); applyTheme();
+    });
+
+    function shiftMonth(delta) {
+      const [y, m] = ui.ym.split("-").map(Number);
+      const d = new Date(y, m - 1 + delta, 1);
+      ui.ym = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+      saveUi(); renderAll();
+    }
+    document.getElementById("prevMonthBtn").addEventListener("click", () => shiftMonth(-1));
+    document.getElementById("nextMonthBtn").addEventListener("click", () => shiftMonth(1));
+
+    function switchTab(tab) {
+      ui.tab = tab; saveUi();
+      document.querySelectorAll(".nav-btn").forEach(b => b.classList.toggle("active", b.dataset.tab === tab));
+      document.querySelectorAll(".view").forEach(v => v.classList.toggle("active", v.id === "view-" + tab));
+      window.scrollTo({ top: 0, behavior: "smooth" });
+      renderAll();
+    }
+    document.querySelectorAll(".nav-btn").forEach(b => b.addEventListener("click", () => switchTab(b.dataset.tab)));
+    document.querySelectorAll("[data-jump]").forEach(b => b.addEventListener("click", () => {
+      if (b.dataset.jcat) benCatFilter = b.dataset.jcat;
+      switchTab(b.dataset.jump);
+    }));
+
+    // ---- Render Overview ----
+    function renderOverview() {
+      document.getElementById("currentYmLabel").textContent = ui.ym;
+      document.getElementById("ovCloudBadge").textContent = isCloud() ? "☁️ Supabase 即時同步" : "💾 本機體驗模式";
+
+      const mSpend = store.logs.filter(l => l.log_type === "spend" && l.period_ym === ui.ym).reduce((s, l) => s + (Number(l.amount) || 0), 0);
+      const ySaved = store.logs.filter(l => String(l.period_ym || "").startsWith(curYear())).reduce((s, l) => s + (Number(l.saved_value) || 0), 0);
+      document.getElementById("ovMonthSpend").textContent = `NT$ ${fmt(mSpend)}`;
+      document.getElementById("ovYearSaved").textContent = `NT$ ${fmt(ySaved)}`;
+
+      // Summary stats
+      const parkLeft = store.benefits.filter(b => b.category === "parking" && b.cycle === "monthly" && b.quota > 0)
+        .reduce((s, b) => s + Math.max(0, b.quota - getBenefitUsed(b)), 0);
+      const transLeft = store.benefits.filter(b => b.category === "transfer" && b.quota > 0)
+        .reduce((s, b) => s + Math.max(0, b.quota - getBenefitUsed(b)), 0);
+      const loungeLeft = store.benefits.filter(b => b.category === "lounge" && b.quota > 0)
+        .reduce((s, b) => s + Math.max(0, b.quota - getBenefitUsed(b)), 0);
+      const alertCnt = store.cards.filter(c => c.monthly_cap > 0 && getCardMonthSpend(c.id) / c.monthly_cap >= 0.8).length;
+
+      document.getElementById("ovParkingLeft").textContent = `${parkLeft} 小時`;
+      document.getElementById("ovTransferLeft").textContent = `${transLeft} 次/點`;
+      document.getElementById("ovLoungeLeft").textContent = `${loungeLeft} 次`;
+      document.getElementById("ovCapAlerts").textContent = alertCnt ? `⚠️ ${alertCnt} 張快滿` : "全部充裕 ✓";
+
+      // Scene Recommender
+      const sBar = document.getElementById("sceneBar");
+      sBar.innerHTML = SCENES.map(s => `<button type="button" class="pill ${selectedScene === s.id ? "active" : ""}" data-sc="${s.id}">${s.label}</button>`).join("");
+      sBar.querySelectorAll("[data-sc]").forEach(b => b.addEventListener("click", () => { selectedScene = b.dataset.sc; renderOverview(); }));
+
+      const matched = store.cards.filter(c => Array.isArray(c.best_for) && c.best_for.includes(selectedScene))
+        .map(c => {
+          const used = getCardMonthSpend(c.id);
+          const cap = Number(c.monthly_cap) || 0;
+          const isCapped = cap > 0 && used >= cap;
+          const rem = cap > 0 ? Math.max(0, cap - used) : null;
+          return { card: c, used, cap, isCapped, rem };
+        })
+        .sort((a, b) => Number(a.isCapped) - Number(b.isCapped));
+
+      document.getElementById("sceneResults").innerHTML = matched.length ? matched.map((m, idx) => `
+        <div class="rec-row ${m.isCapped ? "capped" : idx === 0 ? "top-pick" : ""}">
+          <div style="min-width:0;flex:1;">
+            <div style="font-weight:800;font-size:14px;">
+              ${!m.isCapped && idx === 0 ? "🥇 " : ""}${esc(m.card.name)}
+              ${m.card.active_plan ? `<span class="badge badge-primary" style="font-size:10.5px;">${esc(m.card.active_plan)}</span>` : ""}
+            </div>
+            <div class="small-muted" style="margin-top:2px;">${esc(m.card.cap_rate || m.card.note)}</div>
+          </div>
+          <div style="text-align:right;flex-shrink:0;">
+            ${m.cap > 0
+              ? (m.isCapped ? `<span class="badge badge-rose">已封頂！換卡</span>` : `<div style="font-size:12px;font-weight:800;color:var(--emerald);">剩 NT$ ${fmt(m.rem)}</div><div class="small-muted">上限 ${fmt(m.cap)}</div>`)
+              : `<span class="badge badge-emerald">無上限／常駐</span>`}
+          </div>
+        </div>
+      `).join("") : `<div class="small-muted">此場景尚未設定主力卡，可至「💳 卡夾」編輯卡片適用場景。</div>`;
+
+      // Quick Monthly Tasks & Switchable Plans
+      const tasks = store.benefits.filter(b => b.category === "task");
+      const doneTasks = tasks.filter(b => getBenefitUsed(b) >= (b.quota || 1)).length;
+      document.getElementById("ovTaskBadge").textContent = `${doneTasks} / ${tasks.length} 完成`;
+
+      let tHtml = tasks.map(b => {
+        const c = cardById(b.card_id);
+        const done = getBenefitUsed(b) >= (b.quota || 1);
+        return `
+          <div class="task-row">
+            <label style="display:flex;align-items:flex-start;gap:8px;flex:1;cursor:pointer;">
+              <input type="checkbox" data-quick-task="${b.id}" ${done ? "checked" : ""} style="width:18px;height:18px;margin-top:2px;accent-color:var(--emerald);" />
+              <div>
+                <div style="font-weight:700;${done ? "text-decoration:line-through;color:var(--muted);" : ""}">${esc(c.name)}｜${esc(b.title)}</div>
+                <div class="small-muted">${esc(b.condition)}</div>
+              </div>
+            </label>
+          </div>
+        `;
+      }).join("");
+
+      // Switchers for Unicard & CUBE if present
+      const uniCard = store.cards.find(c => c.name.includes("Uni"));
+      if (uniCard) {
+        tHtml += `
+          <div class="task-row">
+            <div style="font-size:13px;font-weight:700;">🌿 玉山 Uni 本月方案</div>
+            <select class="sel" style="width:auto;padding:5px 8px;" id="quickUniPlan">
+              ${Object.keys(UNI_PLANS).map(p => `<option value="${p}" ${uniCard.active_plan === p ? "selected" : ""}>${p}</option>`).join("")}
+            </select>
+          </div>
+        `;
+      }
+      const cubeCard = store.cards.find(c => c.name.toUpperCase().includes("CUBE"));
+      if (cubeCard) {
+        tHtml += `
+          <div class="task-row">
+            <div style="font-size:13px;font-weight:700;">🧊 國泰 CUBE 今日權益</div>
+            <select class="sel" style="width:auto;padding:5px 8px;" id="quickCubePlan">
+              ${CUBE_PLANS.map(p => `<option value="${p}" ${cubeCard.active_plan === p ? "selected" : ""}>${p}</option>`).join("")}
+            </select>
+          </div>
+        `;
+      }
+      document.getElementById("quickTasksBox").innerHTML = tHtml || `<div class="small-muted">尚無每月任務。</div>`;
+
+      document.querySelectorAll("[data-quick-task]").forEach(cb => {
+        cb.addEventListener("change", async () => {
+          const b = store.benefits.find(x => x.id === cb.dataset.quickTask);
+          if (!b) return;
+          if (cb.checked) {
+            await upsertLog({ id: uuid(), card_id: b.card_id, benefit_id: b.id, log_type: "benefit", period_ym: ui.ym, log_date: `${ui.ym}-01`, amount: 1, saved_value: b.est_value || 0, title: b.title, note: "任務達標" });
+            toast("已打卡達標 ✓");
+          } else {
+            const log = store.logs.find(l => l.log_type === "benefit" && l.benefit_id === b.id && l.period_ym === ui.ym);
+            if (log) await deleteLog(log.id);
+          }
+          renderAll();
+        });
+      });
+      const uniSel = document.getElementById("quickUniPlan");
+      if (uniSel && uniCard) {
+        uniSel.addEventListener("change", async () => {
+          const p = UNI_PLANS[uniSel.value];
+          await upsertCard(Object.assign({}, uniCard, { active_plan: uniSel.value, monthly_cap: p.cap, cap_rate: p.rate }));
+          renderAll(); toast(`玉山 Uni 已切換為 ${uniSel.value}（月上限 NT$ ${fmt(p.cap)}）`);
+        });
+      }
+      const cubeSel = document.getElementById("quickCubePlan");
+      if (cubeSel && cubeCard) {
+        cubeSel.addEventListener("change", async () => {
+          await upsertCard(Object.assign({}, cubeCard, { active_plan: cubeSel.value }));
+          renderAll(); toast(`國泰 CUBE 已標記今日權益：${cubeSel.value}`);
+        });
+      }
+    }
+
+    // ---- Render Benefits & Quotas ----
+    function renderBenefits() {
+      const nbCard = document.getElementById("nbCard");
+      nbCard.innerHTML = store.cards.map(c => `<option value="${c.id}">${esc(c.name)}</option>`).join("");
+
+      const cBar = document.getElementById("benCatBar");
+      cBar.innerHTML = [["all", "全部福利"], ...Object.entries(BEN_CATS)].map(([k, v]) => `<button type="button" class="pill ${benCatFilter === k ? "active" : ""}" data-bc="${k}">${v}</button>`).join("");
+      cBar.querySelectorAll("[data-bc]").forEach(b => b.addEventListener("click", () => { benCatFilter = b.dataset.bc; renderBenefits(); }));
+
+      const cyBar = document.getElementById("benCycleBar");
+      cyBar.innerHTML = [["all", "全部週期"], ["monthly", "📅 每月重置"], ["yearly", "📆 每年重置"], ["always", "♾️ 常駐優惠"]].map(([k, v]) => `<button type="button" class="pill ${benCycleFilter === k ? "active" : ""}" data-bcy="${k}">${v}</button>`).join("");
+      cyBar.querySelectorAll("[data-bcy]").forEach(b => b.addEventListener("click", () => { benCycleFilter = b.dataset.bcy; renderBenefits(); }));
+
+      const filtered = store.benefits.filter(b => (benCatFilter === "all" || b.category === benCatFilter) && (benCycleFilter === "all" || b.cycle === benCycleFilter));
+      const box = document.getElementById("benefitsList");
+      if (!filtered.length) { box.innerHTML = `<div class="card small-muted" style="text-align:center;">此分類尚無福利項目</div>`; return; }
+
+      box.innerHTML = filtered.map(b => {
+        const c = cardById(b.card_id);
+        const used = getBenefitUsed(b);
+        const quota = Number(b.quota) || 0;
+        const pct = quota > 0 ? Math.min(100, Math.round((used / quota) * 100)) : 0;
+        const fillCls = pct >= 100 ? "over" : pct >= 80 ? "warn" : "";
+
+        if (editingBenId === b.id) {
+          return `
+            <div class="ben-card">
+              <div style="font-weight:800;font-size:13px;margin-bottom:8px;">✏️ 編輯福利項目</div>
+              <div class="form-2">
+                <select id="ebCard" class="sel">${store.cards.map(x => `<option value="${x.id}" ${b.card_id === x.id ? "selected" : ""}>${esc(x.name)}</option>`).join("")}</select>
+                <select id="ebCat" class="sel">${Object.entries(BEN_CATS).map(([k, v]) => `<option value="${k}" ${b.category === k ? "selected" : ""}>${v}</option>`).join("")}</select>
+              </div>
+              <input id="ebTitle" class="inp" type="text" value="${esc(b.title)}" style="margin-bottom:7px;" />
+              <div class="form-2">
+                <select id="ebCycle" class="sel">${Object.entries(CYCLE_LABELS).map(([k, v]) => `<option value="${k}" ${b.cycle === k ? "selected" : ""}>${v}</option>`).join("")}</select>
+                <input id="ebQuota" class="inp" type="number" value="${quota}" placeholder="上限 (0=不限)" />
+              </div>
+              <div class="form-2">
+                <input id="ebUnit" class="inp" type="text" value="${esc(b.unit)}" placeholder="單位" />
+                <input id="ebVal" class="inp" type="number" value="${b.est_value || 0}" placeholder="單次價值 NT$" />
+              </div>
+              <input id="ebCond" class="inp" type="text" value="${esc(b.condition || "")}" placeholder="門檻條件" style="margin-bottom:6px;" />
+              <input id="ebNote" class="inp" type="text" value="${esc(b.note || "")}" placeholder="備註" />
+              <div class="row-btns">
+                <button type="button" class="primary-btn" style="flex:1;" data-ben-save="${b.id}">💾 儲存</button>
+                <button type="button" class="ghost-btn" data-ben-cancel>取消</button>
+              </div>
+            </div>
+          `;
+        }
+
+        return `
+          <div class="ben-card">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:5px;">
+              <div style="display:flex;gap:5px;flex-wrap:wrap;">
+                <span class="badge badge-primary">${esc(c.name)}</span>
+                <span class="badge badge-gold">${CYCLE_LABELS[b.cycle] || ""}</span>
+              </div>
+              <div style="display:flex;gap:3px;">
+                <button type="button" class="mini-btn" data-ben-edit="${b.id}">✏️</button>
+                <button type="button" class="del-btn" data-ben-del="${b.id}">✕</button>
+              </div>
+            </div>
+            <div style="font-size:15px;font-weight:800;">${BEN_CATS[b.category] ? BEN_CATS[b.category].slice(0,2) + " " : ""}${esc(b.title)}</div>
+            ${b.condition ? `<div class="small-muted" style="margin-top:2px;">📌 ${esc(b.condition)}</div>` : ""}
+            ${quota > 0 ? `
+              <div style="display:flex;justify-content:space-between;font-size:12px;font-weight:700;margin-top:6px;">
+                <span>${b.cycle === "monthly" ? ui.ym : curYear() + "年"} 已用 ${used} / ${quota} ${esc(b.unit)}</span>
+                <span style="color:${used >= quota ? "var(--rose)" : "var(--emerald)"};">${used >= quota ? "已用完" : `剩 ${Math.max(0, quota - used)} ${esc(b.unit)}`}</span>
+              </div>
+              <div class="prog-track"><div class="prog-fill ${fillCls}" style="width:${pct}%"></div></div>
+            ` : `<div class="small-muted" style="margin-top:5px;font-weight:700;color:var(--emerald);">♾️ 不限次權益｜${curYear()} 年已使用 ${used} ${esc(b.unit)}</div>`}
+            <div class="ben-actions">
+              <button type="button" class="step-btn plus" data-use-ben="${b.id}" data-amt="1">+1 ${esc(b.unit)}</button>
+              ${b.unit === "小時" ? `<button type="button" class="step-btn plus" data-use-ben="${b.id}" data-amt="2">+2 小時</button><button type="button" class="step-btn plus" data-use-ben="${b.id}" data-amt="4">+4 小時</button>` : ""}
+              ${b.category === "dining" ? `<button type="button" class="step-btn" data-use-custom-val="${b.id}">💰 記省下金額</button>` : ""}
+              ${used > 0 ? `<button type="button" class="step-btn" data-undo-ben="${b.id}">↺ 撤銷上筆</button>` : ""}
+            </div>
+          </div>
+        `;
+      }).join("");
+
+      box.querySelectorAll("[data-use-ben]").forEach(btn => {
+        btn.addEventListener("click", async () => {
+          const b = store.benefits.find(x => x.id === btn.dataset.useBen);
+          const amt = Number(btn.dataset.amt) || 1;
+          if (!b) return;
+          const today = new Date().toISOString().slice(0, 10);
+          await upsertLog({
+            id: uuid(), card_id: b.card_id, benefit_id: b.id, log_type: "benefit",
+            period_ym: ui.ym, log_date: today.startsWith(ui.ym) ? today : `${ui.ym}-01`,
+            amount: amt, saved_value: Math.round((b.est_value || 0) * amt),
+            title: `${b.title} (+${amt}${b.unit})`, note: ""
+          });
+          renderAll(); toast(`已記錄使用 ${amt} ${b.unit} ✓`);
+        });
+      });
+      box.querySelectorAll("[data-use-custom-val]").forEach(btn => {
+        btn.addEventListener("click", async () => {
+          const b = store.benefits.find(x => x.id === btn.dataset.useCustomVal);
+          if (!b) return;
+          const v = prompt("這次聚餐大約省下多少台幣？（用於計算年費回本）", String(b.est_value || 1600));
+          if (v === null) return;
+          const saved = Math.max(0, Math.round(Number(v) || 0));
+          const place = prompt("哪一間餐廳？（選填，例：晶華柏麗廳）", "") || b.title;
+          await upsertLog({
+            id: uuid(), card_id: b.card_id, benefit_id: b.id, log_type: "benefit",
+            period_ym: ui.ym, log_date: new Date().toISOString().slice(0, 10),
+            amount: 1, saved_value: saved, title: place, note: `美饌優惠省 NT$${fmt(saved)}`
+          });
+          renderAll(); toast(`已記錄省下 NT$ ${fmt(saved)} ✓`);
+        });
+      });
+      box.querySelectorAll("[data-undo-ben]").forEach(btn => {
+        btn.addEventListener("click", async () => {
+          const b = store.benefits.find(x => x.id === btn.dataset.undoBen);
+          if (!b) return;
+          const hit = store.logs.find(l => l.log_type === "benefit" && l.benefit_id === b.id && (b.cycle === "monthly" ? l.period_ym === ui.ym : String(l.period_ym).startsWith(curYear())));
+          if (hit) { await deleteLog(hit.id); renderAll(); toast("已撤銷最近一筆使用紀錄"); }
+        });
+      });
+      box.querySelectorAll("[data-ben-edit]").forEach(b => b.addEventListener("click", () => { editingBenId = b.dataset.benEdit; renderBenefits(); }));
+      box.querySelectorAll("[data-ben-cancel]").forEach(b => b.addEventListener("click", () => { editingBenId = null; renderBenefits(); }));
+      box.querySelectorAll("[data-ben-save]").forEach(b => {
+        b.addEventListener("click", async () => {
+          const item = store.benefits.find(x => x.id === b.dataset.benSave);
+          const title = document.getElementById("ebTitle").value.trim();
+          if (!item || !title) return;
+          await upsertBenefit(Object.assign({}, item, {
+            card_id: document.getElementById("ebCard").value,
+            category: document.getElementById("ebCat").value,
+            title,
+            cycle: document.getElementById("ebCycle").value,
+            quota: Number(document.getElementById("ebQuota").value) || 0,
+            unit: document.getElementById("ebUnit").value.trim() || "次",
+            est_value: Number(document.getElementById("ebVal").value) || 0,
+            condition: document.getElementById("ebCond").value.trim(),
+            note: document.getElementById("ebNote").value.trim()
+          }));
+          editingBenId = null; renderAll(); toast("已更新福利項目 ✓");
+        });
+      });
+      box.querySelectorAll("[data-ben-del]").forEach(b => {
+        b.addEventListener("click", async () => {
+          if (!confirm("確定刪除此福利項目？")) return;
+          await deleteBenefit(b.dataset.benDel); renderAll(); toast("已刪除福利");
+        });
+      });
+    }
+
+    document.getElementById("nbAddBtn").addEventListener("click", async () => {
+      const title = document.getElementById("nbTitle").value.trim();
+      if (!title) { toast("請輸入福利名稱"); return; }
+      await upsertBenefit({
+        id: uuid(), card_id: document.getElementById("nbCard").value,
+        category: document.getElementById("nbCat").value, title,
+        cycle: document.getElementById("nbCycle").value,
+        quota: Number(document.getElementById("nbQuota").value) || 0,
+        unit: document.getElementById("nbUnit").value.trim() || "次",
+        est_value: Number(document.getElementById("nbVal").value) || 0,
+        condition: document.getElementById("nbCond").value.trim(), note: "",
+        sort_order: store.benefits.length + 1
+      });
+      document.getElementById("nbTitle").value = ""; document.getElementById("nbCond").value = "";
+      document.getElementById("addBenDetails").open = false;
+      renderAll(); toast("已新增福利項目 ✓");
+    });
+
+    // ---- Render Spending Caps & Logs ----
+    function renderSpending() {
+      document.getElementById("spMonthTag").textContent = ui.ym;
+      const spCard = document.getElementById("spCard");
+      const prev = spCard.value;
+      spCard.innerHTML = store.cards.map(c => `<option value="${c.id}">${esc(c.name)}</option>`).join("");
+      if (prev) spCard.value = prev;
+      const spDate = document.getElementById("spDate");
+      if (!spDate.value || !spDate.value.startsWith(ui.ym)) {
+        const today = new Date().toISOString().slice(0, 10);
+        spDate.value = today.startsWith(ui.ym) ? today : `${ui.ym}-01`;
+      }
+
+      const capCards = store.cards.filter(c => c.monthly_cap > 0 || getCardMonthSpend(c.id) > 0);
+      document.getElementById("spendCapsList").innerHTML = capCards.map(c => {
+        const used = getCardMonthSpend(c.id);
+        const cap = Number(c.monthly_cap) || 0;
+        const pct = cap > 0 ? Math.min(100, Math.round((used / cap) * 100)) : 0;
+        const cls = pct >= 100 ? "over" : pct >= 80 ? "warn" : "";
+        return `
+          <div style="margin-bottom:12px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;font-size:13px;">
+              <b>${esc(c.name)} <span class="small-muted">${c.active_plan ? `(${esc(c.active_plan)})` : ""}</span></b>
+              <span style="font-weight:800;color:${pct >= 100 ? "var(--rose)" : "var(--ink)"};">
+                NT$ ${fmt(used)}${cap > 0 ? ` / ${fmt(cap)} (${pct}%)` : "（無上限）"}
+              </span>
+            </div>
+            ${cap > 0 ? `<div class="prog-track"><div class="prog-fill ${cls}" style="width:${pct}%"></div></div>` : ""}
+            <div class="small-muted">${cap > 0 ? (used >= cap ? "⚠️ 本月加碼額度已滿，建議改刷國泰 CUBE 或玉山 Uni！" : `本月還可刷 NT$ ${fmt(cap - used)}｜${esc(c.cap_rate)}`) : esc(c.cap_rate)}</div>
+          </div>
+        `;
+      }).join("") || `<div class="small-muted">尚無設定額度卡片。</div>`;
+
+      const monthLogs = store.logs.filter(l => l.period_ym === ui.ym);
+      document.getElementById("spLogCount").textContent = `${monthLogs.length} 筆`;
+      const logsEl = document.getElementById("spLogsList");
+      if (!monthLogs.length) {
+        logsEl.innerHTML = `<div class="small-muted" style="text-align:center;padding:14px;">本月尚無刷卡或福利使用紀錄。</div>`;
+        return;
+      }
+      logsEl.innerHTML = monthLogs.map(l => {
+        const c = cardById(l.card_id);
+        if (editingLogId === l.id) {
+          return `
+            <div class="inline-edit">
+              <div class="form-2">
+                <select id="elCard" class="sel">${store.cards.map(x => `<option value="${x.id}" ${l.card_id === x.id ? "selected" : ""}>${esc(x.name)}</option>`).join("")}</select>
+                <input id="elDate" class="inp" type="date" value="${esc(l.log_date)}" />
+              </div>
+              <div class="form-2">
+                <input id="elTitle" class="inp" type="text" value="${esc(l.title)}" />
+                <input id="elAmt" class="inp" type="number" value="${l.amount}" />
+              </div>
+              <input id="elNote" class="inp" type="text" value="${esc(l.note || "")}" placeholder="備註" />
+              <div class="row-btns">
+                <button type="button" class="primary-btn" style="flex:1;" data-log-save="${l.id}">💾 儲存</button>
+                <button type="button" class="ghost-btn" data-log-cancel>取消</button>
+              </div>
+            </div>
+          `;
+        }
+        return `
+          <div class="log-row">
+            <div style="min-width:0;flex:1;">
+              <div style="font-weight:700;font-size:13.5px;">${l.log_type === "spend" ? "💳" : "🎁"} ${esc(l.title)}</div>
+              <div class="small-muted">${esc(l.log_date)}・${esc(c.name)}${l.note ? "・" + esc(l.note) : ""}</div>
+            </div>
+            <div style="display:flex;align-items:center;gap:4px;flex-shrink:0;">
+              <div style="text-align:right;">
+                <div style="font-weight:800;font-size:13.5px;">${l.log_type === "spend" ? `NT$ ${fmt(l.amount)}` : `使用 ${l.amount}`}</div>
+                ${l.saved_value > 0 ? `<div style="font-size:11px;color:var(--emerald);">省 NT$${fmt(l.saved_value)}</div>` : ""}
+              </div>
+              <button type="button" class="del-btn" data-log-edit="${l.id}">✏️</button>
+              <button type="button" class="del-btn" data-log-del="${l.id}">✕</button>
+            </div>
+          </div>
+        `;
+      }).join("");
+
+      logsEl.querySelectorAll("[data-log-edit]").forEach(b => b.addEventListener("click", () => { editingLogId = b.dataset.logEdit; renderSpending(); }));
+      logsEl.querySelectorAll("[data-log-cancel]").forEach(b => b.addEventListener("click", () => { editingLogId = null; renderSpending(); }));
+      logsEl.querySelectorAll("[data-log-save]").forEach(b => {
+        b.addEventListener("click", async () => {
+          const item = store.logs.find(x => x.id === b.dataset.logSave);
+          if (!item) return;
+          const dt = document.getElementById("elDate").value || item.log_date;
+          await upsertLog(Object.assign({}, item, {
+            card_id: document.getElementById("elCard").value,
+            log_date: dt, period_ym: dt.slice(0, 7),
+            title: document.getElementById("elTitle").value.trim() || item.title,
+            amount: Number(document.getElementById("elAmt").value) || 0,
+            note: document.getElementById("elNote").value.trim()
+          }));
+          editingLogId = null; renderAll(); toast("已更新紀錄 ✓");
+        });
+      });
+      logsEl.querySelectorAll("[data-log-del]").forEach(b => {
+        b.addEventListener("click", async () => { await deleteLog(b.dataset.logDel); renderAll(); toast("已刪除紀錄"); });
+      });
+    }
+
+    document.getElementById("spAddBtn").addEventListener("click", async () => {
+      const amt = parseFloat(document.getElementById("spAmount").value);
+      const title = document.getElementById("spTitle").value.trim();
+      if (!title || isNaN(amt) || amt <= 0) { toast("請輸入項目名稱與金額"); return; }
+      const dt = document.getElementById("spDate").value || `${ui.ym}-01`;
+      await upsertLog({
+        id: uuid(), card_id: document.getElementById("spCard").value, benefit_id: null,
+        log_type: "spend", period_ym: dt.slice(0, 7), log_date: dt,
+        amount: amt, saved_value: 0, title, note: document.getElementById("spNote").value.trim()
+      });
+      document.getElementById("spAmount").value = ""; document.getElementById("spTitle").value = ""; document.getElementById("spNote").value = "";
+      renderAll(); toast("已記錄刷卡並更新額度 ✓");
+    });
+
+    // ---- Render Card Deck ----
+    function renderCardsDeck() {
+      const box = document.getElementById("cardsDeckList");
+      box.innerHTML = store.cards.map(c => {
+        const bens = store.benefits.filter(b => b.card_id === c.id);
+        const ySaved = getCardYearSaved(c.id);
+        const roiPct = c.annual_fee > 0 ? Math.round((ySaved / c.annual_fee) * 100) : null;
+
+        if (editingCardId === c.id) {
+          return `
+            <div class="card">
+              <div style="font-weight:800;margin-bottom:8px;">✏️ 編輯「${esc(c.name)}」</div>
+              <div class="form-2">
+                <input id="ecName" class="inp" type="text" value="${esc(c.name)}" />
+                <input id="ecBank" class="inp" type="text" value="${esc(c.bank)}" />
+              </div>
+              <div class="form-2">
+                <div><label class="lbl">年費 NT$</label><input id="ecFee" class="inp" type="number" value="${c.annual_fee || 0}" /></div>
+                <div><label class="lbl">結帳日</label><input id="ecDay" class="inp" type="number" value="${c.statement_day || 15}" /></div>
+              </div>
+              <div class="form-2">
+                <div><label class="lbl">月加碼刷卡上限 NT$</label><input id="ecCap" class="inp" type="number" value="${c.monthly_cap || 0}" /></div>
+                <div><label class="lbl">目前方案</label><input id="ecPlan" class="inp" type="text" value="${esc(c.active_plan || "")}" /></div>
+              </div>
+              <input id="ecRate" class="inp" type="text" value="${esc(c.cap_rate || "")}" placeholder="回饋說明" style="margin-bottom:6px;" />
+              <input id="ecBest" class="inp" type="text" value="${esc((c.best_for || []).join(", "))}" placeholder="適用場景（逗號分隔）" style="margin-bottom:6px;" />
+              <input id="ecNote" class="inp" type="text" value="${esc(c.note || "")}" placeholder="備註" />
+              <div class="row-btns">
+                <button type="button" class="primary-btn" style="flex:1;" data-c-save="${c.id}">💾 儲存</button>
+                <button type="button" class="ghost-btn" data-c-cancel>取消</button>
+              </div>
+            </div>
+          `;
+        }
+
+        return `
+          <div class="credit-card-visual cc-${esc(c.theme || "navy")}">
+            <div class="cc-top">
+              <div>
+                <div class="cc-bank">${esc(c.bank)} ・ 結帳日每月 ${c.statement_day || 15} 日</div>
+                <div class="cc-name">${esc(c.name)}</div>
+              </div>
+              <div style="display:flex;gap:5px;">
+                <button type="button" class="badge badge-glass" style="border:none;cursor:pointer;" data-c-edit="${c.id}">✏️ 編輯</button>
+                <button type="button" class="badge badge-glass" style="border:none;cursor:pointer;" data-c-del="${c.id}">✕</button>
+              </div>
+            </div>
+            <div style="font-size:12.5px;opacity:0.93;">${esc(c.cap_rate || "")}</div>
+            <div class="cc-chip-bar">
+              ${c.active_plan ? `<span class="badge badge-glass">✨ ${esc(c.active_plan)}</span>` : ""}
+              ${(c.best_for || []).map(t => `<span class="badge badge-glass">#${esc(t)}</span>`).join("")}
+            </div>
+            <div class="cc-footer">
+              <span>${c.annual_fee > 0 ? `年費 NT$${fmt(c.annual_fee)}（已回本 ${roiPct}%）` : "免年費／達檻免年費"}</span>
+              <span>共 ${bens.length} 項福利</span>
+            </div>
+          </div>
+        `;
+      }).join("");
+
+      box.querySelectorAll("[data-c-edit]").forEach(b => b.addEventListener("click", () => { editingCardId = b.dataset.cEdit; renderCardsDeck(); }));
+      box.querySelectorAll("[data-c-cancel]").forEach(b => b.addEventListener("click", () => { editingCardId = null; renderCardsDeck(); }));
+      box.querySelectorAll("[data-c-save]").forEach(b => {
+        b.addEventListener("click", async () => {
+          const item = store.cards.find(x => x.id === b.dataset.cSave);
+          if (!item) return;
+          await upsertCard(Object.assign({}, item, {
+            name: document.getElementById("ecName").value.trim() || item.name,
+            bank: document.getElementById("ecBank").value.trim(),
+            annual_fee: Number(document.getElementById("ecFee").value) || 0,
+            statement_day: Number(document.getElementById("ecDay").value) || 15,
+            monthly_cap: Number(document.getElementById("ecCap").value) || 0,
+            active_plan: document.getElementById("ecPlan").value.trim(),
+            cap_rate: document.getElementById("ecRate").value.trim(),
+            best_for: document.getElementById("ecBest").value.split(/[,，]/).map(s => s.trim()).filter(Boolean),
+            note: document.getElementById("ecNote").value.trim()
+          }));
+          editingCardId = null; renderAll(); toast("已更新卡片資訊 ✓");
+        });
+      });
+      box.querySelectorAll("[data-c-del]").forEach(b => {
+        b.addEventListener("click", async () => {
+          if (!confirm("確定刪除這張卡及其福利與紀錄嗎？")) return;
+          await deleteCard(b.dataset.cDel); renderAll(); toast("已刪除卡片");
+        });
+      });
+    }
+
+    document.getElementById("ncAddBtn").addEventListener("click", async () => {
+      const name = document.getElementById("ncName").value.trim();
+      if (!name) { toast("請輸入卡片名稱"); return; }
+      await upsertCard({
+        id: uuid(), name, bank: document.getElementById("ncBank").value.trim(),
+        network: "VISA", theme: document.getElementById("ncTheme").value,
+        annual_fee: Number(document.getElementById("ncFee").value) || 0,
+        statement_day: Number(document.getElementById("ncDay").value) || 15,
+        active_plan: document.getElementById("ncPlan").value.trim(),
+        monthly_cap: Number(document.getElementById("ncCap").value) || 0,
+        cap_rate: document.getElementById("ncRate").value.trim(),
+        best_for: document.getElementById("ncBest").value.split(/[,，]/).map(s => s.trim()).filter(Boolean),
+        note: "", sort_order: store.cards.length + 1
+      });
+      ["ncName", "ncBank", "ncRate", "ncPlan", "ncBest"].forEach(id => { document.getElementById(id).value = ""; });
+      document.getElementById("addCardDetails").open = false;
+      renderAll(); toast("已新增信用卡 ✓");
+    });
+
+    // ---- Cloud Auth Modal ----
+    const cloudModal = document.getElementById("cloudModal");
+    function updateCloudUi() {
+      const btn = document.getElementById("cloudBtn");
+      const box = document.getElementById("cloudStatusBox");
+      btn.className = "sync-btn";
+      if (user) {
+        btn.classList.add("synced"); btn.textContent = "☁️✓";
+        box.textContent = "已連線 Supabase 雲端信用卡資料庫 ✓";
+        document.getElementById("authUserLbl").textContent = `👤 ${user.email}`;
+        document.getElementById("authOutBox").style.display = "none";
+        document.getElementById("authInBox").style.display = "block";
+        document.getElementById("sbCfgBox").open = false;
+      } else {
+        btn.textContent = sbCfg.url ? "☁️ 登入" : "☁️ 雲端";
+        box.textContent = sbCfg.url ? "已偵測到 Supabase 專案連線，請用旅遊 App 的同組帳號登入！" : "尚未設定 Supabase 連線（可沿用旅遊專案的 URL 與 Key）。";
+        document.getElementById("authOutBox").style.display = "block";
+        document.getElementById("authInBox").style.display = "none";
+        document.getElementById("sbCfgBox").open = !sbCfg.url;
+      }
+    }
+    document.getElementById("cloudBtn").addEventListener("click", () => {
+      document.getElementById("sbUrl").value = sbCfg.url || "";
+      document.getElementById("sbKey").value = sbCfg.anonKey || "";
+      updateCloudUi(); cloudModal.classList.add("open");
+    });
+    document.getElementById("cloudCloseBtn").addEventListener("click", () => cloudModal.classList.remove("open"));
+    cloudModal.addEventListener("click", e => { if (e.target === cloudModal) cloudModal.classList.remove("open"); });
+
+    document.getElementById("sbSaveBtn").addEventListener("click", () => {
+      connectSb(document.getElementById("sbUrl").value, document.getElementById("sbKey").value);
+      updateCloudUi(); toast("已儲存 Supabase 連線 ✓");
+    });
+    document.getElementById("authLoginBtn").addEventListener("click", async () => {
+      if (!sb) connectSb(document.getElementById("sbUrl").value, document.getElementById("sbKey").value);
+      if (!sb) { toast("請先填寫 Supabase URL 與 Key"); return; }
+      try {
+        const { data, error } = await sb.auth.signInWithPassword({
+          email: document.getElementById("authEmail").value.trim(),
+          password: document.getElementById("authPw").value
+        });
+        if (error) throw error;
+        user = data.user;
+        await cloudLoad();
+        if (!store.cards.length) {
+          store = buildSeed(user.id);
+          await cloudPushAll();
+          toast("登入成功！已自動為你把 7 張主力卡建入 Supabase 雲端 ✓");
+        } else {
+          toast("登入並同步成功 ✓");
+        }
+        updateCloudUi(); renderAll(); cloudModal.classList.remove("open");
+      } catch (err) {
+        document.getElementById("cloudStatusBox").textContent = `❌ ${err.message || err}`;
+        toast("失敗：" + (err.message || err));
+      }
+    });
+    document.getElementById("cloudPullBtn").addEventListener("click", async () => {
+      try { await cloudLoad(); renderAll(); cloudModal.classList.remove("open"); toast("已載入雲端最新資料 ✓"); }
+      catch (err) { document.getElementById("cloudStatusBox").textContent = `❌ ${err.message || err}`; }
+    });
+    document.getElementById("cloudPushBtn").addEventListener("click", async () => {
+      try { await cloudPushAll(); renderAll(); cloudModal.classList.remove("open"); toast("已將本機卡片與紀錄上傳至雲端 ✓"); }
+      catch (err) { document.getElementById("cloudStatusBox").textContent = `❌ ${err.message || err}`; }
+    });
+    document.getElementById("authLogoutBtn").addEventListener("click", async () => {
+      if (sb) await sb.auth.signOut();
+      user = null; updateCloudUi(); renderAll(); cloudModal.classList.remove("open"); toast("已登出");
+    });
+    document.getElementById("forceReloadBtn").addEventListener("click", async () => {
+      if ("caches" in window) { const ks = await caches.keys(); await Promise.all(ks.map(k => caches.delete(k))); }
+      if ("serviceWorker" in navigator) { const rs = await navigator.serviceWorker.getRegistrations(); await Promise.all(rs.map(r => r.unregister())); }
+      window.location.href = `${window.location.pathname}?r=${Date.now()}`;
+    });
+
+    // ---- Backup & Reset ----
+    document.getElementById("exportJsonBtn").addEventListener("click", () => {
+      const blob = new Blob([JSON.stringify({ version: 1, store }, null, 2)], { type: "application/json" });
+      const a = document.createElement("a"); a.href = URL.createObjectURL(blob);
+      a.download = `card_vault_backup_${ui.ym}.json`; a.click(); URL.revokeObjectURL(a.href);
+      toast("已匯出 JSON 備份 ✓");
+    });
+    const impEl = document.getElementById("importJsonFile");
+    document.getElementById("importJsonBtn").addEventListener("click", () => impEl.click());
+    impEl.addEventListener("change", () => {
+      const f = impEl.files && impEl.files[0]; if (!f) return;
+      const r = new FileReader();
+      r.onload = async () => {
+        try {
+          const p = JSON.parse(r.result);
+          const s = p.store || p;
+          if (!Array.isArray(s.cards)) throw new Error("格式錯誤");
+          store = s; saveStore();
+          if (isCloud()) await cloudPushAll();
+          renderAll(); toast("已還原備份 ✓");
+        } catch (e) { toast("匯入失敗：" + e.message); }
+        finally { impEl.value = ""; }
+      };
+      r.readAsText(f);
+    });
+    document.getElementById("resetSeedBtn").addEventListener("click", async () => {
+      if (!confirm("確定重置為預設的 7 張主力卡資料嗎？")) return;
+      store = buildSeed(user ? user.id : "local"); saveStore();
+      if (isCloud()) await cloudPushAll();
+      renderAll(); toast("已重置為 7 張主力卡範本 ✓");
+    });
+
+    function renderAll() {
+      updateCloudUi();
+      renderOverview();
+      renderBenefits();
+      renderSpending();
+      renderCardsDeck();
+    }
+
+    if ("serviceWorker" in navigator) {
+      window.addEventListener("load", () => navigator.serviceWorker.register("./sw.js", { updateViaCache: "none" }).catch(() => {}));
+    }
+
+    async function boot() {
+      applyTheme();
+      connectSb();
+      if (sb) {
+        try {
+          const { data } = await sb.auth.getSession();
+          user = data && data.session ? data.session.user : null;
+          if (user) await cloudLoad();
+        } catch (e) {}
+      }
+      renderAll();
+      switchTab(ui.tab || "overview");
+    }
+    boot();
+  })();
+  </script>
+</body>
+</html>
