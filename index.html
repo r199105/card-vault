@@ -254,10 +254,41 @@
       background: var(--surface); border: 1px solid var(--border); border-radius: 13px;
       padding: 4px; margin-bottom: 12px;
     }
+    .seg-tabs.cols-5 {
+      display: grid; grid-template-columns: repeat(5, 1fr); gap: 3px;
+    }
     .seg-btn {
       border: none; background: transparent; color: var(--muted); border-radius: 9px;
-      padding: 7px 4px; font-size: 12px; font-weight: 800; cursor: pointer; font-family: inherit;
+      padding: 7px 3px; font-size: 11.5px; font-weight: 800; cursor: pointer; font-family: inherit;
+      white-space: nowrap;
     }
+    .alloc-bar {
+      display: flex; height: 8px; border-radius: 999px; overflow: hidden;
+      background: rgba(255,255,255,0.16); margin: 8px 0 6px; gap: 2px;
+    }
+    .lot-drawer {
+      margin: 4px 0 10px; padding: 9px 10px; border-radius: 11px;
+      background: var(--surface-soft); border: 1px solid var(--border);
+    }
+    .lot-item {
+      display: flex; justify-content: space-between; align-items: center; gap: 8px;
+      padding: 6px 2px; border-bottom: 1px dashed var(--border); font-size: 12px;
+    }
+    .lot-item:last-child { border-bottom: none; padding-bottom: 2px; }
+    .acct-grp {
+      background: var(--surface); border: 1px solid var(--border); border-radius: 16px;
+      margin-bottom: 10px; box-shadow: var(--shadow); overflow: hidden;
+    }
+    .acct-grp-hd {
+      width: 100%; border: none; background: transparent; color: var(--ink);
+      display: flex; justify-content: space-between; align-items: center; gap: 8px;
+      padding: 12px 14px; cursor: pointer; font-family: inherit; text-align: left;
+    }
+    .acct-grp-bd { padding: 0 14px 12px; border-top: 1px solid var(--border); }
+    .ins-tbl { width: 100%; border-collapse: collapse; font-size: 11px; margin-top: 6px; }
+    .ins-tbl th, .ins-tbl td { padding: 4px 4px; text-align: right; border-bottom: 1px solid var(--border); }
+    .ins-tbl th:first-child, .ins-tbl td:first-child { text-align: left; }
+    .ins-tbl tr.cur-yr { background: var(--primary-soft); font-weight: 800; }
     .seg-btn.active { background: var(--primary); color: #FFFFFF; }
     body.dark .seg-btn.active { background: #3B82F6; color: #FFFFFF; }
     .kpi-strip { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; margin-bottom: 10px; }
@@ -393,14 +424,14 @@
     }
     .log-row:last-child { border-bottom: none; }
 
-    /* Bottom Nav (5 Tabs) */
+    /* Bottom Nav (4 Tabs) */
     .bottom-nav {
       position: fixed; bottom: 0; left: 50%; transform: translateX(-50%); width: 100%; max-width: 560px;
       background: color-mix(in srgb, var(--surface) 95%, transparent);
       backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
       border-top: 1px solid var(--border);
-      display: grid; grid-template-columns: repeat(5, 1fr);
-      padding: 6px 4px calc(8px + env(safe-area-inset-bottom)); gap: 2px; z-index: 40;
+      display: grid; grid-template-columns: repeat(4, 1fr);
+      padding: 6px 6px calc(8px + env(safe-area-inset-bottom)); gap: 4px; z-index: 40;
     }
     .nav-btn {
       border: none; background: transparent; color: var(--muted);
@@ -455,69 +486,9 @@
       </div>
     </header>
 
-    <!-- View 1: Overview Dashboard -->
+    <!-- View 1: Overview Dashboard (Assets/Liabilities Summary + Bill Reminders, powered by wealth.js) -->
     <main id="view-overview" class="view active">
-      <div class="card vault-hero">
-        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
-          <span style="font-size:12px;opacity:0.88;font-weight:700;">💎 個人信用卡權益＆額度儀表板</span>
-          <span id="ovCloudBadge" class="badge badge-glass">💾 本機體驗</span>
-        </div>
-        <div id="ovWealthBar" style="display:none;margin-top:8px;padding-bottom:8px;border-bottom:1px solid rgba(255,255,255,0.18);">
-          <div style="display:flex;justify-content:space-between;align-items:baseline;gap:8px;">
-            <div>
-              <div style="font-size:11.5px;opacity:0.84;">💎 總淨資產（含房產扣負債）</div>
-              <div id="ovNetWorth" style="font-size:25px;font-weight:900;line-height:1.15;">NT$ 0</div>
-            </div>
-            <div style="text-align:right;">
-              <div style="font-size:11px;opacity:0.84;">尚欠帳單（計入負債）</div>
-              <div id="ovUnpaidBills" style="font-size:15px;font-weight:800;color:#FCA5A5;">NT$ 0</div>
-            </div>
-          </div>
-          <div style="display:flex;justify-content:space-between;font-size:11.5px;opacity:0.88;margin-top:4px;flex-wrap:wrap;gap:6px;">
-            <span id="ovInvestVal">投資市值 NT$ 0</span>
-            <span id="ovFxTag">USD 31.5</span>
-          </div>
-        </div>
-        <div style="display:flex;justify-content:space-between;align-items:baseline;margin-top:6px;">
-          <div>
-            <div style="font-size:11.5px;opacity:0.82;">本月追蹤刷卡累計</div>
-            <div id="ovMonthSpend" style="font-size:26px;font-weight:900;line-height:1.15;">NT$ 0</div>
-          </div>
-          <div style="text-align:right;">
-            <div style="font-size:11.5px;opacity:0.82;">今年福利已回本</div>
-            <div id="ovYearSaved" style="font-size:18px;font-weight:800;color:#FDE68A;">NT$ 0</div>
-          </div>
-        </div>
-        <div class="hero-grid">
-          <button type="button" class="hero-box" data-jump="benefits" data-jcat="parking">🅿️ 本月市區停車剩<b id="ovParkingLeft">0 小時</b></button>
-          <button type="button" class="hero-box" data-jump="benefits" data-jcat="transfer">✈️ 年度機接剩餘<b id="ovTransferLeft">0 次</b></button>
-          <button type="button" class="hero-box" data-jump="benefits" data-jcat="lounge">🛋️ 貴賓室／點數剩<b id="ovLoungeLeft">0 次</b></button>
-          <button type="button" class="hero-box" data-jump="spending">📈 本月額度警戒<b id="ovCapAlerts">全部充裕</b></button>
-        </div>
-      </div>
-
-      <div id="ovAlertStrip" class="alert-strip"></div>
-
-      <!-- Scene Recommender: Which Card to Swipe? (2-Level + Live Cap Bars) -->
-      <div class="card">
-        <div class="sec-title">
-          <span>🎯 結帳刷哪張最划算？</span>
-          <div style="display:flex;align-items:center;gap:5px;">
-            <a id="travelHubShortcut" href="https://r199105.github.io/hiroshima-2026/" target="_blank" rel="noopener" class="mini-btn" style="display:none;text-decoration:none;">✈️ 旅遊 App ↗</a>
-            <button id="openSplitBtn" type="button" class="mini-btn" style="background:var(--primary-soft);color:var(--primary);border-color:color-mix(in srgb,var(--primary) 30%,transparent);">🧮 拆刷試算</button>
-          </div>
-        </div>
-        <div id="recDateNote" class="small-muted" style="margin:-4px 0 8px;">依今日週期即時計算</div>
-        <div id="sceneBar" class="pill-bar"></div>
-        <div id="subSceneBar" class="sub-pill-bar"></div>
-        <div id="sceneResults"></div>
-      </div>
-
-      <!-- Monthly Tasks & Active Plan Quick Switcher -->
-      <div class="card">
-        <div class="sec-title"><span>⚡ 本月必做任務＆權益切換</span><span id="ovTaskBadge" class="badge badge-gold">0 / 0</span></div>
-        <div id="quickTasksBox"></div>
-      </div>
+      <div id="ovWealthMount"></div>
     </main>
 
     <!-- View: Assets & Investments (Powered by wealth.js) -->
@@ -686,15 +657,67 @@
       </div>
     </main>
 
-    <!-- View 4: Unified Bills, Spending Caps & Card Wallet -->
+    <!-- View 4: Unified Credit Card Hub (Perks/Recommender | Benefits | Bills | Spending Caps | Card Deck) -->
     <main id="view-cards" class="view">
-      <div class="seg-tabs" id="walletSubBar">
-        <button type="button" class="seg-btn active" data-wsub="bills">🧾 月帳單</button>
-        <button type="button" class="seg-btn" data-wsub="spending">📈 額度記帳</button>
-        <button type="button" class="seg-btn" data-wsub="deck">💳 卡夾設定</button>
+      <div class="seg-tabs cols-5" id="walletSubBar">
+        <button type="button" class="seg-btn active" data-wsub="perks">🎯 權益</button>
+        <button type="button" class="seg-btn" data-wsub="benefits">🅿️ 福利</button>
+        <button type="button" class="seg-btn" data-wsub="bills">🧾 帳單</button>
+        <button type="button" class="seg-btn" data-wsub="spending">📈 額度</button>
+        <button type="button" class="seg-btn" data-wsub="deck">💳 卡夾</button>
       </div>
 
-      <div id="walletBillsPanel"></div>
+      <div id="walletPerksPanel">
+        <div class="card vault-hero">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+            <span style="font-size:12px;opacity:0.88;font-weight:700;">💎 個人信用卡權益＆額度儀表板</span>
+            <span id="ovCloudBadge" class="badge badge-glass">💾 本機體驗</span>
+          </div>
+          <div style="display:flex;justify-content:space-between;align-items:baseline;margin-top:6px;">
+            <div>
+              <div style="font-size:11.5px;opacity:0.82;">本月追蹤刷卡累計</div>
+              <div id="ovMonthSpend" style="font-size:26px;font-weight:900;line-height:1.15;">NT$ 0</div>
+            </div>
+            <div style="text-align:right;">
+              <div style="font-size:11.5px;opacity:0.82;">今年福利已回本</div>
+              <div id="ovYearSaved" style="font-size:18px;font-weight:800;color:#FDE68A;">NT$ 0</div>
+            </div>
+          </div>
+          <div class="hero-grid">
+            <button type="button" class="hero-box" data-jump="benefits" data-jcat="parking">🅿️ 本月市區停車剩<b id="ovParkingLeft">0 小時</b></button>
+            <button type="button" class="hero-box" data-jump="benefits" data-jcat="transfer">✈️ 年度機接剩餘<b id="ovTransferLeft">0 次</b></button>
+            <button type="button" class="hero-box" data-jump="benefits" data-jcat="lounge">🛋️ 貴賓室／點數剩<b id="ovLoungeLeft">0 次</b></button>
+            <button type="button" class="hero-box" data-jump="spending">📈 本月額度警戒<b id="ovCapAlerts">全部充裕</b></button>
+          </div>
+        </div>
+
+        <div id="ovAlertStrip" class="alert-strip"></div>
+
+        <!-- Scene Recommender: Which Card to Swipe? (2-Level + Live Cap Bars) -->
+        <div class="card">
+          <div class="sec-title">
+            <span>🎯 結帳刷哪張最划算？</span>
+            <div style="display:flex;align-items:center;gap:5px;">
+              <a id="travelHubShortcut" href="https://r199105.github.io/hiroshima-2026/" target="_blank" rel="noopener" class="mini-btn" style="display:none;text-decoration:none;">✈️ 旅遊 App ↗</a>
+              <button id="openSplitBtn" type="button" class="mini-btn" style="background:var(--primary-soft);color:var(--primary);border-color:color-mix(in srgb,var(--primary) 30%,transparent);">🧮 拆刷試算</button>
+            </div>
+          </div>
+          <div id="recDateNote" class="small-muted" style="margin:-4px 0 8px;">依今日週期即時計算</div>
+          <div id="sceneBar" class="pill-bar"></div>
+          <div id="subSceneBar" class="sub-pill-bar"></div>
+          <div id="sceneResults"></div>
+        </div>
+
+        <!-- Monthly Tasks & Active Plan Quick Switcher -->
+        <div class="card">
+          <div class="sec-title"><span>⚡ 本月必做任務＆權益切換</span><span id="ovTaskBadge" class="badge badge-gold">0 / 0</span></div>
+          <div id="quickTasksBox"></div>
+        </div>
+      </div>
+
+      <div id="walletBenefitsHost" style="display:none;"></div>
+
+      <div id="walletBillsPanel" style="display:none;"></div>
 
       <div id="walletSpendingHost" style="display:none;"></div>
 
@@ -797,13 +820,12 @@
       </div><!-- /walletDeckPanel -->
     </main>
 
-    <!-- Bottom Nav (5 Tabs) -->
+    <!-- Bottom Nav (4 Tabs) -->
     <nav class="bottom-nav" aria-label="主導覽列">
       <button type="button" class="nav-btn active" data-tab="overview"><span class="ic">📊</span>總覽</button>
       <button type="button" class="nav-btn" data-tab="assets"><span class="ic">💰</span>資產</button>
       <button type="button" class="nav-btn" data-tab="pnl"><span class="ic">📅</span>月損益</button>
-      <button type="button" class="nav-btn" data-tab="benefits"><span class="ic">🅿️</span>福利</button>
-      <button type="button" class="nav-btn" data-tab="cards"><span class="ic">💳</span>帳單卡</button>
+      <button type="button" class="nav-btn" data-tab="cards"><span class="ic">💳</span>信用卡</button>
     </nav>
   </div>
 
@@ -1763,9 +1785,15 @@
     document.getElementById("nextMonthBtn").addEventListener("click", () => shiftMonth(1));
     document.getElementById("todayMonthBtn").addEventListener("click", () => { ui.ym = localYm(); renderAll(); toast("已切回今日日期 ✓"); });
 
-    // Mount #view-spending smoothly inside #walletSpendingHost (unified 5th tab: Bills | Caps | Deck)
-    let walletSub = "bills";
+    // Mount #view-benefits & #view-spending smoothly inside unified 4th tab (#view-cards: Perks | Benefits | Bills | Caps | Deck)
+    let walletSub = "perks";
     {
+      const benView = document.getElementById("view-benefits");
+      const benHost = document.getElementById("walletBenefitsHost");
+      if (benView && benHost) {
+        while (benView.firstChild) benHost.appendChild(benView.firstChild);
+        benView.remove();
+      }
       const spView = document.getElementById("view-spending");
       const spHost = document.getElementById("walletSpendingHost");
       if (spView && spHost) {
@@ -1774,11 +1802,15 @@
       }
     }
     function setWalletSub(sub) {
-      walletSub = sub || "bills";
+      walletSub = sub || "perks";
       document.querySelectorAll("#walletSubBar [data-wsub]").forEach(b => b.classList.toggle("active", b.dataset.wsub === walletSub));
+      const pPerks = document.getElementById("walletPerksPanel");
+      const pBen = document.getElementById("walletBenefitsHost");
       const pBills = document.getElementById("walletBillsPanel");
       const pSpend = document.getElementById("walletSpendingHost");
       const pDeck = document.getElementById("walletDeckPanel");
+      if (pPerks) pPerks.style.display = walletSub === "perks" ? "block" : "none";
+      if (pBen) pBen.style.display = walletSub === "benefits" ? "block" : "none";
       if (pBills) pBills.style.display = walletSub === "bills" ? "block" : "none";
       if (pSpend) pSpend.style.display = walletSub === "spending" ? "block" : "none";
       if (pDeck) pDeck.style.display = walletSub === "deck" ? "block" : "none";
@@ -1786,11 +1818,14 @@
     document.querySelectorAll("#walletSubBar [data-wsub]").forEach(b => b.addEventListener("click", () => { setWalletSub(b.dataset.wsub); renderAll(); }));
 
     function switchTab(tab) {
-      if (tab === "spending") {
+      if (tab === "benefits") {
+        setWalletSub("benefits");
+        tab = "cards";
+      } else if (tab === "spending") {
         setWalletSub("spending");
         tab = "cards";
       } else if (tab === "cards" && !walletSub) {
-        setWalletSub("bills");
+        setWalletSub("perks");
       }
       ui.tab = tab; saveUi();
       document.querySelectorAll(".nav-btn").forEach(b => b.classList.toggle("active", b.dataset.tab === tab));
@@ -1962,7 +1997,7 @@
         });
       });
       const jBtn = document.getElementById("jumpToCardCfg");
-      if (jBtn) jBtn.addEventListener("click", () => switchTab("cards"));
+      if (jBtn) jBtn.addEventListener("click", () => { setWalletSub("deck"); switchTab("cards"); });
 
       // Quick Monthly Tasks & Switchable Plans
       const tasks = store.benefits.filter(b => b.category === "task");
@@ -3288,6 +3323,7 @@
       getStore: () => store,
       getFx: () => fxRates,
       setFx: (map) => { Object.assign(fxRates, map); saveFx(); },
+      getTravelUrl: () => travelHubUrl,
       esc, fmt, uuid, localToday, localYm, toast, renderAll, switchTab, setWalletSub
     };
 
