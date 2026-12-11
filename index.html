@@ -560,38 +560,61 @@
       </div>
 
       <div class="card">
-        <div class="sec-title"><span>➕ 記錄一筆刷卡（即時扣算額度）</span></div>
-        <div class="form-2">
-          <div><label class="lbl">刷哪張卡</label><select id="spCard" class="sel"></select></div>
-          <div><label class="lbl">消費日期</label><input id="spDate" class="inp" type="date" /></div>
-        </div>
-        <div class="fx-bar">
-          <span style="font-weight:700;">幣別</span>
-          <select id="spCurr">
-            <option value="TWD">🇹🇼 TWD 台幣</option>
-            <option value="JPY">🇯🇵 JPY 日幣</option>
-            <option value="USD">🇺🇸 USD 美金</option>
-            <option value="EUR">🇪🇺 EUR 歐元</option>
-            <option value="KRW">🇰🇷 KRW 韓元</option>
-          </select>
-          <span id="spFxWrap" style="display:none;align-items:center;gap:5px;flex-wrap:wrap;">
-            <span>匯率</span>
-            <input id="spFxRate" type="number" step="0.001" style="width:70px;" />
-            <label style="display:inline-flex;align-items:center;gap:3px;cursor:pointer;"><input id="spFxFee" type="checkbox" checked />+1.5%手續費</label>
-          </span>
-        </div>
-        <div class="form-2">
-          <div>
-            <label class="lbl" id="spAmtLbl">金額 (NT$) *</label>
-            <input id="spAmount" class="inp" type="number" inputmode="decimal" placeholder="例：2500" />
-            <div id="spTwdPreview" class="small-muted" style="margin-top:3px;display:none;"></div>
+        <div class="sec-title">
+          <span>➕ 記錄一筆</span>
+          <div style="display:flex;gap:5px;">
+            <button id="modeSpendBtn" type="button" class="pill sub active">💳 記刷卡</button>
+            <button id="modeBenBtn" type="button" class="pill sub">🎁 記用福利</button>
           </div>
-          <div><label class="lbl">通路／項目 *</label><input id="spTitle" class="inp" type="text" placeholder="例：Apple Pay、餐廳、機票" /></div>
         </div>
-        <div style="margin-bottom:8px;">
-          <input id="spNote" class="inp" type="text" placeholder="備註（選填 例：CUBE 切樂饗購）" />
+        <div id="spSpendForm">
+          <div class="form-2">
+            <div><label class="lbl">刷哪張卡</label><select id="spCard" class="sel"></select></div>
+            <div><label class="lbl">消費日期</label><input id="spDate" class="inp" type="date" /></div>
+          </div>
+          <div class="fx-bar">
+            <span style="font-weight:700;">幣別</span>
+            <select id="spCurr">
+              <option value="TWD">🇹🇼 TWD 台幣</option>
+              <option value="JPY">🇯🇵 JPY 日幣</option>
+              <option value="USD">🇺🇸 USD 美金</option>
+              <option value="EUR">🇪🇺 EUR 歐元</option>
+              <option value="KRW">🇰🇷 KRW 韓元</option>
+            </select>
+            <span id="spFxWrap" style="display:none;align-items:center;gap:5px;flex-wrap:wrap;">
+              <span>匯率</span>
+              <input id="spFxRate" type="number" step="0.001" style="width:70px;" />
+              <label style="display:inline-flex;align-items:center;gap:3px;cursor:pointer;"><input id="spFxFee" type="checkbox" checked />+1.5%手續費</label>
+            </span>
+          </div>
+          <div class="form-2">
+            <div>
+              <label class="lbl" id="spAmtLbl">金額 (NT$) *</label>
+              <input id="spAmount" class="inp" type="number" inputmode="decimal" placeholder="例：2500" />
+              <div id="spTwdPreview" class="small-muted" style="margin-top:3px;display:none;"></div>
+            </div>
+            <div><label class="lbl">通路／項目 *</label><input id="spTitle" class="inp" type="text" placeholder="例：Apple Pay、餐廳、機票" /></div>
+          </div>
+          <div style="margin-bottom:8px;">
+            <input id="spNote" class="inp" type="text" placeholder="備註（選填 例：CUBE 切樂饗購）" />
+          </div>
+          <button id="spAddBtn" type="button" class="primary-btn">記錄刷卡並更新額度</button>
         </div>
-        <button id="spAddBtn" type="button" class="primary-btn">記錄刷卡並更新餘額</button>
+        <div id="spBenForm" style="display:none;">
+          <div style="margin-bottom:8px;">
+            <label class="lbl">選擇使用的福利項目</label>
+            <select id="sbBenSel" class="sel"></select>
+          </div>
+          <div class="form-2">
+            <div><label class="lbl">使用日期</label><input id="sbDate" class="inp" type="date" /></div>
+            <div><label class="lbl" id="sbAmtLbl">使用數量（次／小時／天）</label><input id="sbAmt" class="inp" type="number" inputmode="decimal" step="0.5" value="1" /></div>
+          </div>
+          <div class="form-2">
+            <div><label class="lbl">省下價值 NT$（算年費回本）</label><input id="sbSaved" class="inp" type="number" inputmode="numeric" value="0" /></div>
+            <div><label class="lbl">地點／備註（選填）</label><input id="sbNote" class="inp" type="text" placeholder="例：嘟嘟房101、桃機接送、柏麗廳" /></div>
+          </div>
+          <button id="sbAddBtn" type="button" class="primary-btn">✅ 記錄福利使用並扣除額度</button>
+        </div>
       </div>
 
       <div class="card">
@@ -794,6 +817,30 @@
     <div class="drawer-sheet">
       <div class="drawer-handle"></div>
       <div id="cardDrawerBody"></div>
+    </div>
+  </div>
+
+  <!-- Custom Benefit Usage Modal -->
+  <div id="useBenModal" class="modal-bg" role="dialog" aria-modal="true">
+    <div class="modal-box">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+        <span style="font-size:16px;font-weight:800;">📝 填寫福利使用紀錄</span>
+        <button id="ubCloseBtn" type="button" class="icon-btn">✕</button>
+      </div>
+      <div id="ubHeaderInfo" style="background:var(--surface-soft);border-radius:10px;padding:9px 11px;font-size:12.5px;margin-bottom:10px;"></div>
+      <div class="form-2">
+        <div><label class="lbl">使用日期</label><input id="ubDate" class="inp" type="date" /></div>
+        <div><label class="lbl" id="ubAmtLbl">使用數量</label><input id="ubAmt" class="inp" type="number" inputmode="decimal" step="0.5" value="1" /></div>
+      </div>
+      <div class="form-2">
+        <div><label class="lbl">省下金額 NT$（算年費回本）</label><input id="ubSaved" class="inp" type="number" inputmode="numeric" value="0" /></div>
+        <div><label class="lbl">地點／項目（選填）</label><input id="ubPlace" class="inp" type="text" placeholder="例：嘟嘟房101、桃機接送" /></div>
+      </div>
+      <div style="margin-bottom:10px;">
+        <label class="lbl">備註（選填）</label>
+        <input id="ubNote" class="inp" type="text" placeholder="例：預約編號、同行人數..." />
+      </div>
+      <button id="ubSubmitBtn" type="button" class="primary-btn">✅ 記錄使用並扣除額度</button>
     </div>
   </div>
 
@@ -1795,6 +1842,7 @@
       resBox.querySelectorAll("[data-quick-swipe]").forEach(btn => {
         btn.addEventListener("click", () => {
           switchTab("spending");
+          setLogEntryMode("spend");
           document.getElementById("spCard").value = btn.dataset.quickSwipe;
           const titleEl = document.getElementById("spTitle");
           if (!titleEl.value.trim()) titleEl.value = btn.dataset.quickTitle || "";
@@ -1981,9 +2029,9 @@
               <div class="prog-track"><div class="prog-fill ${fillCls}" style="width:${pct}%"></div></div>
             ` : `<div class="small-muted" style="margin-top:5px;font-weight:700;color:var(--emerald);">♾️ 不限次權益｜${esc(win.label)} 已使用 ${used} ${esc(b.unit)}</div>`}
             <div class="ben-actions">
-              <button type="button" class="step-btn plus" data-use-ben="${b.id}" data-amt="1">${b.category === "promo" ? "✅ 標記已登錄" : `+1 ${esc(b.unit)}`}</button>
-              ${b.unit === "小時" ? `<button type="button" class="step-btn plus" data-use-ben="${b.id}" data-amt="2">+2 小時</button><button type="button" class="step-btn plus" data-use-ben="${b.id}" data-amt="4">+4 小時</button>` : ""}
-              ${b.category === "dining" ? `<button type="button" class="step-btn" data-use-custom-val="${b.id}">💰 記省下金額</button>` : ""}
+              <button type="button" class="step-btn plus" data-open-use-modal="${b.id}">📝 填寫使用</button>
+              <button type="button" class="step-btn" data-use-ben="${b.id}" data-amt="1">${b.category === "promo" ? "✅ 已登錄" : `⚡ +1 ${esc(b.unit)}`}</button>
+              ${b.unit === "小時" ? `<button type="button" class="step-btn" data-use-ben="${b.id}" data-amt="2">+2hr</button><button type="button" class="step-btn" data-use-ben="${b.id}" data-amt="4">+4hr</button>` : ""}
               ${bMeta.promo_url ? `<a class="step-btn" href="${esc(bMeta.promo_url)}" target="_blank" rel="noopener" style="text-decoration:none;">🔗 前往登錄</a>` : ""}
               ${bMeta.promo_dt ? `<button type="button" class="step-btn" data-ben-ics="${b.id}">📅 加到行事曆</button>` : ""}
               ${used > 0 ? `<button type="button" class="step-btn" data-undo-ben="${b.id}">↺ 撤銷上筆</button>` : ""}
@@ -1997,6 +2045,9 @@
         if (eb) bindCycleExtra("ebCycle", "ebCycleExtra", "ebCyc", eb.cycle);
       }
 
+      box.querySelectorAll("[data-open-use-modal]").forEach(btn => {
+        btn.addEventListener("click", () => openUseBenModal(btn.dataset.openUseModal));
+      });
       box.querySelectorAll("[data-use-ben]").forEach(btn => {
         btn.addEventListener("click", async () => {
           const b = store.benefits.find(x => x.id === btn.dataset.useBen);
@@ -2200,6 +2251,101 @@
     document.getElementById("spFxFee").addEventListener("change", updateSpFxPreview);
     document.getElementById("spAmount").addEventListener("input", updateSpFxPreview);
 
+    // ---- Custom Benefit Usage Modal & Spending-Tab Benefit Mode ----
+    const useBenModal = document.getElementById("useBenModal");
+    let activeUseBenId = null;
+    function openUseBenModal(benId) {
+      const b = store.benefits.find(x => x.id === benId);
+      if (!b) return;
+      activeUseBenId = benId;
+      const c = cardById(b.card_id);
+      const w = getCycleWindow(b.cycle, c);
+      const u = getBenefitUsed(b);
+      const q = Number(b.quota) || 0;
+      document.getElementById("ubHeaderInfo").innerHTML = `
+        <div style="font-weight:800;">${esc(c.name)}｜${esc(b.title)}</div>
+        <div class="small-muted" style="margin-top:2px;">${esc(w.label)}・${q > 0 ? `已用 ${u} / ${q} ${esc(b.unit)}（剩 ${Math.max(0, q - u)} ${esc(b.unit)}）` : `已使用 ${u} ${esc(b.unit)}`}</div>
+      `;
+      const t = localToday();
+      document.getElementById("ubDate").value = (t >= w.start && t <= w.end) ? t : w.start;
+      document.getElementById("ubAmtLbl").textContent = `使用數量（${b.unit || "次"}）`;
+      document.getElementById("ubAmt").value = "1";
+      document.getElementById("ubSaved").value = String(b.est_value || 0);
+      document.getElementById("ubPlace").value = "";
+      document.getElementById("ubNote").value = "";
+      useBenModal.classList.add("open");
+      setTimeout(() => document.getElementById("ubAmt").focus(), 60);
+    }
+    document.getElementById("ubCloseBtn").addEventListener("click", () => useBenModal.classList.remove("open"));
+    useBenModal.addEventListener("click", e => { if (e.target === useBenModal) useBenModal.classList.remove("open"); });
+    document.getElementById("ubAmt").addEventListener("input", () => {
+      const b = store.benefits.find(x => x.id === activeUseBenId);
+      const amt = parseFloat(document.getElementById("ubAmt").value) || 0;
+      if (b && b.est_value > 0) document.getElementById("ubSaved").value = String(Math.round(b.est_value * amt));
+    });
+    document.getElementById("ubSubmitBtn").addEventListener("click", async () => {
+      const b = store.benefits.find(x => x.id === activeUseBenId);
+      if (!b) return;
+      const amt = parseFloat(document.getElementById("ubAmt").value);
+      if (isNaN(amt) || amt <= 0) { toast("請輸入使用數量"); return; }
+      const dt = document.getElementById("ubDate").value || localToday();
+      const saved = Math.max(0, Math.round(Number(document.getElementById("ubSaved").value) || 0));
+      const place = document.getElementById("ubPlace").value.trim();
+      const note = document.getElementById("ubNote").value.trim();
+      await upsertLog({
+        id: uuid(), card_id: b.card_id, benefit_id: b.id, log_type: "benefit",
+        period_ym: dt.slice(0, 7), log_date: dt,
+        amount: amt, saved_value: saved,
+        title: place ? `${place}（${b.title}）` : `${b.title} (+${amt}${b.unit})`,
+        note
+      });
+      useBenModal.classList.remove("open");
+      renderAll();
+      if (activeDrawerCardId === b.card_id) openCardDrawer(b.card_id);
+      toast(`已記錄使用 ${amt} ${b.unit}${saved > 0 ? `（省 NT$${fmt(saved)}）` : ""} ✓`);
+    });
+
+    function setLogEntryMode(mode) {
+      const isBen = mode === "benefit";
+      document.getElementById("modeSpendBtn").classList.toggle("active", !isBen);
+      document.getElementById("modeBenBtn").classList.toggle("active", isBen);
+      document.getElementById("spSpendForm").style.display = isBen ? "none" : "block";
+      document.getElementById("spBenForm").style.display = isBen ? "block" : "none";
+      if (isBen) syncSbBenDefaults();
+    }
+    document.getElementById("modeSpendBtn").addEventListener("click", () => setLogEntryMode("spend"));
+    document.getElementById("modeBenBtn").addEventListener("click", () => setLogEntryMode("benefit"));
+
+    function syncSbBenDefaults() {
+      const sel = document.getElementById("sbBenSel");
+      const b = store.benefits.find(x => x.id === sel.value);
+      if (!b) return;
+      const amt = parseFloat(document.getElementById("sbAmt").value) || 1;
+      document.getElementById("sbAmtLbl").textContent = `使用數量（${b.unit || "次"}）`;
+      document.getElementById("sbSaved").value = String(Math.round((b.est_value || 0) * amt));
+    }
+    document.getElementById("sbBenSel").addEventListener("change", () => { document.getElementById("sbAmt").value = "1"; syncSbBenDefaults(); });
+    document.getElementById("sbAmt").addEventListener("input", syncSbBenDefaults);
+    document.getElementById("sbAddBtn").addEventListener("click", async () => {
+      const b = store.benefits.find(x => x.id === document.getElementById("sbBenSel").value);
+      if (!b) { toast("請先選擇福利項目"); return; }
+      const amt = parseFloat(document.getElementById("sbAmt").value);
+      if (isNaN(amt) || amt <= 0) { toast("請輸入使用數量"); return; }
+      const dt = document.getElementById("sbDate").value || localToday();
+      const saved = Math.max(0, Math.round(Number(document.getElementById("sbSaved").value) || 0));
+      const note = document.getElementById("sbNote").value.trim();
+      await upsertLog({
+        id: uuid(), card_id: b.card_id, benefit_id: b.id, log_type: "benefit",
+        period_ym: dt.slice(0, 7), log_date: dt,
+        amount: amt, saved_value: saved,
+        title: note ? `${note}（${b.title}）` : `${b.title} (+${amt}${b.unit})`,
+        note: ""
+      });
+      document.getElementById("sbAmt").value = "1";
+      document.getElementById("sbNote").value = "";
+      renderAll(); toast(`已記錄使用 ${amt} ${b.unit} ✓`);
+    });
+
     // ---- Render Spending Caps & Logs ----
     document.getElementById("spLogScopeBtn").addEventListener("click", () => {
       spLogAll = !spLogAll;
@@ -2218,6 +2364,18 @@
         const today = localToday();
         spDate.value = today.startsWith(ui.ym) ? today : `${ui.ym}-01`;
       }
+      const sbSel = document.getElementById("sbBenSel");
+      const prevBen = sbSel.value;
+      sbSel.innerHTML = store.benefits.map(b => {
+        const c = cardById(b.card_id);
+        const u = getBenefitUsed(b);
+        const remTxt = b.quota > 0 ? `（剩 ${Math.max(0, b.quota - u)}${b.unit}）` : "";
+        return `<option value="${b.id}">[${esc(c.name)}] ${esc(b.title)}${esc(remTxt)}</option>`;
+      }).join("");
+      if (prevBen && store.benefits.some(x => x.id === prevBen)) sbSel.value = prevBen;
+      const sbDate = document.getElementById("sbDate");
+      if (!sbDate.value) sbDate.value = localToday();
+      syncSbBenDefaults();
 
       const capCards = store.cards.filter(c => c.monthly_cap > 0 || getCardCapSpend(c) > 0);
       document.getElementById("spendCapsList").innerHTML = capCards.map(c => {
@@ -2447,6 +2605,7 @@
                 </div>
                 <div class="small-muted" style="margin-top:2px;">${esc(w.shortBadge)}・${esc(w.label)}${w.resetHint ? "・" + esc(w.resetHint) : ""}</div>
                 <div class="ben-actions" style="margin-top:5px;">
+                  <button type="button" class="mini-btn" data-dr-modal="${b.id}" style="background:var(--primary-soft);color:var(--primary);">📝 填寫使用</button>
                   <button type="button" class="mini-btn" data-dr-use="${b.id}" data-amt="1">+1 ${esc(b.unit)}</button>
                   ${b.unit === "小時" ? `<button type="button" class="mini-btn" data-dr-use="${b.id}" data-amt="2">+2hr</button>` : ""}
                   ${bm.promo_dt ? `<button type="button" class="mini-btn" data-dr-ics="${b.id}">📅 行事曆</button>` : ""}
@@ -2475,6 +2634,7 @@
       document.getElementById("drQuickSpend").addEventListener("click", () => {
         activeDrawerCardId = null; cardDrawer.classList.remove("open");
         switchTab("spending");
+        setLogEntryMode("spend");
         document.getElementById("spCard").value = c.id;
         document.getElementById("spDate").value = localToday();
         document.getElementById("spAmount").focus();
@@ -2482,6 +2642,9 @@
       document.getElementById("drEditBtn").addEventListener("click", () => {
         activeDrawerCardId = null; cardDrawer.classList.remove("open");
         editingCardId = c.id; renderCardsDeck();
+      });
+      body.querySelectorAll("[data-dr-modal]").forEach(btn => {
+        btn.addEventListener("click", () => openUseBenModal(btn.dataset.drModal));
       });
       body.querySelectorAll("[data-dr-use]").forEach(btn => {
         btn.addEventListener("click", async () => {
