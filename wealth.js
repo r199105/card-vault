@@ -129,6 +129,7 @@
   let assetsSub = "positions"; // positions | accounts | tx
   let posMarketFilter = "all";
   let posHideZero = true;
+  let posHideThirdParty = false;
   let expandedPosIds = new Set();
   let expandedPosClosedIds = new Set();
   let acctHideZeroCash = true;
@@ -186,6 +187,52 @@
     const v = Number(n) || 0;
     if (Math.abs(v) >= 10000) return `${(v / 10000).toFixed(1)}萬`;
     return CV.fmt(v);
+  }
+
+  // ---- US Treasury Bond Live Accrued Interest (內含／隱含利息) & Third-Party Filter ----
+  function isThirdPartyPos(p) {
+    if (!p) return false;
+    return !!(p.meta && p.meta.exclude_from_net_worth) || /媽媽/.test(p.broker || "") || /媽媽/.test(p.name || "");
+  }
+  function isThirdPartyTx(tx) {
+    if (!tx) return false;
+    return !!(tx.meta && tx.meta.is_third_party) || /媽媽/.test(tx.broker || "") || /媽媽/.test(tx.name || "");
+  }
+  function isLastDayOfMonth(y, m, d) {
+    return d === new Date(y, m, 0).getDate();
+  }
+  function shiftMonthsYmd(y, m, d, deltaMonths, stickMonthEnd) {
+    const dt = new Date(y, m - 1 + deltaMonths, 1);
+    const ty = dt.getFullYear(), tm = dt.getMonth() + 1;
+    const maxD = new Date(ty, tm, 0).getDate();
+    const td = stickMonthEnd ? maxD : Math.min(d, maxD);
+    return `${ty}-${String(tm).padStart(2, "0")}-${String(td).padStart(2, "0")}`;
+  }
+  function lastBondCouponDate(maturityDate, asOfDate) {
+    if (!maturityDate || maturityDate.length < 10) return null;
+    const [my, mm, md] = maturityDate.slice(0, 10).split("-").map(Number);
+    if (!my || !mm || !md) return null;
+    const stickEnd = isLastDayOfMonth(my, mm, md);
+    const asOf = (asOfDate || CV.localToday()).slice(0, 10);
+    // Start from maturity year or current year + 1 and step back by 6 months until <= asOf
+    let step = 0;
+    let cur = shiftMonthsYmd(my, mm, md, 0, stickEnd);
+    while (cur > asOf && step < 120) {
+      step++;
+      cur = shiftMonthsYmd(my, mm, md, -6 * step, stickEnd);
+    }
+    return cur <= asOf ? cur : null;
+  }
+  function calcBondAccrued(shares, couponRate, maturityDate, asOfDate) {
+    const face = Number(shares) || 0;
+    const cpn = Number(couponRate) || 0;
+    if (face <= 0 || cpn <= 0 || !maturityDate) return null;
+    const asOf = (asOfDate || CV.localToday()).slice(0, 10);
+    const lastCpn = lastBondCouponDate(maturityDate, asOf);
+    if (!lastCpn) return null;
+    const accruedDays = Math.max(0, daysBetween(lastCpn, asOf));
+    const accruedUsd = Number((face * cpn * (accruedDays / 365)).toFixed(2));
+    return { lastCouponDate: lastCpn, accruedDays, accruedUsd };
   }
 
   function computeXirr(cashflows) {
@@ -376,6 +423,31 @@
   }
 
   // Apply incremental cashflow delta to matching month snapshot and cascade recalc!
+  function sumMonthCashflows(ym) {
+    const out = { us_stock_usd: 0, us_stock_twd: 0, us_bond_usd: 0, rsu_usd: 0, tw_stock_twd: 0, tw_futures_twd: 0, pension_twd: 0, count: 0 };
+    W.transactions.forEach(tx => {
+      if (tx.tx_type !== "cashflow" || !(tx.tx_date || "").startsWith(ym)) return;
+      const b = (tx.meta && tx.meta.bucket) || tx.symbol;
+      const amt = Number(tx.amount) || 0;
+      const twd = Number((tx.meta && tx.meta.twd_amount) || 0);
+      out.count++;
+      if (b === "us_stock") { out.us_stock_usd += amt; out.us_stock_twd += twd || (amt * fxRate("USD")); }
+      else if (b === "us_bond") out.us_bond_usd += amt;
+      else if (b === "rsu") out.rsu_usd += amt;
+      else if (b === "tw_stock") out.tw_stock_twd += amt;
+      else if (b === "tw_futures") out.tw_futures_twd += amt;
+      else if (b === "pension") out.pension_twd += amt;
+    });
+    out.us_stock_usd = Number(out.us_stock_usd.toFixed(2));
+    out.us_stock_twd = Math.round(out.us_stock_twd);
+    out.us_bond_usd = Number(out.us_bond_usd.toFixed(2));
+    out.rsu_usd = Number(out.rsu_usd.toFixed(2));
+    out.tw_stock_twd = Math.round(out.tw_stock_twd);
+    out.tw_futures_twd = Math.round(out.tw_futures_twd);
+    out.pension_twd = Math.round(out.pension_twd);
+    return out;
+  }
+
   async function applyCashflowToSnapshot(ym, bucket, deltaAmt, deltaTwd) {
     const snap = W.snapshots.find(s => s.ym === ym && !s.is_forecast);
     if (!snap) return;
@@ -490,7 +562,34 @@
     }
   }
 
-  // ---- Currency (台銀即期買入 spot_buy) & Valuation Math ----
+  // ---- Currency (玉山／台銀即期買入 spot_buy + 讓分優惠) & Valuation Math ----
+  const FX_PREF_KEY = "wealth_fx_pref_v1";
+  const DEFAULT_FX_BONUS = { USD: 0.031, AUD: 0.05, JPY: 0 };
+  function loadFxPref() {
+    try {
+      const p = JSON.parse(localStorage.getItem(FX_PREF_KEY) || "null") || {};
+      return {
+        bank: p.bank || "esun",
+        bonus: Object.assign({}, DEFAULT_FX_BONUS, p.bonus || {}),
+        raw: p.raw || {},
+        source: p.source || "",
+        fallback: Boolean(p.fallback),
+        note: p.note || "",
+        updated_at: p.updated_at || ""
+      };
+    } catch {
+      return { bank: "esun", bonus: Object.assign({}, DEFAULT_FX_BONUS), raw: {}, source: "", fallback: false, note: "", updated_at: "" };
+    }
+  }
+  function saveFxPref(pref) {
+    try { localStorage.setItem(FX_PREF_KEY, JSON.stringify(pref)); } catch {}
+  }
+  function fxSourceLabel() {
+    const p = loadFxPref();
+    const hasBonus = (Number(p.bonus.USD) || 0) !== 0 || (Number(p.bonus.AUD) || 0) !== 0;
+    const tag = p.source === "esun" ? "玉山即期買入" : (p.source === "bot" ? (p.fallback ? "台銀買入(備援)" : "台銀即期買入") : (p.source === "manual" ? "手動匯率" : "即期買入"));
+    return hasBonus && p.source !== "manual" ? `${tag}+讓分` : tag;
+  }
   function fxRate(ccy) {
     const c = String(ccy || "TWD").toUpperCase();
     if (c === "TWD") return 1;
@@ -504,7 +603,12 @@
     if (p.market === "FUTURES") {
       return (Number(p.last_price) - Number(p.avg_cost)) * Number(p.shares) * (Number(p.multiplier) || 50);
     }
-    return Number(p.shares) * Number(p.last_price) * (Number(p.multiplier) || 1);
+    const base = Number(p.shares) * Number(p.last_price) * (Number(p.multiplier) || 1);
+    if (p.market === "BOND" && p.meta) {
+      const acc = calcBondAccrued(p.shares, p.meta.coupon, p.meta.maturity_date, CV.localToday());
+      return base + (acc ? acc.accruedUsd : (Number(p.meta.accrued_interest) || 0));
+    }
+    return base;
   }
   function posValueTwd(p) { return posValueNative(p) * fxRate(p.currency); }
 
@@ -597,12 +701,17 @@
     } else if (tx.tx_type === "bond") {
       const couponLogs = Array.isArray(meta.coupon_logs) ? meta.coupon_logs : [];
       if (open) {
-        const estPar = shares > 0 && price <= 2 ? shares : costNative;
-        const accrued = Number(meta.accrued_interest) || 0;
-        valNative = estPar + div + accrued;
+        const matchPos = W.positions.find(p => p.market === "BOND" && p.name === tx.name && p.broker === tx.broker && Math.abs(Number(p.shares) - shares) < 1);
+        const cleanPx = matchPos && Number(matchPos.last_price) > 0
+          ? Number(matchPos.last_price)
+          : (Number(meta.clean_price) > 0 ? Number(meta.clean_price) : (price <= 2 ? price : 1));
+        const cleanVal = shares > 0 ? shares * cleanPx : costNative;
+        const acc = calcBondAccrued(shares, meta.coupon, meta.maturity_date, today);
+        const accruedUsd = acc ? acc.accruedUsd : (Number(meta.accrued_interest) || 0);
+        valNative = cleanVal + accruedUsd + div;
         pnlNative = valNative - costNative;
         pnlTwd = pnlNative * fx;
-        // Build exact multi-cashflow XIRR if coupon_logs exist
+        // Build exact multi-cashflow XIRR with live clean price + accrued interest + received coupons!
         const bCfs = [{ date: tx.tx_date, amount: -costNative }];
         let loggedSum = 0;
         couponLogs.forEach(cl => {
@@ -612,11 +721,12 @@
           }
         });
         const remDiv = Math.max(0, div - loggedSum);
-        bCfs.push({ date: today, amount: estPar + accrued + remDiv });
+        bCfs.push({ date: today, amount: cleanVal + accruedUsd + remDiv });
         const realIrr = days >= 14 ? computeXirr(bCfs) : null;
-        irr = couponLogs.length && realIrr !== null ? realIrr : (Number(meta.ytm) > 0 ? Number(meta.ytm) : realIrr);
-        irrLabel = couponLogs.length && realIrr !== null ? "含息XIRR" : (Number(meta.ytm) > 0 ? "YTM" : "XIRR");
+        irr = realIrr !== null ? realIrr : (Number(meta.ytm) > 0 ? Number(meta.ytm) : null);
+        irrLabel = realIrr !== null ? "含息XIRR" : (Number(meta.ytm) > 0 ? "YTM" : "XIRR");
         cfsTwd = bCfs.map(x => ({ date: x.date, amount: x.amount * fx }));
+        return { open, endDate, days, ccy, fx, costNative, valNative, pnlNative, costTwd, pnlTwd, irr, irrLabel, simpleRet: costNative > 0 ? pnlNative / costNative : null, cfsTwd, accruedInfo: acc };
       } else {
         valNative = costNative + pnlNative;
         pnlTwd = pnlNative * fx;
@@ -675,7 +785,12 @@
     const ns = normSym(pos.symbol);
     const matching = W.transactions.filter(tx => {
       if (["dividend", "ipo", "cashflow", "income", "expense"].includes(tx.tx_type)) return false;
-      if (pos.market === "BOND") return tx.tx_type === "bond";
+      if (pos.market === "BOND") {
+        if (tx.tx_type !== "bond") return false;
+        if (tx.name !== pos.name || tx.broker !== pos.broker) return false;
+        if (pos.meta && pos.meta.buy_date && !tx.sell_date) return tx.tx_date === pos.meta.buy_date;
+        return true;
+      }
       if (pos.market === "FUTURES") return tx.tx_type === "tw_futures" && normSym(tx.symbol) === ns;
       return normSym(tx.symbol) === ns;
     });
@@ -711,6 +826,7 @@
 
     let usStockUsd = 0, usBondUsd = 0, twStockTwd = 0, futFloatTwd = 0, investTotalTwd = 0;
     W.positions.forEach(p => {
+      if (isThirdPartyPos(p)) return; // Strictly exclude 媽媽代買 bonds from personal net worth!
       const nat = posValueNative(p);
       const twd = nat * fxRate(p.currency);
       if (p.market === "FUTURES") futFloatTwd += twd;
@@ -744,30 +860,45 @@
     };
   }
 
-  // ---- Plan A: Call Supabase Edge Function (Uses BOT spot_buy 即期買入!) ----
+  // ---- Plan A: Call Supabase Edge Function (玉山優先 / 台銀 CSV 備援 + 讓分優惠!) ----
   async function refreshLiveQuotes() {
     const sb = CV.getSb();
     if (!sb) { CV.toast("請先至「⚙️ 設定」連線 Supabase 並部署 market-quotes Edge Function"); return; }
+    const pref = loadFxPref();
+    const bankLabel = pref.bank === "bot" ? "台銀" : "玉山／台銀";
     const posSyms = W.positions
       .filter(p => !p.manual_price && p.market !== "BOND" && (p.quote_symbol || p.symbol))
       .map(p => p.quote_symbol || p.symbol);
     const activeSyms = [...new Set([...posSyms, "VOO", "QQQM", "SOXQ", "0050.TW"])];
-    CV.toast(`正在透過雲端抓 ${activeSyms.length} 檔報價與台銀即期買入匯率...`);
+    CV.toast(`正在透過雲端抓 ${activeSyms.length} 檔報價與${bankLabel}即期買入匯率...`);
     try {
       const { data, error } = await sb.functions.invoke("market-quotes", {
-        body: { symbols: activeSyms, fx: true }
+        body: { symbols: activeSyms, fx: true, fx_bank: pref.bank || "esun" }
       });
       if (error) throw error;
       if (!data || !data.ok) throw new Error((data && data.error) || "報價回傳異常");
 
-      // STRICTLY use BOT spot_buy (台銀即期買入)!
+      // Apply spot_buy + user's preferential bonus (讓分: e.g. USD +0.031, AUD +0.05)
       const fxPatch = {};
+      const rawMap = Object.assign({}, pref.raw || {});
       if (data.fx) {
         Object.entries(data.fx).forEach(([ccy, obj]) => {
-          const val = Number(obj.spot_buy || obj.mid || obj.spot_sell || 0);
-          if (ccy !== "TWD" && val > 0) fxPatch[ccy] = Number(val.toFixed(4));
+          const base = Number(obj.spot_buy || obj.mid || obj.spot_sell || 0);
+          if (ccy !== "TWD" && base > 0) {
+            rawMap[ccy] = Number(base.toFixed(4));
+            const bonus = Number((pref.bonus && pref.bonus[ccy]) || 0);
+            fxPatch[ccy] = Number((base + bonus).toFixed(4));
+          }
         });
-        if (Object.keys(fxPatch).length) CV.setFx(fxPatch);
+        if (Object.keys(fxPatch).length) {
+          CV.setFx(fxPatch);
+          pref.raw = rawMap;
+          pref.source = data.fx_source || (data.fx.USD && data.fx.USD.source) || "bot";
+          pref.fallback = Boolean(data.fx_fallback);
+          pref.note = data.fx_note || "";
+          pref.updated_at = data.updated_at || new Date().toISOString();
+          saveFxPref(pref);
+        }
       }
 
       const quotes = data.quotes || {};
@@ -790,8 +921,13 @@
           meta: q.meta || {}, updated_at: new Date().toISOString()
         });
       });
+      const srcKey = pref.source === "esun" ? "esun_spot_buy" : "bot_spot_buy";
       Object.entries(fxPatch).forEach(([ccy, price]) => {
-        cacheRows.push({ symbol: `FX:${ccy}`, price, prev_close: price, change_pct: 0, currency: "TWD", source: "bot_spot_buy", meta: {}, updated_at: new Date().toISOString() });
+        cacheRows.push({
+          symbol: `FX:${ccy}`, price, prev_close: price, change_pct: 0, currency: "TWD", source: srcKey,
+          meta: { raw_spot_buy: rawMap[ccy], bonus: Number((pref.bonus && pref.bonus[ccy]) || 0) },
+          updated_at: new Date().toISOString()
+        });
       });
 
       W.quotes_updated_at = new Date().toLocaleTimeString("zh-TW", { hour12: false });
@@ -813,7 +949,9 @@
         await recalcAllSnapshots(true, new Set([curYm]));
       }
       CV.renderAll();
-      CV.toast(`已更新 ${updatedPos.length} 檔報價與台銀即期買入匯率（USD ${fxRate("USD")}）✓`);
+      const usdBonus = Number((pref.bonus && pref.bonus.USD) || 0);
+      const bonusStr = usdBonus ? `，含讓分 ${usdBonus >= 0 ? "+" : ""}${usdBonus}` : "";
+      CV.toast(`已更新 ${updatedPos.length} 檔報價與${fxSourceLabel()}（USD ${fxRate("USD")}${bonusStr}）✓`);
     } catch (err) {
       CV.toast("雲端報價尚未部署或失敗：" + (err.message || err));
     }
@@ -907,7 +1045,7 @@
         </div>
         <div style="display:flex;justify-content:space-between;font-size:10.5px;opacity:0.86;flex-wrap:wrap;gap:4px;">
           <span>🟢 投資 ${invPct.toFixed(0)}%・🔵 現金儲蓄險 ${cashInsPct.toFixed(0)}%・🟡 房產 ${propPct.toFixed(0)}%</span>
-          <span>即期買入 USD ${fxRate("USD")}・AUD ${fxRate("AUD")}</span>
+          <span>${fxSourceLabel()} USD ${fxRate("USD")}・AUD ${fxRate("AUD")}</span>
         </div>
 
         <div class="hero-grid">
@@ -1029,23 +1167,29 @@
       const list = W.positions.filter(p => {
         if (posMarketFilter !== "all" && p.market !== posMarketFilter) return false;
         if (posHideZero && Number(p.shares) === 0) return false;
+        if (posHideThirdParty && isThirdPartyPos(p)) return false;
         return true;
       });
+      const thirdPartyCnt = W.positions.filter(p => isThirdPartyPos(p) && Number(p.shares) !== 0).length;
 
       bodyHtml = `
         ${futHtml}
         <div class="card" style="padding:11px 13px;">
           <div style="display:flex;gap:6px;margin-bottom:8px;">
-            <button id="refreshQuotesBtn" type="button" class="primary-btn" style="flex:1;padding:8px 10px;font-size:12.5px;">🔄 即時市價＆台銀即期買入${W.quotes_updated_at ? ` (${W.quotes_updated_at})` : ""}</button>
-            <button id="openPasteModalBtn" type="button" class="ghost-btn" style="flex:0 0 auto;padding:8px 10px;">📋 貼上匯入</button>
+            <button id="refreshQuotesBtn" type="button" class="primary-btn" style="flex:1;padding:8px 8px;font-size:12px;">🔄 市價＆即期買入${W.quotes_updated_at ? ` (${W.quotes_updated_at})` : ""}</button>
+            <button id="posJumpCfBtn" type="button" class="ghost-btn" style="flex:0 0 auto;padding:8px 9px;font-size:12px;">💸 匯入/出</button>
+            <button id="openPasteModalBtn" type="button" class="ghost-btn" style="flex:0 0 auto;padding:8px 9px;font-size:12px;">📋 貼上</button>
           </div>
           <div class="pill-bar" style="padding-bottom:4px;">
             ${[["all", "全部"], ...Object.entries(MARKET_LABELS)].map(([k, v]) => `<button type="button" class="pill sub ${posMarketFilter === k ? "active" : ""}" data-pm="${k}">${v}</button>`).join("")}
           </div>
-          <div style="display:flex;justify-content:space-between;align-items:center;margin-top:4px;">
-            <label style="font-size:12px;color:var(--muted);display:inline-flex;align-items:center;gap:5px;cursor:pointer;">
-              <input type="checkbox" id="posHideZeroChk" ${posHideZero ? "checked" : ""} /> 僅顯示有庫存標的（共 ${list.length} 檔）
-            </label>
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-top:4px;flex-wrap:wrap;gap:6px;">
+            <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+              <label style="font-size:12px;color:var(--muted);display:inline-flex;align-items:center;gap:4px;cursor:pointer;">
+                <input type="checkbox" id="posHideZeroChk" ${posHideZero ? "checked" : ""} /> 僅顯示庫存 (${list.length})
+              </label>
+              ${thirdPartyCnt > 0 ? `<label style="font-size:12px;color:var(--muted);display:inline-flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" id="posHide3pChk" ${posHideThirdParty ? "checked" : ""} /> 隱藏代買 (${thirdPartyCnt})</label>` : ""}
+            </div>
             <button type="button" class="mini-btn" id="openAddPosBtn">➕ 新增持股</button>
           </div>
         </div>
@@ -1054,6 +1198,8 @@
             const nat = posValueNative(p);
             const twd = posValueTwd(p);
             const chg = p.meta && p.meta.change_pct;
+            const is3p = isThirdPartyPos(p);
+            const bondAcc = p.market === "BOND" && p.meta ? calcBondAccrued(p.shares, p.meta.coupon, p.meta.maturity_date, today) : null;
             const { openLots, closedLots } = getPositionLots(p);
             const isExp = expandedPosIds.has(p.id);
             const showClosed = expandedPosClosedIds.has(p.id);
@@ -1147,7 +1293,7 @@
                           </div>
                           <div class="small-muted">
                             ${p.market === "BOND"
-                              ? `${CV.esc(lot.name)}・已配息 $${CV.fmt(lot.dividend)}${cLogs.length ? ` (${cLogs.length}次)` : ""}`
+                              ? `${CV.esc(lot.name)}・已配息 $${CV.fmt(lot.dividend)}${cLogs.length ? ` (${cLogs.length}次)` : ""}${m.accruedInfo ? `・內含息 +$${CV.fmt(m.accruedInfo.accruedUsd)} (${m.accruedInfo.accruedDays}天)` : ""}`
                               : `${lot.shares} ${p.market === "FUTURES" ? "口" : "股"} @ ${lot.currency} ${lot.price}（成本 ${CV.fmt(m.costNative)}）`}
                           </div>
                         </div>
@@ -1170,16 +1316,18 @@
             }
 
             return `
-              <div style="border-bottom:1px solid var(--border);padding:2px 0;">
+              <div style="border-bottom:1px solid var(--border);padding:2px 0;${is3p ? "opacity:0.78;border-left:3px solid var(--gold);padding-left:7px;" : ""}">
                 <div class="pos-row" style="border-bottom:none;">
                   <div style="min-width:0;flex:1;">
                     <div style="font-weight:800;font-size:13.5px;display:flex;align-items:center;gap:5px;flex-wrap:wrap;">
                       <span>${CV.esc(p.name)}</span>
                       <span class="badge badge-primary" style="font-size:10px;padding:1px 6px;">${CV.esc(p.symbol)}</span>
-                      ${p.manual_price ? `<span class="badge badge-gold" style="font-size:10px;padding:1px 5px;">手動價</span>` : ""}
+                      ${is3p ? `<span class="badge badge-gold" style="font-size:10px;padding:1px 5px;">🏷️ 代買・不計入資產</span>` : ""}
+                      ${p.manual_price && !is3p ? `<span class="badge badge-gold" style="font-size:10px;padding:1px 5px;">手動價</span>` : ""}
                       ${openIrr !== null ? `<span class="badge ${openIrr >= 0 ? "badge-emerald" : "badge-rose"}" style="font-size:10px;padding:1px 5px;">IRR ${fmtPct(openIrr, 1)}</span>` : ""}
                     </div>
                     <div class="small-muted">${CV.esc(p.broker)}・${p.shares} ${p.market === "FUTURES" ? "口" : "股"} × ${p.currency} ${p.last_price}${chg !== undefined ? ` (<span style="color:${chg >= 0 ? "var(--emerald)" : "var(--rose)"};">${chg >= 0 ? "+" : ""}${chg}%</span>)` : ""}</div>
+                    ${bondAcc ? `<div style="font-size:11px;color:var(--primary);font-weight:700;margin-top:2px;">💧 內含利息 +USD ${CV.fmt(bondAcc.accruedUsd)}（上次配息 ${bondAcc.lastCouponDate.slice(5)}・已計 ${bondAcc.accruedDays} 天）</div>` : ""}
                     ${openLots.length > 0 ? `
                       <div style="font-size:11px;margin-top:2px;display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
                         <span style="color:${openPnlNat >= 0 ? "var(--emerald)" : "var(--rose)"};font-weight:700;">未實現 ${openPnlNat >= 0 ? "+" : ""}${p.currency} ${CV.fmt(openPnlNat)}${openRet !== null ? ` (${fmtPct(openRet, 1)})` : ""}</span>
@@ -1190,8 +1338,8 @@
                       </div>`}
                   </div>
                   <div style="text-align:right;flex-shrink:0;">
-                    <div style="font-weight:800;font-size:13.5px;color:${twd < 0 ? "var(--rose)" : "var(--ink)"};">NT$ ${CV.fmt(twd)}</div>
-                    <div class="small-muted">${p.currency !== "TWD" ? `${p.currency} ${CV.fmt(nat)}` : (p.market === "FUTURES" ? "浮動損益" : "")}</div>
+                    <div style="font-weight:800;font-size:13.5px;color:${twd < 0 ? "var(--rose)" : (is3p ? "var(--muted)" : "var(--ink)")};">NT$ ${CV.fmt(twd)}</div>
+                    <div class="small-muted">${is3p ? "僅供代管對帳" : (p.currency !== "TWD" ? `${p.currency} ${CV.fmt(nat)}` : (p.market === "FUTURES" ? "浮動損益" : ""))}</div>
                   </div>
                   <button type="button" class="del-btn" data-ep-edit="${p.id}">✏️</button>
                 </div>
@@ -1373,9 +1521,11 @@
       const aggCfs = [];
       const rowPack = filteredTx.map(tx => {
         const m = calcTxMetrics(tx);
-        if (!["dividend", "ipo", "cashflow"].includes(tx.tx_type)) aggCostTwd += m.costTwd;
-        aggPnlTwd += m.pnlTwd;
-        if (m.cfsTwd && m.cfsTwd.length >= 2) aggCfs.push(...m.cfsTwd);
+        if (!isThirdPartyTx(tx)) {
+          if (!["dividend", "ipo", "cashflow"].includes(tx.tx_type)) aggCostTwd += m.costTwd;
+          aggPnlTwd += m.pnlTwd;
+          if (m.cfsTwd && m.cfsTwd.length >= 2) aggCfs.push(...m.cfsTwd);
+        }
         return { tx, m };
       });
       const aggXirr = aggCfs.length >= 2 ? computeXirr(aggCfs) : null;
@@ -1423,10 +1573,12 @@
                   <div style="font-weight:700;font-size:13px;display:flex;align-items:center;gap:4px;flex-wrap:wrap;">
                     <span>${TX_LABELS[tx.tx_type] || "📝"} ${CV.esc(tx.name || tx.symbol)}</span>
                     ${stBadge}
+                    ${isThirdPartyTx(tx) ? `<span class="badge badge-gold" style="font-size:9.5px;padding:1px 5px;">🏷️ 代買不計入</span>` : ""}
                   </div>
                   <div class="small-muted">
                     ${CV.esc(tx.tx_date)}${tx.sell_date && tx.tx_type !== "cashflow" ? " → " + CV.esc(tx.sell_date) : (m.open ? ` → 持有 ${m.days} 天` : "")}・${CV.esc(tx.broker)}${!["twd_cd", "fx_cd", "insurance", "cashflow"].includes(tx.tx_type) ? `・${tx.shares} × ${tx.currency} ${tx.price}` : ""}
                   </div>
+                  ${m.accruedInfo ? `<div style="font-size:10.5px;color:var(--primary);font-weight:700;">💧 內含利息 +USD ${CV.fmt(m.accruedInfo.accruedUsd)}（${m.accruedInfo.lastCouponDate.slice(5)}起 ${m.accruedInfo.accruedDays}天）</div>` : ""}
                   ${tx.note ? `<div class="small-muted" style="font-size:10.5px;">${CV.esc(tx.note)}</div>` : ""}
                 </div>
                 <div style="text-align:right;flex-shrink:0;">
@@ -1461,10 +1613,12 @@
 
     mount.querySelectorAll("[data-asub]").forEach(b => b.addEventListener("click", () => { assetsSub = b.dataset.asub; renderAssets(); }));
     const rq = document.getElementById("refreshQuotesBtn"); if (rq) rq.addEventListener("click", refreshLiveQuotes);
+    const jcf = document.getElementById("posJumpCfBtn"); if (jcf) jcf.addEventListener("click", () => { pnlSub = "cashflow"; CV.switchTab("pnl"); });
     const pm1 = document.getElementById("openPasteModalBtn"); if (pm1) pm1.addEventListener("click", openPasteModal);
     const pm2 = document.getElementById("openPasteModalBtn2"); if (pm2) pm2.addEventListener("click", openPasteModal);
     mount.querySelectorAll("[data-pm]").forEach(b => b.addEventListener("click", () => { posMarketFilter = b.dataset.pm; renderAssets(); }));
     const hz = document.getElementById("posHideZeroChk"); if (hz) hz.addEventListener("change", () => { posHideZero = hz.checked; renderAssets(); });
+    const h3p = document.getElementById("posHide3pChk"); if (h3p) h3p.addEventListener("change", () => { posHideThirdParty = h3p.checked; renderAssets(); });
     const addPosBtn = document.getElementById("openAddPosBtn"); if (addPosBtn) addPosBtn.addEventListener("click", openAddPosModal);
     const addAcctBtn = document.getElementById("openAddAcctBtn"); if (addAcctBtn) addAcctBtn.addEventListener("click", openAddAcctModal);
     const addTxBtn = document.getElementById("openAddTxBtn"); if (addTxBtn) addTxBtn.addEventListener("click", () => openEditTxModal(null));
@@ -1891,9 +2045,22 @@
             </div>
             <div><label class="lbl">日期</label><input id="ieDateInp" class="inp" type="date" value="${ym === CV.localYm() ? CV.localToday() : `${ym}-15`}" /></div>
           </div>
+          <div class="fx-bar">
+            <span style="font-weight:700;">幣別</span>
+            <select id="ieCcySel">
+              <option value="TWD">🇹🇼 TWD 台幣</option>
+              <option value="USD">🇺🇸 USD 美金</option>
+              <option value="AUD">🇦🇺 AUD 澳幣</option>
+            </select>
+            <span id="ieFxWrap" style="display:none;align-items:center;gap:5px;flex-wrap:wrap;">
+              <span>即期買入匯率</span>
+              <input id="ieFxInp" type="number" step="0.001" style="width:76px;" value="${fxRate("USD")}" />
+              <span id="ieTwdPrev" style="font-weight:800;color:var(--primary);"></span>
+            </span>
+          </div>
           <div class="form-2">
-            <div><label class="lbl">金額 (NT$) *</label><input id="ieAmtInp" class="inp" type="number" inputmode="decimal" placeholder="例：15000" /></div>
-            <div><label class="lbl">備註說明</label><input id="ieNoteInp" class="inp" type="text" placeholder="例：日本機票、房屋稅、王道定存息" /></div>
+            <div><label class="lbl" id="ieAmtLbl">金額 (TWD) *</label><input id="ieAmtInp" class="inp" type="number" step="any" inputmode="decimal" placeholder="例：15000" /></div>
+            <div><label class="lbl">備註說明</label><input id="ieNoteInp" class="inp" type="text" placeholder="例：RSU 24股、日本機票、王道定存息" /></div>
           </div>
           <button id="ieSaveBtn" type="button" class="primary-btn">✅ 記帳並即時更新 ${CV.esc(ym)} 月損益表</button>
         </div>
@@ -1956,11 +2123,17 @@
           `}
           <div class="form-2">
             <div><label class="lbl">日期</label><input id="cfDateInp" class="inp" type="date" value="${CV.localToday()}" /></div>
-            <div><label class="lbl">金額（原幣 USD/TWD）*</label><input id="cfAmtInp" class="inp" type="number" step="any" placeholder="例：1742.5" /></div>
+            <div><label class="lbl" id="cfAmtLbl">金額（原幣 USD/TWD）*</label><input id="cfAmtInp" class="inp" type="number" step="any" placeholder="例：1742.5" /></div>
           </div>
           <div class="form-2">
-            <div><label class="lbl">等值台幣（外幣選填，留空依即期買入算）</label><input id="cfTwdInp" class="inp" type="number" step="any" placeholder="自動換算" /></div>
-            <div><label class="lbl">備註</label><input id="cfNoteInp" class="inp" type="text" placeholder="例：美債半年配息轉買QQQ" /></div>
+            <div>
+              <label class="lbl">USD 匯率（預帶台銀即期買入・可改）</label>
+              <input id="cfFxInp" class="inp" type="number" step="0.001" value="${fxRate("USD")}" />
+            </div>
+            <div><label class="lbl">等值台幣（自動依匯率算・可手改）</label><input id="cfTwdInp" class="inp" type="number" step="any" placeholder="自動換算" /></div>
+          </div>
+          <div style="margin-bottom:8px;">
+            <label class="lbl">備註</label><input id="cfNoteInp" class="inp" type="text" placeholder="例：銀行匯款買美股、美債配息轉買QQQ、期貨入金" />
           </div>
           <button id="cfSaveBtn" type="button" class="primary-btn">✅ 記錄現金流並自動重算當月損益</button>
         </div>
@@ -1980,6 +2153,7 @@
                   <div class="small-muted">${CV.esc(tx.tx_date)}・${CV.esc(tx.broker || "")}${tx.meta && tx.meta.twd_amount && tx.currency !== "TWD" ? `・NT$${CV.fmt(tx.meta.twd_amount)}` : ""}</div>
                 </div>
                 <b style="color:${amt >= 0 ? "var(--emerald)" : "var(--rose)"};">${amt >= 0 ? "+" : ""}${tx.currency} ${CV.fmt(amt)}</b>
+                <button type="button" class="del-btn" data-cf-edit="${tx.id}">✏️</button>
                 <button type="button" class="del-btn" data-cf-del="${tx.id}">✕</button>
               </div>`;
           }).join("") || `<div class="small-muted" style="text-align:center;padding:12px;">尚無現金流紀錄。</div>`}
@@ -2011,31 +2185,71 @@
       CV.renderAll(); CV.toast("已刪除快照");
     }));
 
-    // Income / Expense Handlers
+    // Income / Expense Handlers (With USD/AUD + Editable BOT spot_buy FX!)
     mount.querySelectorAll("[data-iemode]").forEach(b => b.addEventListener("click", () => { ieMode = b.dataset.iemode; renderPnl(); }));
+    const ieCatSel = document.getElementById("ieCatSel");
+    const ieCcySel = document.getElementById("ieCcySel");
+    const ieFxWrap = document.getElementById("ieFxWrap");
+    const ieFxInp = document.getElementById("ieFxInp");
+    const ieAmtInp = document.getElementById("ieAmtInp");
+    const ieAmtLbl = document.getElementById("ieAmtLbl");
+    const ieTwdPrev = document.getElementById("ieTwdPrev");
+    function syncIeFxUi() {
+      if (!ieCcySel) return;
+      const ccy = ieCcySel.value;
+      const isFx = ccy !== "TWD";
+      if (ieFxWrap) ieFxWrap.style.display = isFx ? "inline-flex" : "none";
+      if (ieAmtLbl) ieAmtLbl.textContent = `金額 (${ccy}) *`;
+      if (isFx && ieTwdPrev) {
+        const a = parseFloat(ieAmtInp.value) || 0;
+        const r = parseFloat(ieFxInp.value) || fxRate(ccy);
+        ieTwdPrev.textContent = a > 0 ? `≈ NT$ ${CV.fmt(Math.round(a * r))}` : "";
+      }
+    }
+    if (ieCatSel) ieCatSel.addEventListener("change", () => {
+      const k = ieCatSel.value;
+      if (k === "rsu" || k === "int_fx_cd" || k === "int_fx_ins") {
+        ieCcySel.value = "USD";
+        ieFxInp.value = fxRate("USD");
+      } else {
+        ieCcySel.value = "TWD";
+      }
+      syncIeFxUi();
+    });
+    if (ieCcySel) ieCcySel.addEventListener("change", () => {
+      if (ieCcySel.value !== "TWD") ieFxInp.value = fxRate(ieCcySel.value);
+      syncIeFxUi();
+    });
+    if (ieAmtInp) ieAmtInp.addEventListener("input", syncIeFxUi);
+    if (ieFxInp) ieFxInp.addEventListener("input", syncIeFxUi);
+
     const ieSave = document.getElementById("ieSaveBtn");
     if (ieSave) ieSave.addEventListener("click", async () => {
       const catKey = document.getElementById("ieCatSel").value;
       const dt = document.getElementById("ieDateInp").value || CV.localToday();
-      const amt = parseFloat(document.getElementById("ieAmtInp").value) || 0;
+      const ccy = ieCcySel ? ieCcySel.value : "TWD";
+      const rawAmt = parseFloat(document.getElementById("ieAmtInp").value) || 0;
+      const fxUsed = ccy === "TWD" ? 1 : (parseFloat(ieFxInp.value) || fxRate(ccy));
+      const amtTwd = Math.round(rawAmt * fxUsed);
       const note = document.getElementById("ieNoteInp").value.trim();
-      if (amt <= 0) { CV.toast("請輸入大於 0 的金額"); return; }
+      if (rawAmt <= 0) { CV.toast("請輸入大於 0 的金額"); return; }
       const catObj = (ieMode === "expense" ? EXP_CATS : INC_CATS).find(c => c.key === catKey) || { label: catKey };
       const targetYm = dt.slice(0, 7);
+      const fxNote = ccy !== "TWD" ? `${ccy} ${CV.fmt(rawAmt)} × ${fxUsed}${note ? "・" + note : ""}` : note;
 
       await upsertRow("fin_transactions", "transactions", {
         tx_type: ieMode, tx_date: dt, sell_date: dt, symbol: catKey,
         name: catObj.label, broker: targetYm, currency: "TWD",
-        shares: 1, price: amt, sell_price: 0, amount: amt, realized_pnl: 0, dividend: 0,
-        dedup_key: `${ieMode}|${dt}|${catKey}|${amt}|${Date.now()}`, note, meta: { cat: catKey }
+        shares: 1, price: amtTwd, sell_price: 0, amount: amtTwd, realized_pnl: 0, dividend: 0,
+        dedup_key: `${ieMode}|${dt}|${catKey}|${amtTwd}|${Date.now()}`, note: fxNote,
+        meta: { cat: catKey, orig_ccy: ccy, orig_amt: rawAmt, fx_rate: fxUsed }
       });
 
-      // Ensure month snapshot exists and increment its details.inc / details.exp
       let snap = W.snapshots.find(s => s.ym === targetYm && !s.is_forecast);
       if (!snap) {
         const t = computeTotals();
         snap = {
-          id: CV.uuid(), ym: targetYm, snap_date: `${targetYm}-28`, is_forecast: false, fx_usd: fxRate("USD"),
+          id: CV.uuid(), ym: targetYm, snap_date: `${targetYm}-28`, is_forecast: false, fx_usd: ccy === "USD" ? fxUsed : fxRate("USD"),
           net_worth: Math.round(t.netWorth), total_assets: Math.round(t.totalAssets),
           liquid_assets: Math.round(t.liquidAssets), fixed_assets: Math.round(t.fixedAssets),
           total_debt: Math.round(t.totalDebt), liquid_debt: Math.round(t.liquidDebt), fixed_debt: Math.round(t.fixedDebt),
@@ -2046,11 +2260,17 @@
         await upsertRow("fin_monthly_snapshots", "snapshots", snap, "owner_id,ym");
       }
       const d = ensureSnapDetails(snap);
-      if (ieMode === "income") d.inc[catKey] = Math.round((Number(d.inc[catKey]) || 0) + amt);
-      else d.exp[catKey] = Math.round((Number(d.exp[catKey]) || 0) + amt);
+      if (ieMode === "income") {
+        d.inc[catKey] = Math.round((Number(d.inc[catKey]) || 0) + amtTwd);
+        if (catKey === "rsu" && ccy === "USD") {
+          d.cf.rsu_usd = Number(((Number(d.cf.rsu_usd) || 0) + rawAmt).toFixed(2));
+        }
+      } else {
+        d.exp[catKey] = Math.round((Number(d.exp[catKey]) || 0) + amtTwd);
+      }
       await recalcAllSnapshots(true, new Set([targetYm]));
       CV.renderAll();
-      CV.toast(`已記錄 ${catObj.label} NT$${CV.fmt(amt)} 並更新 ${targetYm} 月損益 ✓`);
+      CV.toast(`已記錄 ${catObj.label} NT$${CV.fmt(amtTwd)} 並更新 ${targetYm} 月損益 ✓`);
     });
 
     mount.querySelectorAll("[data-ie-del]").forEach(b => b.addEventListener("click", async () => {
@@ -2069,13 +2289,34 @@
       CV.renderAll(); CV.toast("已刪除並重算 ✓");
     }));
 
-    // Cashflow Transfer Handlers
+    // Cashflow Transfer Handlers (With Live USD × Editable FX Auto-Conversion!)
     mount.querySelectorAll("[data-cfmode]").forEach(b => b.addEventListener("click", () => { cfMode = b.dataset.cfmode; renderPnl(); }));
     mount.querySelectorAll("[data-cfbf]").forEach(b => b.addEventListener("click", () => { cfBucketFilter = b.dataset.cfbf; renderPnl(); }));
+    const cfAmtInp = document.getElementById("cfAmtInp");
+    const cfFxInp = document.getElementById("cfFxInp");
+    const cfTwdInp = document.getElementById("cfTwdInp");
+    function autoCalcCfTwd() {
+      if (!cfAmtInp || !cfTwdInp) return;
+      const a = Math.abs(parseFloat(cfAmtInp.value) || 0);
+      const fx = parseFloat(cfFxInp && cfFxInp.value) || fxRate("USD");
+      const srcKey = cfMode === "transfer"
+        ? (document.getElementById("cfFromBucket") && document.getElementById("cfFromBucket").value)
+        : (document.getElementById("cfSingleBucket") && document.getElementById("cfSingleBucket").value);
+      const ccy = (CF_BUCKETS[srcKey] && CF_BUCKETS[srcKey].ccy) || "USD";
+      const lbl = document.getElementById("cfAmtLbl");
+      if (lbl) lbl.textContent = `金額 (${ccy}) *`;
+      if (a > 0) cfTwdInp.value = ccy === "USD" ? Math.round(a * fx) : Math.round(a);
+    }
+    if (cfAmtInp) cfAmtInp.addEventListener("input", autoCalcCfTwd);
+    if (cfFxInp) cfFxInp.addEventListener("input", autoCalcCfTwd);
+    const cfFromEl = document.getElementById("cfFromBucket"); if (cfFromEl) cfFromEl.addEventListener("change", autoCalcCfTwd);
+    const cfSingleEl = document.getElementById("cfSingleBucket"); if (cfSingleEl) cfSingleEl.addEventListener("change", autoCalcCfTwd);
+
     const cfSave = document.getElementById("cfSaveBtn");
     if (cfSave) cfSave.addEventListener("click", async () => {
       const dt = document.getElementById("cfDateInp").value || CV.localToday();
       const amt = Math.abs(parseFloat(document.getElementById("cfAmtInp").value) || 0);
+      const fx = parseFloat(cfFxInp && cfFxInp.value) || fxRate("USD");
       const twdOverride = parseFloat(document.getElementById("cfTwdInp").value) || 0;
       const note = document.getElementById("cfNoteInp").value.trim();
       if (amt <= 0) { CV.toast("請輸入金額"); return; }
@@ -2086,7 +2327,6 @@
         const toB = document.getElementById("cfToBucket").value;
         if (fromB === toB) { CV.toast("轉出與轉入項目不可相同"); return; }
         const fMeta = CF_BUCKETS[fromB], tMeta = CF_BUCKETS[toB];
-        const fx = fxRate("USD");
         const outTwd = fMeta.ccy === "USD" ? (twdOverride || Math.round(amt * fx)) : amt;
         const inAmt = tMeta.ccy === fMeta.ccy ? amt : (tMeta.ccy === "USD" ? Number((outTwd / fx).toFixed(2)) : outTwd);
 
@@ -2094,13 +2334,13 @@
           tx_type: "cashflow", tx_date: dt, sell_date: dt, symbol: fromB,
           name: `${fMeta.label} 轉出 → ${tMeta.label}`, broker: note || "跨桶調度", currency: fMeta.ccy,
           shares: 1, price: -amt, sell_price: 0, amount: -amt, realized_pnl: 0, dividend: 0,
-          dedup_key: `cf|${fromB}|${dt}|-${amt}|${Date.now()}`, note, meta: { bucket: fromB, twd_amount: -outTwd, direction: "out" }
+          dedup_key: `cf|${fromB}|${dt}|-${amt}|${Date.now()}`, note, meta: { bucket: fromB, twd_amount: -outTwd, fx_rate: fx, direction: "out" }
         });
         await upsertRow("fin_transactions", "transactions", {
           tx_type: "cashflow", tx_date: dt, sell_date: dt, symbol: toB,
           name: `${tMeta.label} 轉入 ← ${fMeta.label}`, broker: note || "跨桶調度", currency: tMeta.ccy,
           shares: 1, price: inAmt, sell_price: 0, amount: inAmt, realized_pnl: 0, dividend: 0,
-          dedup_key: `cf|${toB}|${dt}|+${inAmt}|${Date.now() + 1}`, note, meta: { bucket: toB, twd_amount: outTwd, direction: "in" }
+          dedup_key: `cf|${toB}|${dt}|+${inAmt}|${Date.now() + 1}`, note, meta: { bucket: toB, twd_amount: outTwd, fx_rate: fx, direction: "in" }
         });
         await applyCashflowToSnapshot(targetYm, fromB, -amt, -outTwd);
         await applyCashflowToSnapshot(targetYm, toB, inAmt, outTwd);
@@ -2111,18 +2351,23 @@
         const dir = document.getElementById("cfSingleDir").value;
         const signed = dir === "out" ? -amt : amt;
         const bMeta = CF_BUCKETS[b];
-        const twd = bMeta.ccy === "USD" ? (twdOverride ? (dir === "out" ? -Math.abs(twdOverride) : Math.abs(twdOverride)) : Math.round(signed * fxRate("USD"))) : signed;
+        const twd = bMeta.ccy === "USD" ? (twdOverride ? (dir === "out" ? -Math.abs(twdOverride) : Math.abs(twdOverride)) : Math.round(signed * fx)) : signed;
         await upsertRow("fin_transactions", "transactions", {
           tx_type: "cashflow", tx_date: dt, sell_date: dt, symbol: b,
           name: `${bMeta.label} ${dir === "in" ? "入金" : "出金"}`, broker: note || "資金調度", currency: bMeta.ccy,
           shares: 1, price: signed, sell_price: 0, amount: signed, realized_pnl: 0, dividend: 0,
-          dedup_key: `cf|${b}|${dt}|${signed}|${Date.now()}`, note, meta: { bucket: b, twd_amount: twd, direction: dir }
+          dedup_key: `cf|${b}|${dt}|${signed}|${Date.now()}`, note, meta: { bucket: b, twd_amount: twd, fx_rate: fx, direction: dir }
         });
         await applyCashflowToSnapshot(targetYm, b, signed, twd);
         CV.renderAll();
         CV.toast(`已記錄現金流並重算 ${targetYm} 損益 ✓`);
       }
     });
+
+    mount.querySelectorAll("[data-cf-edit]").forEach(b => b.addEventListener("click", () => {
+      const tx = W.transactions.find(x => x.id === b.dataset.cfEdit);
+      if (tx) openEditTxModal(tx);
+    }));
 
     mount.querySelectorAll("[data-cf-del]").forEach(b => b.addEventListener("click", async () => {
       const tx = W.transactions.find(x => x.id === b.dataset.cfDel);
@@ -2316,17 +2561,28 @@
         <div id="wsAutoSummary" style="background:var(--surface-soft);border-radius:10px;padding:9px 11px;font-size:12px;margin-bottom:9px;"></div>
         <div class="form-2">
           <div><label class="lbl">快照月份 (YYYY-MM)</label><input id="wsYm" class="inp" type="month" /></div>
-          <div><label class="lbl">台銀即期買入 USD 匯率</label><input id="wsFx" class="inp" type="number" step="0.001" /></div>
+          <div>
+            <label class="lbl" style="display:flex;justify-content:space-between;"><span>USD 匯率（可手改）</span><button type="button" id="wsResetFxBtn" class="mini-btn" style="padding:0 5px;font-size:10px;">抓即期買入</button></label>
+            <input id="wsFx" class="inp" type="number" step="0.001" />
+          </div>
+        </div>
+        <div style="display:flex;justify-content:space-between;align-items:center;margin:2px 0 6px;">
+          <span style="font-size:11.5px;font-weight:800;">💸 本月各帳戶淨匯入／匯出（防損益失真）</span>
+          <button type="button" id="wsPullCfBtn" class="mini-btn" style="color:var(--primary);font-size:10.5px;">🔄 帶入資金調度表</button>
         </div>
         <div class="form-2">
-          <div><label class="lbl">本月美股現金流 (USD)</label><input id="wsCfUs" class="inp" type="number" step="any" value="0" /></div>
-          <div><label class="lbl">本月美債現金流 (USD)</label><input id="wsCfBond" class="inp" type="number" step="any" value="0" /></div>
+          <div><label class="lbl">美股現金流 (USD)</label><input id="wsCfUs" class="inp" type="number" step="any" value="0" /><div id="wsCfUsTwdLbl" class="small-muted" style="font-size:10.5px;"></div></div>
+          <div><label class="lbl">美債現金流 (USD)</label><input id="wsCfBond" class="inp" type="number" step="any" value="0" /></div>
         </div>
         <div class="form-2">
-          <div><label class="lbl">本月台股現金流 (TWD)</label><input id="wsCfTw" class="inp" type="number" step="any" value="0" /></div>
-          <div><label class="lbl">本月期貨現金流 (TWD)</label><input id="wsCfFut" class="inp" type="number" step="any" value="0" /></div>
+          <div><label class="lbl">RSU 歸屬 (USD)</label><input id="wsCfRsu" class="inp" type="number" step="any" value="0" /><div id="wsCfRsuTwdLbl" class="small-muted" style="font-size:10.5px;"></div></div>
+          <div><label class="lbl">台股現金流 (TWD)</label><input id="wsCfTw" class="inp" type="number" step="any" value="0" /></div>
         </div>
-        <div class="small-muted" style="margin-bottom:8px;">儲存後將自動套用 81 欄連鎖公式計算各項損益，並保留你本月已填寫的收支細項！</div>
+        <div class="form-2">
+          <div><label class="lbl">期貨現金流 (TWD)</label><input id="wsCfFut" class="inp" type="number" step="any" value="0" /></div>
+          <div><label class="lbl">福儲提撥 (TWD)</label><input id="wsCfPen" class="inp" type="number" step="any" value="0" /></div>
+        </div>
+        <div class="small-muted" style="margin-bottom:8px;">儲存後將自動套用 81 欄連鎖公式計算各項損益，並以你指定的匯率換算美金項目！</div>
         <button id="wsCommitBtn" type="button" class="primary-btn">✅ 儲存並動態重算本月＆隔月損益</button>
       </div>
     </div>
@@ -2539,16 +2795,21 @@
     wAddModal.classList.add("open");
   }
 
-  // ---- Dynamic Snapshot Month Editor Modal (Cascades to Current & Next Month!) ----
+  // ---- Dynamic Snapshot Month Editor Modal (USD-native + Editable FX Auto-Conversion!) ----
   function openEditSnapModal(s) {
     const d = ensureSnapDetails(s);
-    document.getElementById("waTitle").textContent = `✏️ 編輯 ${s.ym} 月損益資料（自動連動重算）`;
+    const initFx = Number(s.fx_usd) || fxRate("USD");
+    const rsuUsdInit = Number(d.cf.rsu_usd) || (initFx > 0 && d.inc.rsu ? Number((d.inc.rsu / initFx).toFixed(2)) : 0);
+    document.getElementById("waTitle").textContent = `✏️ 編輯 ${s.ym} 月損益資料（支援美金＆手動改匯率）`;
     document.getElementById("waBody").innerHTML = `
-      <div class="small-muted" style="margin-bottom:8px;">修改任一資產期末值、匯率、現金流或收支後，將自動套用 81 欄公式重算 <b>${s.ym}</b> 與 <b>${nextYmOf(s.ym)}</b> 及年度總表！</div>
+      <div class="small-muted" style="margin-bottom:8px;">美股／美債／RSU 皆可直接填 <b>美金 (USD)</b>，調整匯率時自動連動換算台幣並重算 <b>${s.ym}</b> 與 <b>${nextYmOf(s.ym)}</b>！</div>
       <div style="font-weight:800;font-size:12px;margin-bottom:4px;">📈 期末投資資產＆匯率</div>
       <div class="form-2">
         <div><label class="lbl">美股總資產 (USD, 含債/RSU)</label><input id="esUs" class="inp" type="number" step="any" value="${s.us_stock_usd}" /></div>
-        <div><label class="lbl">USD 匯率（即期買入）</label><input id="esFx" class="inp" type="number" step="0.001" value="${s.fx_usd}" /></div>
+        <div>
+          <label class="lbl" style="display:flex;justify-content:space-between;"><span>USD 匯率（可手改）</span><button type="button" id="esLiveFxBtn" class="mini-btn" style="padding:0 5px;font-size:10px;">套用 ${fxRate("USD")}</button></label>
+          <input id="esFx" class="inp" type="number" step="0.001" value="${initFx}" />
+        </div>
       </div>
       <div class="form-2">
         <div><label class="lbl">美債總資產 (USD)</label><input id="esBond" class="inp" type="number" step="any" value="${s.us_bond_usd}" /></div>
@@ -2562,13 +2823,13 @@
         <div><label class="lbl">Google 福儲 (TWD)</label><input id="esPen" class="inp" type="number" step="any" value="${s.pension_twd}" /></div>
         <div><label class="lbl">美股現金流 (USD)</label><input id="esCfUs" class="inp" type="number" step="any" value="${d.cf.us_stock_usd || 0}" /></div>
       </div>
-      <div style="font-weight:800;font-size:12px;margin:6px 0 4px;">💸 當月各桶現金流量（正＝流入，負＝流出）</div>
+      <div style="font-weight:800;font-size:12px;margin:6px 0 4px;">💸 當月各桶現金流量（美金自動 × 匯率換算）</div>
       <div class="form-2">
-        <div><label class="lbl">美股現金流 (TWD)</label><input id="esCfUsTwd" class="inp" type="number" step="any" value="${d.cf.us_stock_twd || 0}" /></div>
+        <div><label class="lbl">美股現金流台幣（自動換算可手改）</label><input id="esCfUsTwd" class="inp" type="number" step="any" value="${d.cf.us_stock_twd || 0}" /></div>
         <div><label class="lbl">美債現金流 (USD)</label><input id="esCfBond" class="inp" type="number" step="any" value="${d.cf.us_bond_usd || 0}" /></div>
       </div>
       <div class="form-2">
-        <div><label class="lbl">RSU 歸屬流入 (USD)</label><input id="esCfRsu" class="inp" type="number" step="any" value="${d.cf.rsu_usd || 0}" /></div>
+        <div><label class="lbl">RSU 歸屬 (USD・自動算台幣收入)</label><input id="esCfRsu" class="inp" type="number" step="any" value="${rsuUsdInit}" /><div id="esRsuTwdHint" class="small-muted" style="font-size:10.5px;">≈ NT$ ${CV.fmt(Math.round(rsuUsdInit * initFx))}</div></div>
         <div><label class="lbl">台股現金流 (TWD)</label><input id="esCfTw" class="inp" type="number" step="any" value="${d.cf.tw_stock_twd || 0}" /></div>
       </div>
       <div class="form-2">
@@ -2578,8 +2839,8 @@
       <details style="margin:6px 0 10px;background:var(--surface-soft);padding:8px;border-radius:10px;">
         <summary style="font-size:12px;">💵 展開編輯本月收入＆支出細項</summary>
         <div class="form-2" style="margin-top:8px;">
-          <div><label class="lbl">稅前薪資</label><input id="esIncSal" class="inp" type="number" value="${d.inc.salary || 0}" /></div>
-          <div><label class="lbl">RSU 收入 (TWD)</label><input id="esIncRsu" class="inp" type="number" value="${d.inc.rsu || 0}" /></div>
+          <div><label class="lbl">稅前薪資 (TWD)</label><input id="esIncSal" class="inp" type="number" value="${d.inc.salary || 0}" /></div>
+          <div><label class="lbl">RSU 收入 (TWD・連動上方USD)</label><input id="esIncRsu" class="inp" type="number" value="${d.inc.rsu || Math.round(rsuUsdInit * initFx)}" /></div>
           <div><label class="lbl">活存/定存/儲蓄險息</label><input id="esIncInt" class="inp" type="number" value="${(d.inc.int_cash || 0) + (d.inc.int_twd_cd || 0) + (d.inc.int_fx_cd || 0) + (d.inc.int_twd_ins || 0) + (d.inc.int_fx_ins || 0)}" /></div>
           <div><label class="lbl">信用卡/發票回饋</label><input id="esIncCard" class="inp" type="number" value="${d.inc.int_card || 0}" /></div>
           <div><label class="lbl">月花費（生活）</label><input id="esExpLiv" class="inp" type="number" value="${d.exp.living || 0}" /></div>
@@ -2589,6 +2850,29 @@
         </div>
       </details>
       <button id="esSaveBtn" type="button" class="primary-btn">💾 儲存並連鎖重算本月＆隔月損益</button>`;
+
+    const esFxEl = document.getElementById("esFx");
+    const esCfUsEl = document.getElementById("esCfUs");
+    const esCfUsTwdEl = document.getElementById("esCfUsTwd");
+    const esCfRsuEl = document.getElementById("esCfRsu");
+    const esIncRsuEl = document.getElementById("esIncRsu");
+    const esRsuHint = document.getElementById("esRsuTwdHint");
+    function syncEsUsdTwd() {
+      const fx = parseFloat(esFxEl.value) || fxRate("USD");
+      const cfUs = parseFloat(esCfUsEl.value) || 0;
+      const rsuU = parseFloat(esCfRsuEl.value) || 0;
+      esCfUsTwdEl.value = Math.round(cfUs * fx);
+      esIncRsuEl.value = Math.round(rsuU * fx);
+      if (esRsuHint) esRsuHint.textContent = `≈ NT$ ${CV.fmt(Math.round(rsuU * fx))}（× ${fx}）`;
+    }
+    esFxEl.addEventListener("input", syncEsUsdTwd);
+    esCfUsEl.addEventListener("input", syncEsUsdTwd);
+    esCfRsuEl.addEventListener("input", syncEsUsdTwd);
+    document.getElementById("esLiveFxBtn").addEventListener("click", () => {
+      esFxEl.value = fxRate("USD");
+      syncEsUsdTwd();
+      CV.toast(`已套用最新${fxSourceLabel()} USD ${fxRate("USD")}`);
+    });
 
     document.getElementById("esSaveBtn").addEventListener("click", async () => {
       s.us_stock_usd = parseFloat(document.getElementById("esUs").value) || 0;
@@ -2755,26 +3039,60 @@
     CV.toast(`成功匯入 ${toInsert.length} 筆紀錄 ✓`);
   });
 
-  // ---- 1-Click Monthly Snapshot Modal ----
+  // ---- 1-Click Monthly Snapshot Modal (Auto-pulls Cashflows + Live Editable FX!) ----
   const wSnapModal = document.getElementById("wSnapModal");
-  function openSnapshotModal() {
-    const ym = CV.getUi().ym;
+  function updateSnapModalPreview() {
+    const fx = parseFloat(document.getElementById("wsFx").value) || fxRate("USD");
+    const cfUs = parseFloat(document.getElementById("wsCfUs").value) || 0;
+    const cfRsu = parseFloat(document.getElementById("wsCfRsu").value) || 0;
+    const uLbl = document.getElementById("wsCfUsTwdLbl");
+    const rLbl = document.getElementById("wsCfRsuTwdLbl");
+    if (uLbl) uLbl.textContent = cfUs !== 0 ? `≈ NT$ ${CV.fmt(Math.round(cfUs * fx))}` : "";
+    if (rLbl) rLbl.textContent = cfRsu !== 0 ? `≈ NT$ ${CV.fmt(Math.round(cfRsu * fx))}` : "";
     const t = computeTotals();
+    const usAllTwd = Math.round((t.usStockUsd + t.usBondUsd) * fx);
+    document.getElementById("wsAutoSummary").innerHTML = `
+      <div><b>依指定匯率 USD ${fx} 即時彙總：</b></div>
+      <div>🇺🇸 美股含債 $${CV.fmt(t.usStockUsd + t.usBondUsd)} (約 NT$${CV.fmt(usAllTwd)})｜🏦 美債 $${CV.fmt(t.usBondUsd)}</div>
+      <div>🇹🇼 台股 NT$${CV.fmt(t.twStockTwd)}｜📉 期貨權益 NT$${CV.fmt(t.futuresMargin + t.futFloatTwd)}｜💎 淨資產 NT$${CV.fmt(t.netWorth)}</div>
+    `;
+  }
+  function fillSnapCashflows(ym, preferLedger = false) {
     const exist = W.snapshots.find(s => s.ym === ym && !s.is_forecast);
     const d = exist ? ensureSnapDetails(exist) : null;
+    const led = sumMonthCashflows(ym);
+    const useLed = preferLedger || !d;
+    document.getElementById("wsCfUs").value = useLed ? led.us_stock_usd : (d.cf.us_stock_usd || led.us_stock_usd || 0);
+    document.getElementById("wsCfBond").value = useLed ? led.us_bond_usd : (d.cf.us_bond_usd || led.us_bond_usd || 0);
+    document.getElementById("wsCfRsu").value = useLed ? led.rsu_usd : (d.cf.rsu_usd || led.rsu_usd || 0);
+    document.getElementById("wsCfTw").value = useLed ? led.tw_stock_twd : (d.cf.tw_stock_twd || led.tw_stock_twd || 0);
+    document.getElementById("wsCfFut").value = useLed ? led.tw_futures_twd : (d.cf.tw_futures_twd || led.tw_futures_twd || 0);
+    document.getElementById("wsCfPen").value = useLed ? led.pension_twd : (d.cf.pension_twd || led.pension_twd || 0);
+    updateSnapModalPreview();
+  }
+  function openSnapshotModal() {
+    const ym = CV.getUi().ym;
     document.getElementById("wsYm").value = ym;
     document.getElementById("wsFx").value = fxRate("USD");
-    document.getElementById("wsCfUs").value = d ? (d.cf.us_stock_usd || 0) : 0;
-    document.getElementById("wsCfBond").value = d ? (d.cf.us_bond_usd || 0) : 0;
-    document.getElementById("wsCfTw").value = d ? (d.cf.tw_stock_twd || 0) : 0;
-    document.getElementById("wsCfFut").value = d ? (d.cf.tw_futures_twd || 0) : 0;
-    document.getElementById("wsAutoSummary").innerHTML = `
-      <div><b>自動彙總當下資產（台銀即期買入 USD ${fxRate("USD")}）：</b></div>
-      <div>💎 淨資產：<b>NT$ ${CV.fmt(t.netWorth)}</b>（總資產 ${CV.fmt(t.totalAssets)} − 負債 ${CV.fmt(t.totalDebt)}）</div>
-      <div>🇺🇸 美股含債 $${CV.fmt(t.usStockUsd + t.usBondUsd)}｜🏦 美債 $${CV.fmt(t.usBondUsd)}｜🇹🇼 台股 NT$${CV.fmt(t.twStockTwd)}｜📉 期貨權益 NT$${CV.fmt(t.futuresMargin + t.futFloatTwd)}</div>
-    `;
+    fillSnapCashflows(ym, false);
     wSnapModal.classList.add("open");
   }
+  ["wsFx", "wsCfUs", "wsCfRsu"].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.addEventListener("input", updateSnapModalPreview);
+  });
+  document.getElementById("wsYm").addEventListener("change", e => fillSnapCashflows(e.target.value, false));
+  document.getElementById("wsResetFxBtn").addEventListener("click", () => {
+    document.getElementById("wsFx").value = fxRate("USD");
+    updateSnapModalPreview();
+    CV.toast(`已帶入${fxSourceLabel()} USD ${fxRate("USD")}`);
+  });
+  document.getElementById("wsPullCfBtn").addEventListener("click", () => {
+    const ym = document.getElementById("wsYm").value || CV.getUi().ym;
+    const led = sumMonthCashflows(ym);
+    fillSnapCashflows(ym, true);
+    CV.toast(`已從「資金調度」帶入 ${ym} 共 ${led.count} 筆匯入／匯出 ✓`);
+  });
   document.getElementById("wsCloseBtn").addEventListener("click", () => wSnapModal.classList.remove("open"));
   wSnapModal.addEventListener("click", e => { if (e.target === wSnapModal) wSnapModal.classList.remove("open"); });
   document.getElementById("wsCommitBtn").addEventListener("click", async () => {
@@ -2788,10 +3106,15 @@
     prevDet.cf.us_stock_usd = parseFloat(document.getElementById("wsCfUs").value) || 0;
     prevDet.cf.us_stock_twd = Math.round(prevDet.cf.us_stock_usd * fx);
     prevDet.cf.us_bond_usd = parseFloat(document.getElementById("wsCfBond").value) || 0;
+    prevDet.cf.rsu_usd = parseFloat(document.getElementById("wsCfRsu").value) || 0;
     prevDet.cf.tw_stock_twd = parseFloat(document.getElementById("wsCfTw").value) || 0;
     prevDet.cf.tw_futures_twd = parseFloat(document.getElementById("wsCfFut").value) || 0;
+    prevDet.cf.pension_twd = parseFloat(document.getElementById("wsCfPen").value) || 0;
+    if (prevDet.cf.rsu_usd > 0) {
+      prevDet.inc = Object.assign({}, prevDet.inc || {});
+      prevDet.inc.rsu = Math.round(prevDet.cf.rsu_usd * fx);
+    }
 
-    // Preserve RSU USD open valuation
     const googPos = W.positions.find(p => p.symbol === "GOOG");
     const rsuSh = W.transactions.filter(x => x.tx_type === "rsu" && !x.sell_date).reduce((s, x) => s + (Number(x.shares) || 0), 0);
     const rsuValUsd = googPos ? Math.round(rsuSh * Number(googPos.last_price) * 100) / 100 : (exist ? exist.rsu_usd : 0);
@@ -2813,7 +3136,7 @@
     await recalcAllSnapshots(true, new Set([ym, nextYmOf(ym)]));
     wSnapModal.classList.remove("open");
     CV.renderAll();
-    CV.toast(`已建立 ${ym} 快照並自動重算損益 ✓`);
+    CV.toast(`已以 USD ${fx} 建立 ${ym} 快照並自動重算損益 ✓`);
   });
 
   // ---- RSU Forecast Modal ----
@@ -3043,6 +3366,98 @@
     });
   }
 
+  function renderSettingsFx() {
+    const mount = document.getElementById("settingsFxMount");
+    if (!mount) return;
+    const pref = loadFxPref();
+    const rawUsd = Number(pref.raw && pref.raw.USD) || 0;
+    const rawAud = Number(pref.raw && pref.raw.AUD) || 0;
+    const rawJpy = Number(pref.raw && pref.raw.JPY) || 0;
+    const bUsd = Number((pref.bonus && pref.bonus.USD) ?? 0.031);
+    const bAud = Number((pref.bonus && pref.bonus.AUD) ?? 0.05);
+    const bJpy = Number((pref.bonus && pref.bonus.JPY) ?? 0);
+    const srcText = pref.source === "esun"
+      ? "🟢 玉山銀行官網即期買入"
+      : (pref.source === "bot" ? (pref.fallback ? "🟡 台灣銀行即期買入（玉山備援）" : "🟢 台灣銀行官方 CSV 即期買入") : "⚪ 尚未更新／手動匯率");
+    mount.innerHTML = `
+      <div style="background:var(--surface2);border:1px solid var(--border);border-radius:10px;padding:9px 11px;margin-bottom:10px;font-size:11.5px;line-height:1.6;">
+        <div><b>目前匯率來源：</b>${srcText}${pref.updated_at ? ` <span class="small-muted">(${String(pref.updated_at).slice(0, 16).replace("T", " ")})</span>` : ""}</div>
+        ${rawUsd > 0 ? `<div class="small-muted">原始牌告即期買入：USD ${rawUsd} ${bUsd ? `(${bUsd >= 0 ? "+" : ""}${bUsd} → <b>${fxRate("USD")}</b>)` : ""}・AUD ${rawAud || "—"} ${rawAud && bAud ? `(${bAud >= 0 ? "+" : ""}${bAud} → <b>${fxRate("AUD")}</b>)` : ""}</div>` : `<div class="small-muted">點下方「立即重抓最新匯率」即可抓玉山銀行即期買入並自動套用讓分。</div>`}
+        ${pref.note ? `<div style="color:var(--warn);margin-top:2px;">⚠️ ${CV.esc(pref.note)}</div>` : ""}
+      </div>
+      <div style="margin-bottom:8px;">
+        <label class="lbl">🏦 匯率抓取銀行來源</label>
+        <select id="sfxBankSel" class="inp">
+          <option value="esun" ${pref.bank !== "bot" ? "selected" : ""}>玉山銀行即期買入（優先，失敗自動備援台銀）</option>
+          <option value="bot" ${pref.bank === "bot" ? "selected" : ""}>台灣銀行官方 CSV 即期買入（flcsv/0/day）</option>
+        </select>
+      </div>
+      <div class="form-2">
+        <div><label class="lbl">🇺🇸 USD 採用匯率</label><input id="sfxUsd" class="inp" type="number" step="0.001" value="${fxRate("USD")}" /></div>
+        <div><label class="lbl">✨ USD 讓分（預設 +0.031）</label><input id="sfxBonusUsd" class="inp" type="number" step="0.001" value="${bUsd}" /></div>
+      </div>
+      <div class="form-2">
+        <div><label class="lbl">🇦🇺 AUD 採用匯率</label><input id="sfxAud" class="inp" type="number" step="0.001" value="${fxRate("AUD")}" /></div>
+        <div><label class="lbl">✨ AUD 讓分（預設 +0.05）</label><input id="sfxBonusAud" class="inp" type="number" step="0.001" value="${bAud}" /></div>
+      </div>
+      <div class="form-2">
+        <div><label class="lbl">🇯🇵 JPY 採用匯率</label><input id="sfxJpy" class="inp" type="number" step="0.0001" value="${fxRate("JPY")}" /></div>
+        <div><label class="lbl">✨ JPY 讓分</label><input id="sfxBonusJpy" class="inp" type="number" step="0.0001" value="${bJpy}" /></div>
+      </div>
+      <div class="row-actions" style="margin-top:6px;">
+        <button id="sfxSaveBtn" type="button" class="primary-btn" style="flex:1;padding:9px 10px;font-size:12.5px;">💾 儲存讓分並套用匯率</button>
+        <button id="sfxRefreshBtn" type="button" class="ghost-btn" style="flex:1;padding:9px 10px;font-size:12.5px;">🔄 立即重抓匯率＆股價</button>
+      </div>
+    `;
+    const syncPreview = (ccy, rawVal, bonusId, rateId) => {
+      if (rawVal <= 0) return;
+      const b = parseFloat(document.getElementById(bonusId).value) || 0;
+      document.getElementById(rateId).value = Number((rawVal + b).toFixed(4));
+    };
+    document.getElementById("sfxBonusUsd").addEventListener("input", () => syncPreview("USD", rawUsd, "sfxBonusUsd", "sfxUsd"));
+    document.getElementById("sfxBonusAud").addEventListener("input", () => syncPreview("AUD", rawAud, "sfxBonusAud", "sfxAud"));
+    document.getElementById("sfxBonusJpy").addEventListener("input", () => syncPreview("JPY", rawJpy, "sfxBonusJpy", "sfxJpy"));
+    document.getElementById("sfxBankSel").addEventListener("change", (e) => {
+      const p = loadFxPref();
+      p.bank = e.target.value;
+      saveFxPref(p);
+    });
+    document.getElementById("sfxSaveBtn").addEventListener("click", () => {
+      const p = loadFxPref();
+      p.bank = document.getElementById("sfxBankSel").value || "esun";
+      p.bonus = {
+        USD: parseFloat(document.getElementById("sfxBonusUsd").value) || 0,
+        AUD: parseFloat(document.getElementById("sfxBonusAud").value) || 0,
+        JPY: parseFloat(document.getElementById("sfxBonusJpy").value) || 0
+      };
+      const u = parseFloat(document.getElementById("sfxUsd").value);
+      const a = parseFloat(document.getElementById("sfxAud").value);
+      const j = parseFloat(document.getElementById("sfxJpy").value);
+      const patch = {};
+      if (u > 0) patch.USD = u;
+      if (a > 0) patch.AUD = a;
+      if (j > 0) patch.JPY = j;
+      if (!p.source) p.source = "manual";
+      saveFxPref(p);
+      if (Object.keys(patch).length) {
+        CV.setFx(patch);
+        CV.renderAll();
+        CV.toast(`已儲存讓分並套用匯率（USD ${fxRate("USD")}・AUD ${fxRate("AUD")}）✓`);
+      }
+    });
+    document.getElementById("sfxRefreshBtn").addEventListener("click", () => {
+      const p = loadFxPref();
+      p.bank = document.getElementById("sfxBankSel").value || "esun";
+      p.bonus = {
+        USD: parseFloat(document.getElementById("sfxBonusUsd").value) || 0,
+        AUD: parseFloat(document.getElementById("sfxBonusAud").value) || 0,
+        JPY: parseFloat(document.getElementById("sfxBonusJpy").value) || 0
+      };
+      saveFxPref(p);
+      refreshLiveQuotes();
+    });
+  }
+
   window.__WEALTH = {
     cloudLoad,
     renderAll: () => {
@@ -3050,6 +3465,7 @@
       renderAssets();
       renderPnl();
       renderBillsPanel();
+      renderSettingsFx();
     }
   };
   window.__WEALTH.renderAll();
