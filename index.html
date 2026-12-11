@@ -140,25 +140,113 @@
     .badge-rose { background: var(--rose-soft); color: var(--rose); }
     .badge-purple { background: var(--purple-soft); color: var(--purple); }
 
-    /* Filter Pills & Scene Chips */
-    .pill-bar { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 8px; scrollbar-width: none; }
-    .pill-bar::-webkit-scrollbar { display: none; }
+    /* Filter Pills & Scene Chips (Wrap cleanly — never clipped!) */
+    .pill-bar { display: flex; flex-wrap: wrap; gap: 6px; padding-bottom: 8px; }
+    .sub-pill-bar {
+      display: flex; flex-wrap: wrap; gap: 5px;
+      padding: 7px 8px; margin-bottom: 9px; border-radius: 12px;
+      background: var(--surface-soft); border: 1px solid var(--border);
+    }
     .pill {
       flex: 0 0 auto; border: 1px solid var(--border); background: var(--surface); color: var(--ink);
-      border-radius: 999px; padding: 5px 11px; font-size: 12px; font-weight: 700;
-      cursor: pointer; font-family: inherit; white-space: nowrap;
+      border-radius: 999px; padding: 5px 10px; font-size: 12px; font-weight: 700;
+      cursor: pointer; font-family: inherit; white-space: nowrap; transition: background 0.15s, color 0.15s;
     }
+    .pill.sub { padding: 4px 9px; font-size: 11.5px; }
     .pill.active { background: var(--primary); color: #FFFFFF; border-color: var(--primary); }
     body.dark .pill.active { background: #3B82F6; border-color: #3B82F6; color: #FFFFFF; }
 
-    /* Scene Recommendation Row */
+    /* Scene Picker in Card Add/Edit */
+    .scene-picker {
+      background: var(--surface-soft); border: 1px solid var(--border); border-radius: 12px;
+      padding: 9px 10px; margin-bottom: 9px;
+    }
+    .sp-group { margin-bottom: 7px; padding-bottom: 7px; border-bottom: 1px dashed var(--border); }
+    .sp-group:last-child { margin-bottom: 0; padding-bottom: 0; border-bottom: none; }
+    .sp-group-head {
+      display: flex; align-items: center; justify-content: space-between;
+      font-size: 11.5px; font-weight: 800; color: var(--ink); margin-bottom: 5px;
+    }
+    .sp-chips { display: flex; flex-wrap: wrap; gap: 5px; }
+    .sp-chip {
+      border: 1px solid var(--border); background: var(--surface); color: var(--ink);
+      border-radius: 999px; padding: 3px 9px; font-size: 11.5px; font-weight: 700;
+      cursor: pointer; font-family: inherit;
+    }
+    .sp-chip.on { background: var(--primary); color: #FFFFFF; border-color: var(--primary); }
+    body.dark .sp-chip.on { background: #3B82F6; border-color: #3B82F6; color: #FFFFFF; }
+
+    /* Scene Recommendation Card (with Cap Progress Bar) */
     .rec-row {
-      display: flex; align-items: center; justify-content: space-between; gap: 10px;
-      padding: 10px 11px; border-radius: 12px; background: var(--surface-soft);
-      border: 1px solid var(--border); margin-bottom: 7px;
+      display: flex; flex-direction: column; gap: 6px;
+      padding: 11px 12px; border-radius: 12px; background: var(--surface-soft);
+      border: 1px solid var(--border); margin-bottom: 8px;
     }
     .rec-row.top-pick { border-left: 4px solid var(--emerald); }
-    .rec-row.capped { border-left: 4px solid var(--rose); opacity: 0.78; }
+    .rec-row.capped { border-left: 4px solid var(--rose); opacity: 0.82; }
+    .rec-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+    .rec-bar-wrap { background: var(--surface); border-radius: 9px; padding: 7px 9px; border: 1px solid var(--border); }
+
+    /* Subtle Alert Banner (only shown when urgent) */
+    .alert-strip {
+      display: none; background: var(--gold-soft); color: var(--gold);
+      border: 1px solid color-mix(in srgb, var(--gold) 30%, transparent);
+      border-radius: 12px; padding: 9px 12px; margin-bottom: 12px; font-size: 12.5px; font-weight: 700;
+    }
+    .alert-strip.show { display: block; }
+
+    /* Bottom Sheet Drawer (Card Detail) */
+    .drawer-bg {
+      position: fixed; inset: 0; background: rgba(15,23,42,0.62); z-index: 110;
+      display: none; align-items: flex-end; justify-content: center;
+    }
+    .drawer-bg.open { display: flex; }
+    .drawer-sheet {
+      width: 100%; max-width: 560px; max-height: 86vh; overflow-y: auto;
+      background: var(--surface); border-radius: 22px 22px 0 0; border-top: 1px solid var(--border);
+      padding: 10px 16px calc(20px + env(safe-area-inset-bottom));
+      animation: slideUp 0.2s ease;
+    }
+    @keyframes slideUp { from { transform: translateY(28px); opacity: 0.5; } to { transform: translateY(0); opacity: 1; } }
+    .drawer-handle { width: 40px; height: 4px; border-radius: 999px; background: var(--border); margin: 0 auto 12px; }
+    .drawer-sec { margin-top: 13px; padding-top: 12px; border-top: 1px solid var(--border); }
+    .drawer-sec-title { font-size: 13px; font-weight: 800; margin-bottom: 8px; display: flex; justify-content: space-between; align-items: center; }
+
+    /* Split Calculator & FX Bar */
+    .split-leg {
+      background: var(--surface-soft); border: 1px solid var(--border); border-left: 4px solid var(--emerald);
+      border-radius: 11px; padding: 9px 11px; margin-bottom: 7px;
+    }
+    .fx-bar {
+      display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+      background: var(--surface-soft); border: 1px solid var(--border); border-radius: 10px;
+      padding: 6px 8px; margin-bottom: 8px; font-size: 12px;
+    }
+    .fx-bar select, .fx-bar input[type="number"] {
+      padding: 4px 7px; border-radius: 7px; border: 1px solid var(--border);
+      background: var(--surface); color: var(--ink); font-size: 12px; font-family: inherit;
+    }
+
+    /* Billing Timeline */
+    .tl-row {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      padding: 7px 0; border-bottom: 1px dashed var(--border); font-size: 12.5px;
+    }
+    .tl-row:last-child { border-bottom: none; padding-bottom: 0; }
+    .tl-date {
+      min-width: 48px; text-align: center; font-weight: 800; font-size: 11.5px;
+      padding: 3px 6px; border-radius: 8px; background: var(--surface-soft); color: var(--ink);
+    }
+    .tl-date.soon { background: var(--gold-soft); color: var(--gold); }
+    .tl-date.today { background: var(--rose-soft); color: var(--rose); }
+
+    /* Wallet ROI Summary */
+    .roi-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 7px; margin: 8px 0; }
+    .roi-box { background: var(--surface-soft); border-radius: 10px; padding: 7px 8px; text-align: center; }
+    .roi-box small { display: block; font-size: 10.5px; color: var(--muted); }
+    .roi-box b { font-size: 14px; font-weight: 900; }
+    .credit-card-visual { cursor: pointer; transition: transform 0.12s ease; }
+    .credit-card-visual:active { transform: scale(0.99); }
 
     /* Quick Plan & Task Row */
     .task-row {
@@ -191,15 +279,41 @@
     .credit-card-visual {
       border-radius: 16px; padding: 15px 16px; color: #FFFFFF; margin-bottom: 12px;
       position: relative; overflow: hidden; box-shadow: 0 6px 18px rgba(15, 23, 42, 0.16);
+      background-size: cover; background-position: center;
     }
-    .cc-emerald { background: linear-gradient(135deg, #065F46 0%, #0D9488 100%); }
-    .cc-crimson { background: linear-gradient(135deg, #991B1B 0%, #E11D48 100%); }
-    .cc-cathay  { background: linear-gradient(135deg, #047857 0%, #10B981 60%, #064E3B 100%); }
-    .cc-obsidian{ background: linear-gradient(135deg, #111827 0%, #374151 55%, #92400E 100%); }
-    .cc-platinum{ background: linear-gradient(135deg, #475569 0%, #94A3B8 55%, #334155 100%); }
-    .cc-premier { background: linear-gradient(135deg, #18181B 0%, #3F3F46 60%, #B91C1C 100%); }
-    .cc-eva     { background: linear-gradient(135deg, #064E3B 0%, #0F766E 65%, #B45309 100%); }
-    .cc-navy    { background: linear-gradient(135deg, #1E3A8A 0%, #2563EB 100%); }
+    .credit-card-visual.has-img::before {
+      content: ""; position: absolute; inset: 0; z-index: 0;
+      background: linear-gradient(160deg, rgba(15, 23, 42, 0.68) 0%, rgba(15, 23, 42, 0.36) 48%, rgba(15, 23, 42, 0.80) 100%);
+    }
+    .cc-inner { position: relative; z-index: 1; }
+    .cc-navy     { background: linear-gradient(135deg, #1E3A8A 0%, #2563EB 100%); }
+    .cc-emerald  { background: linear-gradient(135deg, #065F46 0%, #0D9488 100%); }
+    .cc-forest, .cc-cathay { background: linear-gradient(135deg, #047857 0%, #10B981 60%, #064E3B 100%); }
+    .cc-crimson  { background: linear-gradient(135deg, #991B1B 0%, #E11D48 100%); }
+    .cc-obsidian { background: linear-gradient(135deg, #111827 0%, #374151 55%, #92400E 100%); }
+    .cc-platinum { background: linear-gradient(135deg, #475569 0%, #94A3B8 55%, #334155 100%); }
+    .cc-charcoal, .cc-premier { background: linear-gradient(135deg, #18181B 0%, #3F3F46 60%, #B91C1C 100%); }
+    .cc-jade, .cc-eva { background: linear-gradient(135deg, #064E3B 0%, #0F766E 65%, #B45309 100%); }
+    .cc-violet   { background: linear-gradient(135deg, #4C1D95 0%, #7C3AED 60%, #312E81 100%); }
+    .cc-champagne{ background: linear-gradient(135deg, #78350F 0%, #D97706 58%, #451A03 100%); }
+
+    /* Swatch & Card Image Upload */
+    .swatch-bar { display: flex; flex-wrap: wrap; gap: 7px; margin: 5px 0 9px; }
+    .swatch-btn {
+      width: 26px; height: 26px; border-radius: 999px; border: 2px solid transparent;
+      cursor: pointer; padding: 0; box-shadow: inset 0 0 0 1px rgba(255,255,255,0.28);
+    }
+    .swatch-btn.active { border-color: var(--ink); transform: scale(1.12); box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--primary); }
+    .img-upload-row { display: flex; align-items: center; gap: 10px; margin: 6px 0 9px; }
+    .img-preview-box {
+      width: 96px; height: 61px; border-radius: 9px; border: 1px dashed var(--border);
+      background: var(--surface-soft); background-size: cover; background-position: center;
+      display: grid; place-items: center; font-size: 11px; color: var(--muted); flex-shrink: 0; overflow: hidden;
+    }
+    .cycle-extra {
+      background: var(--surface-soft); border: 1px dashed var(--border); border-radius: 10px;
+      padding: 8px 10px; margin-bottom: 8px;
+    }
 
     .cc-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; }
     .cc-bank { font-size: 11.5px; opacity: 0.88; font-weight: 700; letter-spacing: 0.04em; }
@@ -300,6 +414,7 @@
             <button id="prevMonthBtn" type="button" aria-label="上個月">◀</button>
             <span id="currentYmLabel">2026-12</span>
             <button id="nextMonthBtn" type="button" aria-label="下個月">▶</button>
+            <button id="todayMonthBtn" type="button" style="display:none;font-size:11px;color:var(--primary);padding:1px 6px;">回今日</button>
           </div>
         </div>
       </div>
@@ -334,10 +449,20 @@
         </div>
       </div>
 
-      <!-- Scene Recommender: Which Card to Swipe? -->
+      <div id="ovAlertStrip" class="alert-strip"></div>
+
+      <!-- Scene Recommender: Which Card to Swipe? (2-Level + Live Cap Bars) -->
       <div class="card">
-        <div class="sec-title"><span>🎯 結帳刷哪張最划算？</span><span class="small-muted">依餘額動態排序</span></div>
+        <div class="sec-title">
+          <span>🎯 結帳刷哪張最划算？</span>
+          <div style="display:flex;align-items:center;gap:5px;">
+            <a id="travelHubShortcut" href="https://r199105.github.io/hiroshima-2026/" target="_blank" rel="noopener" class="mini-btn" style="display:none;text-decoration:none;">✈️ 旅遊 App ↗</a>
+            <button id="openSplitBtn" type="button" class="mini-btn" style="background:var(--primary-soft);color:var(--primary);border-color:color-mix(in srgb,var(--primary) 30%,transparent);">🧮 拆刷試算</button>
+          </div>
+        </div>
+        <div id="recDateNote" class="small-muted" style="margin:-4px 0 8px;">依今日週期即時計算</div>
         <div id="sceneBar" class="pill-bar"></div>
+        <div id="subSceneBar" class="sub-pill-bar"></div>
         <div id="sceneResults"></div>
       </div>
 
@@ -351,6 +476,7 @@
     <!-- View 2: Benefits & Quotas (Monthly / Yearly / Always) -->
     <main id="view-benefits" class="view">
       <div class="card" style="padding:11px 13px;">
+        <input id="benSearchInp" class="inp" type="search" placeholder="🔍 搜尋福利關鍵字（例：停車、機接、晶華、貴賓室）" style="margin-bottom:8px;" />
         <div id="benCatBar" class="pill-bar"></div>
         <div id="benCycleBar" class="pill-bar" style="padding-bottom:0;"></div>
       </div>
@@ -369,8 +495,15 @@
                   <option value="lounge">🛋️ 機場貴賓室／通關</option>
                   <option value="dining">🍽️ 五星餐飲／住宿</option>
                   <option value="task">⚡ 每月任務／門檻</option>
+                  <option value="promo">🔔 銀行搶登錄／限時活動</option>
                   <option value="other">🎁 其他權益</option>
                 </select>
+              </div>
+            </div>
+            <div id="nbPromoExtra" class="cycle-extra" style="display:none;">
+              <div class="form-2" style="margin-bottom:6px;">
+                <div><label class="lbl">開搶／截止時間（可匯出 .ics）</label><input id="nbPromoDt" class="inp" type="datetime-local" /></div>
+                <div><label class="lbl">活動登錄網址（選填）</label><input id="nbPromoUrl" class="inp" type="url" placeholder="https://..." /></div>
               </div>
             </div>
             <div style="margin-bottom:8px;">
@@ -381,13 +514,21 @@
               <div>
                 <label class="lbl">重置週期</label>
                 <select id="nbCycle" class="sel">
-                  <option value="monthly">📅 每月重置</option>
-                  <option value="yearly">📆 每年重置</option>
+                  <option value="monthly">📅 日曆月（每月 1 日）</option>
+                  <option value="billing">🧾 帳單週期（依卡片結帳日）</option>
+                  <option value="monthly_day">🔄 每月指定日期重置</option>
+                  <option value="quarterly">🗓️ 每季重置（Q1–Q4）</option>
+                  <option value="semiannual">🌓 每半年重置（上／下半年）</option>
+                  <option value="yearly">📆 日曆年（每年 1/1）</option>
+                  <option value="anniversary">🎂 依卡片週年日重置</option>
+                  <option value="custom_year">🎂 每年指定月／日重置</option>
+                  <option value="custom_range">🎯 自訂活動起訖日</option>
                   <option value="always">♾️ 常駐／不限次</option>
                 </select>
               </div>
               <div><label class="lbl">週期上限（0＝不限次）</label><input id="nbQuota" class="inp" type="number" value="4" /></div>
             </div>
+            <div id="nbCycleExtra" class="cycle-extra" style="display:none;"></div>
             <div class="form-2">
               <div><label class="lbl">單位（次／小時／點／天）</label><input id="nbUnit" class="inp" type="text" value="次" /></div>
               <div><label class="lbl">單次預估價值 NT$（算回本）</label><input id="nbVal" class="inp" type="number" value="1000" /></div>
@@ -406,6 +547,13 @@
 
     <!-- View 3: Monthly Spending Caps Tracker -->
     <main id="view-spending" class="view">
+      <div class="card" style="padding:11px 14px;">
+        <details id="billingTimelineDetails">
+          <summary id="billingTimelineSummary">📆 結帳日＆繳款日時間軸</summary>
+          <div id="billingTimelineBox" style="margin-top:9px;"></div>
+        </details>
+      </div>
+
       <div class="card">
         <div class="sec-title"><span>📊 本月各卡回饋額度＆消費門檻</span><span class="small-muted" id="spMonthTag">2026-12</span></div>
         <div id="spendCapsList"></div>
@@ -417,8 +565,27 @@
           <div><label class="lbl">刷哪張卡</label><select id="spCard" class="sel"></select></div>
           <div><label class="lbl">消費日期</label><input id="spDate" class="inp" type="date" /></div>
         </div>
+        <div class="fx-bar">
+          <span style="font-weight:700;">幣別</span>
+          <select id="spCurr">
+            <option value="TWD">🇹🇼 TWD 台幣</option>
+            <option value="JPY">🇯🇵 JPY 日幣</option>
+            <option value="USD">🇺🇸 USD 美金</option>
+            <option value="EUR">🇪🇺 EUR 歐元</option>
+            <option value="KRW">🇰🇷 KRW 韓元</option>
+          </select>
+          <span id="spFxWrap" style="display:none;align-items:center;gap:5px;flex-wrap:wrap;">
+            <span>匯率</span>
+            <input id="spFxRate" type="number" step="0.001" style="width:70px;" />
+            <label style="display:inline-flex;align-items:center;gap:3px;cursor:pointer;"><input id="spFxFee" type="checkbox" checked />+1.5%手續費</label>
+          </span>
+        </div>
         <div class="form-2">
-          <div><label class="lbl">金額 (NT$) *</label><input id="spAmount" class="inp" type="number" inputmode="decimal" placeholder="例：2500" /></div>
+          <div>
+            <label class="lbl" id="spAmtLbl">金額 (NT$) *</label>
+            <input id="spAmount" class="inp" type="number" inputmode="decimal" placeholder="例：2500" />
+            <div id="spTwdPreview" class="small-muted" style="margin-top:3px;display:none;"></div>
+          </div>
           <div><label class="lbl">通路／項目 *</label><input id="spTitle" class="inp" type="text" placeholder="例：Apple Pay、餐廳、機票" /></div>
         </div>
         <div style="margin-bottom:8px;">
@@ -428,13 +595,21 @@
       </div>
 
       <div class="card">
-        <div class="sec-title"><span>🧾 本月刷卡＆福利使用明細</span><span id="spLogCount" class="badge badge-primary">0 筆</span></div>
+        <div class="sec-title">
+          <span>🧾 刷卡＆福利使用明細</span>
+          <div style="display:flex;align-items:center;gap:6px;">
+            <button id="spLogScopeBtn" type="button" class="mini-btn">僅看本月</button>
+            <span id="spLogCount" class="badge badge-primary">0 筆</span>
+          </div>
+        </div>
         <div id="spLogsList"></div>
       </div>
     </main>
 
-    <!-- View 4: Card Wallet (7 Main Cards + ROI + Add/Edit) -->
+    <!-- View 4: Card Wallet (ROI + 7 Main Cards + Detail Drawer) -->
     <main id="view-cards" class="view">
+      <div id="walletRoiCard" class="card"></div>
+
       <div class="card">
         <details id="addCardDetails">
           <summary>➕ 新增一張信用卡到卡夾</summary>
@@ -445,32 +620,66 @@
             </div>
             <div class="form-2">
               <div><label class="lbl">年費 (NT$)</label><input id="ncFee" class="inp" type="number" value="0" /></div>
-              <div><label class="lbl">每月結帳日</label><input id="ncDay" class="inp" type="number" min="1" max="28" value="15" /></div>
+              <div><label class="lbl">每月結帳日（1–28）</label><input id="ncDay" class="inp" type="number" min="1" max="28" value="15" /></div>
             </div>
             <div class="form-2">
-              <div><label class="lbl">月加碼刷卡上限 (NT$，0=無上限)</label><input id="ncCap" class="inp" type="number" value="0" /></div>
-              <div><label class="lbl">主力回饋說明</label><input id="ncRate" class="inp" type="text" placeholder="例：日本 3% / 最高 6%" /></div>
+              <div><label class="lbl">核卡／週年重置日（MM-DD 選填）</label><input id="ncAnniv" class="inp" type="text" placeholder="例：04-15" /></div>
+              <div><label class="lbl">週期刷卡上限 (NT$，0=無上限)</label><input id="ncCap" class="inp" type="number" value="0" /></div>
             </div>
             <div class="form-2">
               <div>
-                <label class="lbl">卡面色系</label>
-                <select id="ncTheme" class="sel">
-                  <option value="navy">經典深藍</option>
-                  <option value="emerald">玉山翡翠綠</option>
-                  <option value="crimson">永豐熱血紅</option>
-                  <option value="cathay">國泰清新綠</option>
-                  <option value="obsidian">黑金無限</option>
-                  <option value="platinum">白金銀灰</option>
-                  <option value="premier">黑紅理財</option>
-                  <option value="eva">長榮典雅綠</option>
+                <label class="lbl">刷卡額度重置規則</label>
+                <select id="ncCapCycle" class="sel">
+                  <option value="monthly">📅 日曆月（每月 1 日）</option>
+                  <option value="billing">🧾 帳單週期（依結帳日）</option>
+                  <option value="monthly_day">🔄 每月指定日重置</option>
+                  <option value="quarterly">🗓️ 每季重置</option>
+                  <option value="semiannual">🌓 每半年重置</option>
+                  <option value="yearly">📆 日曆年（1/1）</option>
+                  <option value="anniversary">🎂 依核卡週年日</option>
+                  <option value="custom_year">🎂 每年指定月／日</option>
+                  <option value="custom_range">🎯 自訂活動起訖</option>
                 </select>
+              </div>
+              <div><label class="lbl">主力回饋說明</label><input id="ncRate" class="inp" type="text" placeholder="例：日本 3% / 最高 6%" /></div>
+            </div>
+            <div id="ncCapExtra" class="cycle-extra" style="display:none;"></div>
+            <div class="form-2">
+              <div>
+                <label class="lbl">卡面色系（未上傳圖片時顯示）</label>
+                <select id="ncTheme" class="sel"></select>
               </div>
               <div><label class="lbl">目前權益方案</label><input id="ncPlan" class="inp" type="text" placeholder="選填 例：UP選 / 樂饗購" /></div>
             </div>
-            <div style="margin-bottom:8px;">
-              <label class="lbl">適用場景（逗號分隔：行動支付,機票旅遊,五星聚餐,市區停車,百貨網購,海外消費,加油充電）</label>
-              <input id="ncBest" class="inp" type="text" placeholder="例：海外消費, 行動支付" />
+            <div id="ncSwatches" class="swatch-bar"></div>
+            <div>
+              <label class="lbl">自訂卡面圖片（選填，自動壓縮裁切為卡面比例）</label>
+              <div class="img-upload-row">
+                <div id="ncImgPreview" class="img-preview-box">尚無圖片</div>
+                <div style="display:flex;flex-direction:column;gap:6px;flex:1;">
+                  <button id="ncImgBtn" type="button" class="ghost-btn" style="padding:6px 10px;">🖼️ 上傳卡面圖片</button>
+                  <button id="ncImgClear" type="button" class="mini-btn" style="display:none;color:var(--rose);align-self:flex-start;">🗑️ 移除圖片</button>
+                </div>
+                <input id="ncImgFile" type="file" accept="image/*" style="display:none;" />
+              </div>
             </div>
+            <div style="margin-bottom:8px;">
+              <label class="lbl">適用結帳場景（直接點選，自動對應首頁推薦）</label>
+              <div id="ncScenePicker" class="scene-picker"></div>
+            </div>
+            <details style="margin-bottom:10px;background:var(--surface-soft);padding:8px 10px;border-radius:10px;">
+              <summary style="font-size:12px;">📞 進階資訊（繳款日／客服電話／登錄網址／自扣帳戶・選填）</summary>
+              <div style="margin-top:8px;">
+                <div class="form-2">
+                  <div><label class="lbl">每月繳款日（1–28）</label><input id="ncDue" class="inp" type="number" min="1" max="28" placeholder="選填 例：3" /></div>
+                  <div><label class="lbl">銀行客服電話</label><input id="ncHotline" class="inp" type="tel" placeholder="例：02-2182-1313" /></div>
+                </div>
+                <div class="form-2" style="margin-bottom:0;">
+                  <div><label class="lbl">活動登錄網址</label><input id="ncPromoUrl" class="inp" type="url" placeholder="https://..." /></div>
+                  <div><label class="lbl">自扣帳戶備忘</label><input id="ncAutopay" class="inp" type="text" placeholder="例：永豐大戶自扣" /></div>
+                </div>
+              </div>
+            </details>
             <button id="ncAddBtn" type="button" class="primary-btn">加入卡夾</button>
           </div>
         </details>
@@ -536,8 +745,55 @@
       </div>
 
       <div style="margin-top:10px;padding-top:10px;border-top:1px dashed var(--border);">
+        <label class="lbl">✈️ 旅遊 App 捷徑網址（機票／海外場景快速切換）</label>
+        <div style="display:flex;gap:6px;margin-bottom:9px;">
+          <input id="travelUrlInp" class="inp" type="url" placeholder="https://r199105.github.io/hiroshima-2026/" />
+          <button id="travelUrlSaveBtn" type="button" class="mini-btn" style="padding:0 12px;border-radius:10px;">儲存</button>
+        </div>
         <button id="forceReloadBtn" type="button" class="ghost-btn" style="width:100%;">⚡ 強制清快取並更新 App</button>
       </div>
+    </div>
+  </div>
+
+  <!-- Split Payment Calculator Modal -->
+  <div id="splitModal" class="modal-bg" role="dialog" aria-modal="true">
+    <div class="modal-box">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+        <span style="font-size:16px;font-weight:800;">🧮 大額消費拆刷試算器</span>
+        <button id="splitCloseBtn" type="button" class="icon-btn">✕</button>
+      </div>
+      <div class="form-2">
+        <div>
+          <label class="lbl">主場景</label>
+          <select id="splitMainSel" class="sel"></select>
+        </div>
+        <div>
+          <label class="lbl">子場景</label>
+          <select id="splitSubSel" class="sel"></select>
+        </div>
+      </div>
+      <div class="fx-bar">
+        <span style="font-weight:700;">幣別</span>
+        <select id="splitCurr">
+          <option value="TWD">🇹🇼 TWD</option>
+          <option value="JPY">🇯🇵 JPY</option>
+          <option value="USD">🇺🇸 USD</option>
+          <option value="EUR">🇪🇺 EUR</option>
+          <option value="KRW">🇰🇷 KRW</option>
+        </select>
+        <input id="splitAmt" type="number" inputmode="decimal" placeholder="輸入消費金額（例：25000）" style="flex:1;min-width:120px;" />
+      </div>
+      <div id="splitTwdNote" class="small-muted" style="margin:-4px 0 8px;"></div>
+      <div id="splitResultBox"></div>
+      <button id="splitCommitBtn" type="button" class="primary-btn" style="margin-top:8px;display:none;">✅ 一鍵依試算拆單記帳</button>
+    </div>
+  </div>
+
+  <!-- Card Detail Bottom Sheet Drawer -->
+  <div id="cardDrawer" class="drawer-bg" role="dialog" aria-modal="true">
+    <div class="drawer-sheet">
+      <div class="drawer-handle"></div>
+      <div id="cardDrawerBody"></div>
     </div>
   </div>
 
@@ -553,24 +809,497 @@
     const TRAVEL_HUB_SB_KEY = "travel_hub_sb_cfg_v1"; // Auto-inherits your Travel Hub Supabase URL/Key!
     const UI_KEY = "card_vault_ui_v1";
 
-    const SCENES = [
-      { id: "行動支付", label: "📱 行動支付" },
-      { id: "市區停車", label: "🅿️ 市區停車" },
-      { id: "機票旅遊", label: "✈️ 機票旅遊" },
-      { id: "五星聚餐", label: "🍽️ 五星聚餐" },
-      { id: "百貨網購", label: "🛍️ 百貨網購" },
-      { id: "海外消費", label: "🇯🇵 海外消費" },
-      { id: "加油充電", label: "⛽ 加油充電" }
+    const SCENE_TREE = [
+      { id: "行動支付", label: "📱 行動支付", subs: ["Apple / Google Pay", "LINE Pay", "街口／悠遊付", "全支付／PX Pay"] },
+      { id: "機票旅遊", label: "✈️ 機票旅遊", subs: ["機票", "住宿／訂房", "免稅店／旅行社", "高鐵／大眾交通"] },
+      { id: "百貨網購", label: "🛍️ 百貨網購", subs: ["百貨／Outlet", "網購電商", "超商／量販超市", "藥妝／日用品"] },
+      { id: "餐飲聚餐", label: "🍽️ 餐飲聚餐", subs: ["五星飯店／自助餐", "一般餐廳／咖啡", "外送平台"] },
+      { id: "海外消費", label: "🇯🇵 海外消費", subs: ["日本實體", "歐美／其他海外", "海外網購"] },
+      { id: "交通生活", label: "⛽ 交通生活", subs: ["加油／充電", "保費／稅費", "串流／訂閱"] }
     ];
+    const LEGACY_TAG_MAP = {
+      "五星聚餐": ["餐飲聚餐/五星飯店／自助餐"],
+      "加油充電": ["交通生活/加油／充電"],
+      "市區停車": []
+    };
+    const ALL_SUB_TAGS = new Set(SCENE_TREE.flatMap(g => g.subs.map(s => `${g.id}/${s}`)));
+
+    function normalizeCardTags(rawArr) {
+      const out = new Set();
+      (Array.isArray(rawArr) ? rawArr : []).forEach(t => {
+        const s = String(t || "").trim();
+        if (!s) return;
+        if (LEGACY_TAG_MAP[s]) {
+          LEGACY_TAG_MAP[s].forEach(x => out.add(x));
+          return;
+        }
+        if (s.includes("/")) { out.add(s); return; }
+        // Legacy parent-only tag (e.g. "行動支付" or "機票旅遊"): expand to all its subs for picker & matching
+        const grp = SCENE_TREE.find(g => g.id === s);
+        if (grp) grp.subs.forEach(sub => out.add(`${grp.id}/${sub}`));
+        else out.add(s);
+      });
+      return Array.from(out);
+    }
+
+    function cardMatchesScene(card, mainId, subId) {
+      const tags = normalizeCardTags(card.best_for);
+      const grp = SCENE_TREE.find(g => g.id === mainId);
+      if (!grp) return { matched: false, exact: false, matchedSubs: [] };
+      const prefix = `${mainId}/`;
+      if (subId && subId !== "all") {
+        const target = `${mainId}/${subId}`;
+        const hit = tags.includes(target);
+        return { matched: hit, exact: hit, matchedSubs: hit ? [subId] : [] };
+      }
+      const subs = tags.filter(t => t.startsWith(prefix)).map(t => t.slice(prefix.length));
+      return { matched: subs.length > 0, exact: subs.length > 0, matchedSubs: subs };
+    }
+
+    function shortTagLabel(tag) {
+      const s = String(tag || "");
+      return s.includes("/") ? s.slice(s.indexOf("/") + 1) : s;
+    }
+
+    function renderScenePicker(containerId, selectedSet) {
+      const box = document.getElementById(containerId);
+      if (!box) return;
+      box.innerHTML = SCENE_TREE.map(g => {
+        const allOn = g.subs.every(sub => selectedSet.has(`${g.id}/${sub}`));
+        return `
+          <div class="sp-group">
+            <div class="sp-group-head">
+              <span>${g.label}</span>
+              <button type="button" class="mini-btn" data-sp-all="${g.id}" style="font-size:10.5px;padding:1px 7px;">${allOn ? "取消全選" : "全選"}</button>
+            </div>
+            <div class="sp-chips">
+              ${g.subs.map(sub => {
+                const key = `${g.id}/${sub}`;
+                const on = selectedSet.has(key);
+                return `<button type="button" class="sp-chip ${on ? "on" : ""}" data-sp-key="${esc(key)}">${on ? "✓ " : ""}${esc(sub)}</button>`;
+              }).join("")}
+            </div>
+          </div>
+        `;
+      }).join("");
+      box.querySelectorAll("[data-sp-key]").forEach(btn => {
+        btn.addEventListener("click", () => {
+          const k = btn.dataset.spKey;
+          if (selectedSet.has(k)) selectedSet.delete(k); else selectedSet.add(k);
+          renderScenePicker(containerId, selectedSet);
+        });
+      });
+      box.querySelectorAll("[data-sp-all]").forEach(btn => {
+        btn.addEventListener("click", () => {
+          const grp = SCENE_TREE.find(g => g.id === btn.dataset.spAll);
+          if (!grp) return;
+          const allOn = grp.subs.every(sub => selectedSet.has(`${grp.id}/${sub}`));
+          grp.subs.forEach(sub => {
+            const k = `${grp.id}/${sub}`;
+            if (allOn) selectedSet.delete(k); else selectedSet.add(k);
+          });
+          renderScenePicker(containerId, selectedSet);
+        });
+      });
+    }
     const BEN_CATS = {
       parking: "🅿️ 停車",
       transfer: "✈️ 機接",
       lounge: "🛋️ 貴賓室",
       dining: "🍽️ 餐飲住宿",
       task: "⚡ 每月任務",
+      promo: "🔔 搶登錄",
       other: "🎁 其他"
     };
-    const CYCLE_LABELS = { monthly: "📅 每月重置", yearly: "📆 每年重置", always: "♾️ 常駐優惠" };
+    const FX_KEY = "card_vault_fx_v1";
+    const TRAVEL_URL_KEY = "card_vault_travel_url_v1";
+    const DEFAULT_FX = { TWD: 1, JPY: 0.215, USD: 32.5, EUR: 34.5, KRW: 0.023 };
+    function loadFx() {
+      try { return Object.assign({}, DEFAULT_FX, JSON.parse(localStorage.getItem(FX_KEY) || "{}")); }
+      catch (e) { return Object.assign({}, DEFAULT_FX); }
+    }
+    let fxRates = loadFx();
+    function saveFx() { try { localStorage.setItem(FX_KEY, JSON.stringify(fxRates)); } catch (e) {} }
+    function loadTravelUrl() {
+      try { return localStorage.getItem(TRAVEL_URL_KEY) || "https://r199105.github.io/hiroshima-2026/"; }
+      catch (e) { return "https://r199105.github.io/hiroshima-2026/"; }
+    }
+    let travelHubUrl = loadTravelUrl();
+
+    // Zero-migration structured metadata embedded cleanly inside note (syncs via existing Supabase columns!)
+    const META_MARKER = "\n__CVMETA__:";
+    function splitMeta(rawNote) {
+      const s = String(rawNote || "");
+      const idx = s.indexOf(META_MARKER);
+      if (idx < 0) return { text: s, meta: {} };
+      try { return { text: s.slice(0, idx), meta: JSON.parse(s.slice(idx + META_MARKER.length)) || {} }; }
+      catch (e) { return { text: s.slice(0, idx), meta: {} }; }
+    }
+    function plainNote(rawNote) { return splitMeta(rawNote).text; }
+    function getMeta(item) { return splitMeta(item && item.note).meta; }
+    function joinMeta(cleanText, metaObj) {
+      const clean = String(cleanText || "").trim();
+      const filtered = {};
+      Object.entries(metaObj || {}).forEach(([k, v]) => {
+        if (v !== undefined && v !== null && String(v).trim() !== "") filtered[k] = typeof v === "string" ? v.trim() : v;
+      });
+      return Object.keys(filtered).length ? `${clean}${META_MARKER}${JSON.stringify(filtered)}` : clean;
+    }
+
+    function estimateCardRate(card) {
+      const src = `${card.active_plan || ""} ${card.cap_rate || ""}`;
+      const nums = [...src.matchAll(/(\d+(?:\.\d+)?)\s*%/g)].map(m => parseFloat(m[1])).filter(n => n > 0 && n <= 20);
+      return nums.length ? Math.max(...nums) : 1.0;
+    }
+
+    function downloadIcs(title, dtLocal, url, desc) {
+      const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/.exec(String(dtLocal || ""));
+      if (!m) { toast("請先為此活動設定開搶日期時間"); return; }
+      const pad = n => String(n).padStart(2, "0");
+      const startDt = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4]), Number(m[5]));
+      const endDt = new Date(startDt.getTime() + 30 * 60000);
+      const fmtIcs = d => `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}T${pad(d.getHours())}${pad(d.getMinutes())}00`;
+      const escIcs = s => String(s || "").replace(/[\\,;]/g, "\\$&").replace(/\n/g, "\\n");
+      const lines = [
+        "BEGIN:VCALENDAR",
+        "VERSION:2.0",
+        "PRODID:-//CardVault//TW//ZH",
+        "BEGIN:VEVENT",
+        `UID:${uuid()}@cardvault`,
+        `DTSTAMP:${fmtIcs(new Date())}`,
+        `DTSTART:${fmtIcs(startDt)}`,
+        `DTEND:${fmtIcs(endDt)}`,
+        `SUMMARY:${escIcs("🔔 " + title)}`,
+        `DESCRIPTION:${escIcs((desc || "") + (url ? "\n登錄連結：" + url : ""))}`,
+        ...(url ? [`URL:${url}`] : []),
+        "BEGIN:VALARM",
+        "TRIGGER:-PT15M",
+        "ACTION:DISPLAY",
+        `DESCRIPTION:${escIcs("15 分鐘後開搶：" + title)}`,
+        "END:VALARM",
+        "END:VEVENT",
+        "END:VCALENDAR"
+      ];
+      const blob = new Blob([lines.join("\r\n")], { type: "text/calendar;charset=utf-8" });
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = `${title.replace(/[^\w\u4e00-\u9fa5-]+/g, "_").slice(0, 24)}.ics`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 1500);
+      toast("已產生行事曆檔 (.ics)（含提前 15 分鐘提醒）✓");
+    }
+    const CARD_THEMES = [
+      { id: "navy",      label: "午夜深藍", grad: "linear-gradient(135deg,#1E3A8A,#2563EB)" },
+      { id: "emerald",   label: "翡翠青綠", grad: "linear-gradient(135deg,#065F46,#0D9488)" },
+      { id: "forest",    label: "森林翠綠", grad: "linear-gradient(135deg,#047857,#10B981,#064E3B)" },
+      { id: "crimson",   label: "烈焰酒紅", grad: "linear-gradient(135deg,#991B1B,#E11D48)" },
+      { id: "obsidian",  label: "曜石黑金", grad: "linear-gradient(135deg,#111827,#374151,#92400E)" },
+      { id: "platinum",  label: "鈦金銀灰", grad: "linear-gradient(135deg,#475569,#94A3B8,#334155)" },
+      { id: "charcoal",  label: "炭黑赤紅", grad: "linear-gradient(135deg,#18181B,#3F3F46,#B91C1C)" },
+      { id: "jade",      label: "墨玉鎏金", grad: "linear-gradient(135deg,#064E3B,#0F766E,#B45309)" },
+      { id: "violet",    label: "極光星紫", grad: "linear-gradient(135deg,#4C1D95,#7C3AED,#312E81)" },
+      { id: "champagne", label: "香檳流金", grad: "linear-gradient(135deg,#78350F,#D97706,#451A03)" }
+    ];
+    const THEME_ALIAS = { cathay: "forest", premier: "charcoal", eva: "jade" };
+    function normalizeTheme(t) {
+      const k = THEME_ALIAS[t] || t || "navy";
+      return CARD_THEMES.some(x => x.id === k) ? k : "navy";
+    }
+
+    const CYCLE_TYPES = [
+      { id: "monthly",      label: "📅 日曆月（每月 1 日）" },
+      { id: "billing",      label: "🧾 帳單週期（依卡片結帳日）" },
+      { id: "monthly_day",  label: "🔄 每月指定日期重置" },
+      { id: "quarterly",    label: "🗓️ 每季重置（Q1–Q4）" },
+      { id: "semiannual",   label: "🌓 每半年重置（上／下半年）" },
+      { id: "yearly",       label: "📆 日曆年（每年 1/1）" },
+      { id: "anniversary",  label: "🎂 依卡片週年日重置" },
+      { id: "custom_year",  label: "🎂 每年指定月／日重置" },
+      { id: "custom_range", label: "🎯 自訂活動起訖日" },
+      { id: "always",       label: "♾️ 常駐／不限次" }
+    ];
+
+    function pad2(n) { return String(n).padStart(2, "0"); }
+    function localToday() {
+      const d = new Date();
+      return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+    }
+    function localYm() { return localToday().slice(0, 7); }
+    function daysInMonth(y, m) { return new Date(y, m, 0).getDate(); }
+    function ymd(y, m, d) {
+      const dt = new Date(y, m - 1, d);
+      return `${dt.getFullYear()}-${pad2(dt.getMonth() + 1)}-${pad2(dt.getDate())}`;
+    }
+    function addDays(dateStr, delta) {
+      const [y, m, d] = dateStr.split("-").map(Number);
+      const dt = new Date(y, m - 1, d + delta);
+      return `${dt.getFullYear()}-${pad2(dt.getMonth() + 1)}-${pad2(dt.getDate())}`;
+    }
+    function diffDays(aStr, bStr) {
+      const [ay, am, ad] = aStr.split("-").map(Number);
+      const [by, bm, bd] = bStr.split("-").map(Number);
+      return Math.round((new Date(by, bm - 1, bd) - new Date(ay, am - 1, ad)) / 86400000);
+    }
+    function clampDay(y, m, d) { return Math.max(1, Math.min(Number(d) || 1, daysInMonth(y, m))); }
+
+    function parseCycleSpec(raw) {
+      const s = String(raw || "monthly").trim();
+      if (s.startsWith("monthly_day:")) {
+        return { type: "monthly_day", day: Math.max(1, Math.min(28, Number(s.slice(12)) || 1)) };
+      }
+      if (s.startsWith("custom_year:")) {
+        const md = s.slice(12).trim();
+        const m = /^(\d{1,2})[-/](\d{1,2})$/.exec(md);
+        return { type: "custom_year", month: m ? Math.max(1, Math.min(12, Number(m[1]))) : 1, day: m ? Math.max(1, Math.min(31, Number(m[2]))) : 1 };
+      }
+      if (s.startsWith("custom_range:")) {
+        const parts = s.slice(13).split("~");
+        return { type: "custom_range", start: parts[0] || localToday(), end: parts[1] || `${localToday().slice(0, 4)}-12-31` };
+      }
+      if (CYCLE_TYPES.some(x => x.id === s)) return { type: s };
+      return { type: "monthly" };
+    }
+
+    function renderCycleExtraHtml(prefix, spec) {
+      const p = typeof spec === "string" ? parseCycleSpec(spec) : spec;
+      if (p.type === "monthly_day") {
+        return `<label class="lbl">每月幾號重置（1–28）</label><input id="${prefix}Day" class="inp" type="number" min="1" max="28" value="${p.day || 1}" />`;
+      }
+      if (p.type === "custom_year") {
+        return `
+          <div class="form-2" style="margin-bottom:0;">
+            <div><label class="lbl">每年重置月份（1–12）</label><input id="${prefix}Month" class="inp" type="number" min="1" max="12" value="${p.month || 1}" /></div>
+            <div><label class="lbl">每年重置日期（1–31）</label><input id="${prefix}Day" class="inp" type="number" min="1" max="31" value="${p.day || 1}" /></div>
+          </div>`;
+      }
+      if (p.type === "custom_range") {
+        const defY = ui.ym.slice(0, 4);
+        return `
+          <div class="form-2" style="margin-bottom:0;">
+            <div><label class="lbl">區間起日</label><input id="${prefix}Start" class="inp" type="date" value="${esc(p.start || `${defY}-01-01`)}" /></div>
+            <div><label class="lbl">區間迄日</label><input id="${prefix}End" class="inp" type="date" value="${esc(p.end || `${defY}-12-31`)}" /></div>
+          </div>`;
+      }
+      if (p.type === "billing") {
+        return `<div class="small-muted">🧾 自動依所屬卡片的「每月結帳日」計算本期帳單起訖區間。</div>`;
+      }
+      if (p.type === "anniversary") {
+        return `<div class="small-muted">🎂 自動依所屬卡片的「核卡／週年日 (MM-DD)」每年重置（若未填則預設 01-01）。</div>`;
+      }
+      return "";
+    }
+
+    function bindCycleExtra(selId, extraId, prefix, initialRaw) {
+      const sel = document.getElementById(selId);
+      const box = document.getElementById(extraId);
+      if (!sel || !box) return;
+      const paint = (rawOrType) => {
+        const html = renderCycleExtraHtml(prefix, rawOrType);
+        box.innerHTML = html;
+        box.style.display = html ? "block" : "none";
+      };
+      if (initialRaw) paint(initialRaw);
+      sel.addEventListener("change", () => paint({ type: sel.value }));
+    }
+
+    function readCycleSpec(selId, prefix) {
+      const sel = document.getElementById(selId);
+      const type = sel ? sel.value : "monthly";
+      if (type === "monthly_day") {
+        const d = Math.max(1, Math.min(28, Number((document.getElementById(prefix + "Day") || {}).value) || 1));
+        return `monthly_day:${d}`;
+      }
+      if (type === "custom_year") {
+        const m = Math.max(1, Math.min(12, Number((document.getElementById(prefix + "Month") || {}).value) || 1));
+        const d = Math.max(1, Math.min(31, Number((document.getElementById(prefix + "Day") || {}).value) || 1));
+        return `custom_year:${pad2(m)}-${pad2(d)}`;
+      }
+      if (type === "custom_range") {
+        const defY = ui.ym.slice(0, 4);
+        const s = ((document.getElementById(prefix + "Start") || {}).value) || `${defY}-01-01`;
+        const e = ((document.getElementById(prefix + "End") || {}).value) || `${defY}-12-31`;
+        return s <= e ? `custom_range:${s}~${e}` : `custom_range:${e}~${s}`;
+      }
+      return type;
+    }
+
+    function getCycleWindow(rawCycle, card) {
+      const p = parseCycleSpec(rawCycle);
+      const [vy, vm] = ui.ym.split("-").map(Number);
+      const today = localToday();
+      const todayYm = today.slice(0, 7);
+      const todayDay = Number(today.slice(8, 10));
+      let start, end, label, shortBadge, group = "short", isAlways = false;
+
+      if (p.type === "monthly") {
+        start = ymd(vy, vm, 1);
+        end = ymd(vy, vm, daysInMonth(vy, vm));
+        label = `${ui.ym}（日曆月）`;
+        shortBadge = "📅 日曆月";
+        group = "short";
+      } else if (p.type === "billing") {
+        const S = Math.max(1, Math.min(28, Number((card && card.statement_day) || 15)));
+        if (ui.ym === todayYm && todayDay > S) {
+          const curClose = ymd(vy, vm, clampDay(vy, vm, S));
+          const ny = vm === 12 ? vy + 1 : vy;
+          const nm = vm === 12 ? 1 : vm + 1;
+          start = addDays(curClose, 1);
+          end = ymd(ny, nm, clampDay(ny, nm, S));
+        } else {
+          const py = vm === 1 ? vy - 1 : vy;
+          const pm = vm === 1 ? 12 : vm - 1;
+          const prevClose = ymd(py, pm, clampDay(py, pm, S));
+          start = addDays(prevClose, 1);
+          end = ymd(vy, vm, clampDay(vy, vm, S));
+        }
+        label = `帳單期 ${start.slice(5)}–${end.slice(5)}`;
+        shortBadge = `🧾 帳單期（${S}日結帳）`;
+        group = "short";
+      } else if (p.type === "monthly_day") {
+        const D = p.day || 1;
+        if (D <= 1) {
+          start = ymd(vy, vm, 1);
+          end = ymd(vy, vm, daysInMonth(vy, vm));
+        } else if (ui.ym === todayYm && todayDay < D) {
+          const py = vm === 1 ? vy - 1 : vy;
+          const pm = vm === 1 ? 12 : vm - 1;
+          start = ymd(py, pm, clampDay(py, pm, D));
+          end = addDays(ymd(vy, vm, clampDay(vy, vm, D)), -1);
+        } else {
+          const ny = vm === 12 ? vy + 1 : vy;
+          const nm = vm === 12 ? 1 : vm + 1;
+          start = ymd(vy, vm, clampDay(vy, vm, D));
+          end = addDays(ymd(ny, nm, clampDay(ny, nm, D)), -1);
+        }
+        label = `週期 ${start.slice(5)}–${end.slice(5)}`;
+        shortBadge = `🔄 每月 ${D} 日重置`;
+        group = "short";
+      } else if (p.type === "quarterly") {
+        const q = Math.floor((vm - 1) / 3) + 1;
+        const sm = (q - 1) * 3 + 1;
+        const em = sm + 2;
+        start = ymd(vy, sm, 1);
+        end = ymd(vy, em, daysInMonth(vy, em));
+        label = `${vy} Q${q}（${sm}–${em}月）`;
+        shortBadge = `🗓️ 每季（Q${q}）`;
+        group = "mid";
+      } else if (p.type === "semiannual") {
+        const h = vm <= 6 ? 1 : 2;
+        const sm = h === 1 ? 1 : 7;
+        const em = h === 1 ? 6 : 12;
+        start = ymd(vy, sm, 1);
+        end = ymd(vy, em, daysInMonth(vy, em));
+        label = `${vy} ${h === 1 ? "上半年" : "下半年"}`;
+        shortBadge = `🌓 每半年`;
+        group = "mid";
+      } else if (p.type === "yearly") {
+        start = `${vy}-01-01`;
+        end = `${vy}-12-31`;
+        label = `${vy} 全年（日曆年）`;
+        shortBadge = "📆 日曆年";
+        group = "long";
+      } else if (p.type === "anniversary" || p.type === "custom_year") {
+        let rm = p.month || 1, rd = p.day || 1;
+        if (p.type === "anniversary") {
+          const md = String((card && card.anniversary_md) || "01-01").trim();
+          const m = /^(\d{1,2})[-/](\d{1,2})$/.exec(md);
+          if (m) { rm = Math.max(1, Math.min(12, Number(m[1]))); rd = Math.max(1, Math.min(31, Number(m[2]))); }
+        }
+        const ref = ui.ym === todayYm ? today : ymd(vy, vm, 15);
+        const ry = Number(ref.slice(0, 4));
+        const cand = ymd(ry, rm, clampDay(ry, rm, rd));
+        if (ref >= cand) {
+          start = cand;
+          end = addDays(ymd(ry + 1, rm, clampDay(ry + 1, rm, rd)), -1);
+        } else {
+          start = ymd(ry - 1, rm, clampDay(ry - 1, rm, rd));
+          end = addDays(cand, -1);
+        }
+        label = `週年 ${start}–${end}`;
+        shortBadge = `🎂 每年 ${rm}/${rd} 重置`;
+        group = "long";
+      } else if (p.type === "custom_range") {
+        start = p.start;
+        end = p.end;
+        label = `檔期 ${start}–${end}`;
+        shortBadge = `🎯 自訂 ${start.slice(5)}–${end.slice(5)}`;
+        group = "long";
+      } else {
+        start = `${vy}-01-01`;
+        end = `${vy}-12-31`;
+        label = `${vy} 年累計`;
+        shortBadge = "♾️ 常駐優惠";
+        group = "always";
+        isAlways = true;
+      }
+
+      const nextReset = isAlways ? "" : addDays(end, 1);
+      let resetHint = "";
+      let daysLeft = null;
+      if (!isAlways && today >= start && today <= end) {
+        daysLeft = diffDays(today, end) + 1;
+        resetHint = daysLeft === 1 ? `明日重置（${nextReset.slice(5)}）` : `剩 ${daysLeft} 天（${nextReset.slice(5)} 重置）`;
+      } else if (!isAlways && today > end) {
+        resetHint = "已結束";
+      } else if (!isAlways && today < start) {
+        resetHint = "尚未開始";
+      }
+      return { type: p.type, start, end, nextReset, daysLeft, label, shortBadge, resetHint, group, isAlways };
+    }
+
+    function compressCardImage(file) {
+      return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onerror = () => reject(new Error("讀取圖片失敗"));
+        reader.onload = () => {
+          const img = new Image();
+          img.onerror = () => reject(new Error("圖片格式不支援"));
+          img.onload = () => {
+            const W = 640, H = 404; // Standard 1.586:1 credit card aspect ratio
+            const canvas = document.createElement("canvas");
+            canvas.width = W; canvas.height = H;
+            const ctx = canvas.getContext("2d");
+            const imgRatio = img.width / img.height;
+            const targetRatio = W / H;
+            let sx = 0, sy = 0, sw = img.width, sh = img.height;
+            if (imgRatio > targetRatio) {
+              sw = img.height * targetRatio;
+              sx = (img.width - sw) / 2;
+            } else {
+              sh = img.width / targetRatio;
+              sy = (img.height - sh) / 2;
+            }
+            ctx.drawImage(img, sx, sy, sw, sh, 0, 0, W, H);
+            resolve(canvas.toDataURL("image/jpeg", 0.8));
+          };
+          img.src = reader.result;
+        };
+        reader.readAsDataURL(file);
+      });
+    }
+
+    function themeOptionsHtml(selected) {
+      const cur = normalizeTheme(selected);
+      return CARD_THEMES.map(t => `<option value="${t.id}" ${cur === t.id ? "selected" : ""}>${t.label}</option>`).join("");
+    }
+    function swatchBarHtml(selected) {
+      const cur = normalizeTheme(selected);
+      return CARD_THEMES.map(t => `<button type="button" class="swatch-btn ${cur === t.id ? "active" : ""}" data-swatch="${t.id}" title="${t.label}" style="background:${t.grad};"></button>`).join("");
+    }
+    function bindThemePicker(selId, swatchId, initialTheme) {
+      const sel = document.getElementById(selId);
+      const bar = document.getElementById(swatchId);
+      if (!sel || !bar) return;
+      sel.innerHTML = themeOptionsHtml(initialTheme);
+      bar.innerHTML = swatchBarHtml(initialTheme);
+      const syncActive = (val) => {
+        bar.querySelectorAll("[data-swatch]").forEach(b => b.classList.toggle("active", b.dataset.swatch === val));
+      };
+      bar.querySelectorAll("[data-swatch]").forEach(b => {
+        b.addEventListener("click", () => { sel.value = b.dataset.swatch; syncActive(b.dataset.swatch); });
+      });
+      sel.addEventListener("change", () => syncActive(sel.value));
+    }
 
     // Quick plan presets for switchable cards
     const UNI_PLANS = {
@@ -603,61 +1332,61 @@
       const cUni = uuid(), cSport = uuid(), cCube = uuid(), cEvr = uuid(), cAmex = uuid(), cHsbc = uuid(), cEva = uuid();
       const cards = [
         {
-          id: cUni, owner_id: ownerId, name: "玉山 Unicard", bank: "玉山銀行", network: "VISA", theme: "emerald",
-          annual_fee: 0, statement_day: 15, active_plan: "UP選 (4.5%)", monthly_cap: 142857,
+          id: cUni, owner_id: ownerId, name: "玉山 Unicard", bank: "玉山銀行", network: "VISA", theme: "emerald", card_image: "",
+          annual_fee: 0, statement_day: 15, anniversary_md: "", active_plan: "UP選 (4.5%)", monthly_cap: 142857, cap_cycle: "monthly",
           cap_rate: "最高 4.5%（加碼3.5% 上限5,000點）",
-          best_for: ["行動支付", "百貨網購", "海外消費", "機票旅遊"],
-          note: "玉山 Wallet 切換方案；UP 選需上月刷 3 萬＋資產 30 萬或 149 點訂閱。", sort_order: 1
+          best_for: ["行動支付/Apple / Google Pay", "行動支付/LINE Pay", "百貨網購/百貨／Outlet", "百貨網購/網購電商", "海外消費/日本實體", "機票旅遊/機票", "機票旅遊/住宿／訂房"],
+          note: joinMeta("玉山 Wallet 切換方案；UP 選需上月刷 3 萬＋資產 30 萬或 149 點訂閱。", { due_day: 2, hotline: "02-2182-1313", promo_url: "https://card.esunbank.com.tw/" }), sort_order: 1
         },
         {
-          id: cSport, owner_id: ownerId, name: "永豐 SPORT 卡", bank: "永豐銀行", network: "Mastercard", theme: "crimson",
-          annual_fee: 0, statement_day: 12, active_plan: "行動支付 5%", monthly_cap: 10000,
+          id: cSport, owner_id: ownerId, name: "永豐 SPORT 卡", bank: "永豐銀行", network: "Mastercard", theme: "crimson", card_image: "",
+          annual_fee: 0, statement_day: 12, anniversary_md: "", active_plan: "行動支付 5%", monthly_cap: 10000, cap_cycle: "monthly",
           cap_rate: "Apple/Google Pay 最高 5%（加碼3% 月上限300點 ≈ 刷$10,000）",
-          best_for: ["行動支付", "百貨網購"],
-          note: "每月需透過大咖 App 達成 10,000 大卡／Apple Watch 畫圈＋永豐自扣。", sort_order: 2
+          best_for: ["行動支付/Apple / Google Pay", "百貨網購/超商／量販超市", "百貨網購/藥妝／日用品", "餐飲聚餐/一般餐廳／咖啡"],
+          note: joinMeta("每月需透過大咖 App 達成 10,000 大卡／Apple Watch 畫圈＋永豐自扣。", { due_day: 27, hotline: "02-2528-7776", promo_url: "https://bank.sinopac.com/", autopay: "永豐帳戶自動扣繳" }), sort_order: 2
         },
         {
-          id: cCube, owner_id: ownerId, name: "國泰 CUBE 卡", bank: "國泰世華", network: "VISA", theme: "cathay",
-          annual_fee: 0, statement_day: 10, active_plan: "樂饗購 (3%~3.3%)", monthly_cap: 0,
+          id: cCube, owner_id: ownerId, name: "國泰 CUBE 卡", bank: "國泰世華", network: "VISA", theme: "forest", card_image: "",
+          annual_fee: 0, statement_day: 10, anniversary_md: "", active_plan: "樂饗購 (3%~3.3%)", monthly_cap: 0, cap_cycle: "monthly",
           cap_rate: "Lv2 3% / Lv3 3.3% 小樹點無上限",
-          best_for: ["百貨網購", "海外消費", "加油充電", "機票旅遊"],
-          note: "每日透過 CUBE App 免費切換權益；集精選含停車／充電／加油，大額無上限主力！", sort_order: 3
+          best_for: ["百貨網購/百貨／Outlet", "百貨網購/網購電商", "餐飲聚餐/一般餐廳／咖啡", "餐飲聚餐/外送平台", "海外消費/日本實體", "海外消費/歐美／其他海外", "機票旅遊/住宿／訂房", "機票旅遊/高鐵／大眾交通", "交通生活/加油／充電"],
+          note: joinMeta("每日透過 CUBE App 免費切換權益；集精選含停車／充電／加油，大額無上限主力！", { due_day: 25, hotline: "02-2383-1000", promo_url: "https://www.cathaybk.com.tw/cathaybk/personal/product/credit-card/cards/cube/", autopay: "國泰世華自扣" }), sort_order: 3
         },
         {
-          id: cEvr, owner_id: ownerId, name: "台新 昇恆昌無限卡", bank: "台新銀行", network: "VISA", theme: "obsidian",
-          annual_fee: 25000, statement_day: 18, active_plan: "無限卡頂級權益", monthly_cap: 0,
-          cap_rate: "免稅店折扣＋最強市區停車＆機場接送",
-          best_for: ["市區停車", "機票旅遊"],
-          note: "停車神卡！當期任刷一筆即享市區每日 4 小時／每期最高 40 小時。", sort_order: 4
+          id: cEvr, owner_id: ownerId, name: "台新 昇恆昌無限卡", bank: "台新銀行", network: "VISA", theme: "obsidian", card_image: "",
+          annual_fee: 25000, statement_day: 18, anniversary_md: "", active_plan: "無限卡頂級權益", monthly_cap: 0, cap_cycle: "billing",
+          cap_rate: "昇恆昌免稅店折扣＋最強市區停車＆機場接送",
+          best_for: ["機票旅遊/免稅店／旅行社", "機票旅遊/機票"],
+          note: joinMeta("停車神卡！當期任刷一筆即享市區每日 4 小時／每期帳單最高 40 小時。", { due_day: 3, hotline: "02-2655-3355", promo_url: "https://www.taishinbank.com.tw/" }), sort_order: 4
         },
         {
-          id: cAmex, owner_id: ownerId, name: "美國運通 信用白金卡", bank: "American Express", network: "AMEX", theme: "platinum",
-          annual_fee: 8500, statement_day: 20, active_plan: "五星美饌 5 折", monthly_cap: 0,
+          id: cAmex, owner_id: ownerId, name: "美國運通 信用白金卡", bank: "American Express", network: "AMEX", theme: "platinum", card_image: "",
+          annual_fee: 8500, statement_day: 20, anniversary_md: "", active_plan: "五星美饌 5 折", monthly_cap: 0, cap_cycle: "monthly",
           cap_rate: "五星自助餐 2人同行1人免費／精選餐廳 85 折",
-          best_for: ["五星聚餐", "機票旅遊"],
-          note: "年費 NT$8,500（附卡 4 張免費）；刷機票享機場外圍停車每次最高 20 天。", sort_order: 5
+          best_for: ["餐飲聚餐/五星飯店／自助餐", "機票旅遊/機票", "機票旅遊/住宿／訂房"],
+          note: joinMeta("年費 NT$8,500（附卡 4 張免費）；刷機票享機場外圍停車每次最高 20 天。", { due_day: 5, hotline: "0800-055-500", promo_url: "https://www.americanexpress.com/zh-tw/" }), sort_order: 5
         },
         {
-          id: cHsbc, owner_id: ownerId, name: "滙豐 Premier 卓越理財", bank: "滙豐銀行", network: "Mastercard", theme: "premier",
-          annual_fee: 0, statement_day: 15, active_plan: "卓越理財專屬", monthly_cap: 0,
+          id: cHsbc, owner_id: ownerId, name: "滙豐 Premier 卓越理財", bank: "滙豐銀行", network: "Mastercard", theme: "charcoal", card_image: "",
+          annual_fee: 0, statement_day: 15, anniversary_md: "", active_plan: "卓越理財專屬", monthly_cap: 0, cap_cycle: "monthly",
           cap_rate: "旅遊點數自由兌換機接／貴賓室／環宇通關",
-          best_for: ["機票旅遊", "五星聚餐", "海外消費"],
-          note: "依卓越理財等級發放年度旅遊點數（可依實際額度點 ✏️ 調整點數上限）。", sort_order: 6
+          best_for: ["機票旅遊/機票", "機票旅遊/住宿／訂房", "餐飲聚餐/五星飯店／自助餐", "海外消費/歐美／其他海外"],
+          note: joinMeta("依卓越理財等級發放年度旅遊點數（可依實際額度與重置日點 ✏️ 調整）。", { due_day: 1, hotline: "02-6616-6000", promo_url: "https://www.hsbc.com.tw/" }), sort_order: 6
         },
         {
-          id: cEva, owner_id: ownerId, name: "國泰 長榮航空無限卡", bank: "國泰世華", network: "VISA", theme: "eva",
-          annual_fee: 2400, statement_day: 10, active_plan: "長榮哩程累積", monthly_cap: 20000,
-          cap_rate: "近月滿 $20,000（或三期 $60,000）解鎖機接",
-          best_for: ["機票旅遊", "海外消費"],
-          note: "買長榮機票＆海外累積哩程主力；如為極致無限卡可將機接改為 6 次、貴賓室改為 10 次。", sort_order: 7
+          id: cEva, owner_id: ownerId, name: "國泰 長榮航空無限卡", bank: "國泰世華", network: "VISA", theme: "jade", card_image: "",
+          annual_fee: 2400, statement_day: 10, anniversary_md: "", active_plan: "長榮哩程累積", monthly_cap: 20000, cap_cycle: "billing",
+          cap_rate: "當期或前期滿 $20,000（或三期 $60,000）解鎖機接",
+          best_for: ["機票旅遊/機票", "機票旅遊/免稅店／旅行社", "海外消費/日本實體", "海外消費/歐美／其他海外"],
+          note: joinMeta("買長榮機票＆海外累積哩程主力；如為極致無限卡可將機接改為 6 次、貴賓室改為 10 次。", { due_day: 25, hotline: "02-2383-1000", promo_url: "https://www.cathaybk.com.tw/" }), sort_order: 7
         }
       ];
 
       const benefits = [
-        // Monthly parking & tasks
-        { id: uuid(), owner_id: ownerId, card_id: cEvr, category: "parking", title: "市區免費停車（每日最高4hr）", cycle: "monthly", quota: 40, unit: "小時", est_value: 60, condition: "當期任刷1筆（嘟嘟房／台灣聯通／車麻吉／永固）", note: "每期上限 40 小時，記得停完車點 +2hr 記錄！", sort_order: 1 },
+        // Billing & Monthly parking & tasks
+        { id: uuid(), owner_id: ownerId, card_id: cEvr, category: "parking", title: "市區免費停車（每日最高4hr）", cycle: "billing", quota: 40, unit: "小時", est_value: 60, condition: "當期任刷1筆（嘟嘟房／台灣聯通／車麻吉／永固）", note: "依帳單週期上限 40 小時，記得停完車點 +2hr 記錄！", sort_order: 1 },
         { id: uuid(), owner_id: ownerId, card_id: cSport, category: "task", title: "每月運動達標 10,000 大卡（大咖 App）", cycle: "monthly", quota: 1, unit: "任務", est_value: 300, condition: "需綁定永豐自扣＋大咖 App 同步運動數據", note: "沒達標就少了 1%+3% 加碼，月初優先勾選！", sort_order: 2 },
-        { id: uuid(), owner_id: ownerId, card_id: cEvr, category: "task", title: "當期任刷 1 筆解鎖市區停車", cycle: "monthly", quota: 1, unit: "任務", est_value: 0, condition: "帳單新增一般消費 > $0", note: "可刷一筆小額或保費確保次月市區停車無縫使用", sort_order: 3 },
+        { id: uuid(), owner_id: ownerId, card_id: cEvr, category: "task", title: "當期任刷 1 筆解鎖市區停車", cycle: "billing", quota: 1, unit: "任務", est_value: 0, condition: "當期帳單新增一般消費 > $0", note: "可刷一筆小額或保費確保次期市區停車無縫使用", sort_order: 3 },
         { id: uuid(), owner_id: ownerId, card_id: cUni, category: "task", title: "確認玉山 Uni 本月方案（UP選／任意選）", cycle: "monthly", quota: 1, unit: "任務", est_value: 0, condition: "上月刷 3 萬＋資產 30 萬或扣 149 點升級 UP 選", note: "月底記得檢查是否需要訂閱或切換方案", sort_order: 4 },
         // Yearly Airport Transfers
         { id: uuid(), owner_id: ownerId, card_id: cEvr, category: "transfer", title: "免費機場接送（單程計次）", cycle: "yearly", quota: 6, unit: "次", est_value: 1400, condition: "依當年度刷機票／團費或理財門檻預約", note: "支援全鋒、格上、台灣快綫車隊", sort_order: 5 },
@@ -670,18 +1399,22 @@
         { id: uuid(), owner_id: ownerId, card_id: cAmex, category: "dining", title: "五星飯店自助餐 2 人同行 1 人免費（5 折）", cycle: "always", quota: 0, unit: "次", est_value: 1600, condition: "台北晶華柏麗廳、美福彩匯、君悅凱菲屋等（需提前訂位）", note: "每次吃完按 +1 記錄省下金額，自動幫你算年費 NT$8,500 回本進度！", sort_order: 10 },
         { id: uuid(), owner_id: ownerId, card_id: cAmex, category: "parking", title: "機場外圍免費停車（每次最高 20 天）", cycle: "always", quota: 0, unit: "天", est_value: 200, condition: "刷當次全額機票或 80% 團費（嘟嘟房／大鵬）", note: "不限次數，出國自駕超好用", sort_order: 11 },
         { id: uuid(), owner_id: ownerId, card_id: cEva, category: "parking", title: "機場外圍免費停車（每次最高 30 天）", cycle: "always", quota: 0, unit: "天", est_value: 200, condition: "刷機票或團費滿額即可使用", note: "長天數出國首選", sort_order: 12 },
-        { id: uuid(), owner_id: ownerId, card_id: cEvr, category: "other", title: "昇恆昌免稅店專屬折扣", cycle: "always", quota: 0, unit: "次", est_value: 500, condition: "出示台新昇恆昌無限卡結帳", note: "出國免稅店購物直接打折", sort_order: 13 }
+        { id: uuid(), owner_id: ownerId, card_id: cEvr, category: "other", title: "昇恆昌免稅店專屬折扣", cycle: "always", quota: 0, unit: "次", est_value: 500, condition: "出示台新昇恆昌無限卡結帳", note: "出國免稅店購物直接打折", sort_order: 13 },
+        { id: uuid(), owner_id: ownerId, card_id: cCube, category: "promo", title: "每月限時加碼活動搶登錄（範例・可點 ✏️ 修改）", cycle: "monthly", quota: 1, unit: "次", est_value: 300, condition: "CUBE App / 銀行官網限時登錄加碼回饋", note: joinMeta("點下方「加到行事曆」可一鍵匯入 iPhone 提醒！", { promo_dt: `${localYm()}-20T12:00`, promo_url: "https://www.cathaybk.com.tw/" }), sort_order: 14 }
       ];
       return { cards, benefits, logs: [] };
     }
 
     // ---- State & Persistence ----
+    // Always boot on TODAY's real month so billing/monthly cycles reset automatically by current date!
     function loadUi() {
-      try { return Object.assign({ theme: "auto", tab: "overview", ym: new Date().toISOString().slice(0, 7) }, JSON.parse(localStorage.getItem(UI_KEY) || "{}")); }
-      catch (e) { return { theme: "auto", tab: "overview", ym: new Date().toISOString().slice(0, 7) }; }
+      try {
+        const saved = JSON.parse(localStorage.getItem(UI_KEY) || "{}");
+        return { theme: saved.theme || "auto", tab: saved.tab || "overview", ym: localYm() };
+      } catch (e) { return { theme: "auto", tab: "overview", ym: localYm() }; }
     }
     let ui = loadUi();
-    function saveUi() { try { localStorage.setItem(UI_KEY, JSON.stringify(ui)); } catch (e) {} }
+    function saveUi() { try { localStorage.setItem(UI_KEY, JSON.stringify({ theme: ui.theme, tab: ui.tab })); } catch (e) {} }
 
     function loadStore() {
       try {
@@ -730,15 +1463,36 @@
     }
     function isCloud() { return !!(sb && user && navigator.onLine); }
 
+    const EXT_CARD_COLS = ["card_image", "cap_cycle", "anniversary_md"];
+    function isSchemaColErr(err) {
+      const msg = String((err && err.message) || err || "");
+      return /card_image|cap_cycle|anniversary_md|schema cache|column .* does not exist/i.test(msg);
+    }
+    function stripExtCardCols(c) {
+      const copy = Object.assign({}, c);
+      EXT_CARD_COLS.forEach(k => delete copy[k]);
+      return copy;
+    }
+
     async function cloudLoad() {
       if (!isCloud()) return;
+      const localCardMap = new Map((store.cards || []).map(c => [c.id, c]));
       const [cRes, bRes, lRes] = await Promise.all([
         sb.from("cc_cards").select("*").order("sort_order", { ascending: true }),
         sb.from("cc_benefits").select("*").order("sort_order", { ascending: true }),
         sb.from("cc_logs").select("*").order("log_date", { ascending: false }).order("created_at", { ascending: false })
       ]);
       for (const r of [cRes, bRes, lRes]) if (r.error) throw r.error;
-      store = { cards: cRes.data || [], benefits: bRes.data || [], logs: lRes.data || [] };
+      const mergedCards = (cRes.data || []).map(c => {
+        const loc = localCardMap.get(c.id) || {};
+        return Object.assign({}, c, {
+          theme: normalizeTheme(c.theme),
+          card_image: c.card_image !== undefined ? c.card_image : (loc.card_image || ""),
+          cap_cycle: c.cap_cycle !== undefined ? c.cap_cycle : (loc.cap_cycle || "monthly"),
+          anniversary_md: c.anniversary_md !== undefined ? c.anniversary_md : (loc.anniversary_md || "")
+        });
+      });
+      store = { cards: mergedCards, benefits: bRes.data || [], logs: lRes.data || [] };
       saveStore();
     }
 
@@ -748,7 +1502,14 @@
       const cards = store.cards.map(c => Object.assign({}, c, { owner_id: uid }));
       const benefits = store.benefits.map(b => Object.assign({}, b, { owner_id: uid }));
       const logs = store.logs.map(l => Object.assign({}, l, { owner_id: uid }));
-      if (cards.length) { const { error } = await sb.from("cc_cards").upsert(cards); if (error) throw error; }
+      if (cards.length) {
+        let { error } = await sb.from("cc_cards").upsert(cards);
+        if (error && isSchemaColErr(error)) {
+          ({ error } = await sb.from("cc_cards").upsert(cards.map(stripExtCardCols)));
+          if (!error) toast("已同步基本資料；請到 Supabase 執行 3 行升級 SQL 以同步卡面圖與額度週期");
+        }
+        if (error) throw error;
+      }
       if (benefits.length) { const { error } = await sb.from("cc_benefits").upsert(benefits); if (error) throw error; }
       if (logs.length) { const { error } = await sb.from("cc_logs").upsert(logs); if (error) throw error; }
       await cloudLoad();
@@ -756,10 +1517,21 @@
 
     async function upsertCard(c) {
       c.owner_id = user ? user.id : "local";
+      c.theme = normalizeTheme(c.theme);
+      if (c.card_image === undefined) c.card_image = "";
+      if (!c.cap_cycle) c.cap_cycle = "monthly";
+      if (c.anniversary_md === undefined) c.anniversary_md = "";
       const i = store.cards.findIndex(x => x.id === c.id);
       if (i >= 0) store.cards[i] = c; else store.cards.push(c);
       saveStore();
-      if (isCloud()) { const { error } = await sb.from("cc_cards").upsert(c); if (error) throw error; }
+      if (isCloud()) {
+        let { error } = await sb.from("cc_cards").upsert(c);
+        if (error && isSchemaColErr(error)) {
+          ({ error } = await sb.from("cc_cards").upsert(stripExtCardCols(c)));
+          if (!error) toast("已存於本機；請到 Supabase 執行 3 行 SQL 即可雲端同步卡面圖與額度週期");
+        }
+        if (error) throw error;
+      }
     }
     async function deleteCard(id) {
       store.cards = store.cards.filter(x => x.id !== id);
@@ -794,32 +1566,45 @@
     }
 
     // ---- Computations ----
-    let selectedScene = "行動支付";
+    let selectedMainScene = "行動支付";
+    let selectedSubScene = "all";
     let benCatFilter = "all";
     let benCycleFilter = "all";
+    let benSearchQ = "";
+    let spLogAll = false;
     let editingBenId = null;
     let editingCardId = null;
     let editingLogId = null;
+    let newCardImgData = "";
+    let editCardImgData = "";
+    let newCardSceneSet = new Set();
+    let editCardSceneSet = new Set();
 
     function curYear() { return ui.ym.slice(0, 4); }
-    function cardById(id) { return store.cards.find(c => c.id === id) || { name: "未知卡片", bank: "" }; }
+    function cardById(id) { return store.cards.find(c => c.id === id) || { name: "未知卡片", bank: "", statement_day: 15, anniversary_md: "" }; }
+    function logDateStr(l) { return (l && l.log_date) ? String(l.log_date).slice(0, 10) : `${(l && l.period_ym) || ui.ym}-01`; }
 
     function getBenefitUsed(b) {
+      const win = getCycleWindow(b.cycle, cardById(b.card_id));
       return store.logs.filter(l => {
         if (l.log_type !== "benefit" || l.benefit_id !== b.id) return false;
-        if (b.cycle === "monthly") return l.period_ym === ui.ym;
-        if (b.cycle === "yearly") return String(l.period_ym || "").startsWith(curYear());
-        return String(l.period_ym || "").startsWith(curYear());
+        const d = logDateStr(l);
+        return d >= win.start && d <= win.end;
       }).reduce((s, l) => s + (Number(l.amount) || 0), 0);
     }
 
-    function getCardMonthSpend(cardId) {
-      return store.logs.filter(l => l.log_type === "spend" && l.card_id === cardId && l.period_ym === ui.ym)
-        .reduce((s, l) => s + (Number(l.amount) || 0), 0);
+    function getCardCapSpend(cardOrId) {
+      const c = typeof cardOrId === "string" ? cardById(cardOrId) : cardOrId;
+      const win = getCycleWindow(c.cap_cycle || "monthly", c);
+      return store.logs.filter(l => {
+        if (l.log_type !== "spend" || l.card_id !== c.id) return false;
+        const d = logDateStr(l);
+        return d >= win.start && d <= win.end;
+      }).reduce((s, l) => s + (Number(l.amount) || 0), 0);
     }
 
     function getCardYearSaved(cardId) {
-      return store.logs.filter(l => l.card_id === cardId && String(l.period_ym || "").startsWith(curYear()))
+      return store.logs.filter(l => l.card_id === cardId && logDateStr(l).startsWith(curYear()))
         .reduce((s, l) => s + (Number(l.saved_value) || 0), 0);
     }
 
@@ -847,6 +1632,7 @@
     }
     document.getElementById("prevMonthBtn").addEventListener("click", () => shiftMonth(-1));
     document.getElementById("nextMonthBtn").addEventListener("click", () => shiftMonth(1));
+    document.getElementById("todayMonthBtn").addEventListener("click", () => { ui.ym = localYm(); renderAll(); toast("已切回今日日期 ✓"); });
 
     function switchTab(tab) {
       ui.tab = tab; saveUi();
@@ -863,59 +1649,162 @@
 
     // ---- Render Overview ----
     function renderOverview() {
+      const today = localToday();
+      const isLiveMonth = ui.ym === today.slice(0, 7);
       document.getElementById("currentYmLabel").textContent = ui.ym;
+      document.getElementById("todayMonthBtn").style.display = isLiveMonth ? "none" : "inline-block";
       document.getElementById("ovCloudBadge").textContent = isCloud() ? "☁️ Supabase 即時同步" : "💾 本機體驗模式";
 
-      const mSpend = store.logs.filter(l => l.log_type === "spend" && l.period_ym === ui.ym).reduce((s, l) => s + (Number(l.amount) || 0), 0);
-      const ySaved = store.logs.filter(l => String(l.period_ym || "").startsWith(curYear())).reduce((s, l) => s + (Number(l.saved_value) || 0), 0);
+      const mSpend = store.logs.filter(l => l.log_type === "spend" && logDateStr(l).startsWith(ui.ym)).reduce((s, l) => s + (Number(l.amount) || 0), 0);
+      const ySaved = store.logs.filter(l => logDateStr(l).startsWith(curYear())).reduce((s, l) => s + (Number(l.saved_value) || 0), 0);
       document.getElementById("ovMonthSpend").textContent = `NT$ ${fmt(mSpend)}`;
       document.getElementById("ovYearSaved").textContent = `NT$ ${fmt(ySaved)}`;
 
       // Summary stats
-      const parkLeft = store.benefits.filter(b => b.category === "parking" && b.cycle === "monthly" && b.quota > 0)
+      const parkLeft = store.benefits.filter(b => b.category === "parking" && getCycleWindow(b.cycle, cardById(b.card_id)).group === "short" && b.quota > 0)
         .reduce((s, b) => s + Math.max(0, b.quota - getBenefitUsed(b)), 0);
       const transLeft = store.benefits.filter(b => b.category === "transfer" && b.quota > 0)
         .reduce((s, b) => s + Math.max(0, b.quota - getBenefitUsed(b)), 0);
       const loungeLeft = store.benefits.filter(b => b.category === "lounge" && b.quota > 0)
         .reduce((s, b) => s + Math.max(0, b.quota - getBenefitUsed(b)), 0);
-      const alertCnt = store.cards.filter(c => c.monthly_cap > 0 && getCardMonthSpend(c.id) / c.monthly_cap >= 0.8).length;
+      const alertCnt = store.cards.filter(c => c.monthly_cap > 0 && getCardCapSpend(c) / c.monthly_cap >= 0.8).length;
 
       document.getElementById("ovParkingLeft").textContent = `${parkLeft} 小時`;
       document.getElementById("ovTransferLeft").textContent = `${transLeft} 次/點`;
       document.getElementById("ovLoungeLeft").textContent = `${loungeLeft} 次`;
       document.getElementById("ovCapAlerts").textContent = alertCnt ? `⚠️ ${alertCnt} 張快滿` : "全部充裕 ✓";
 
-      // Scene Recommender
-      const sBar = document.getElementById("sceneBar");
-      sBar.innerHTML = SCENES.map(s => `<button type="button" class="pill ${selectedScene === s.id ? "active" : ""}" data-sc="${s.id}">${s.label}</button>`).join("");
-      sBar.querySelectorAll("[data-sc]").forEach(b => b.addEventListener("click", () => { selectedScene = b.dataset.sc; renderOverview(); }));
+      // Subtle Smart Alert Strip (ONLY shown when task or promo is within 3 days!)
+      const alertBox = document.getElementById("ovAlertStrip");
+      const urgentMsgs = [];
+      if (isLiveMonth) {
+        store.benefits.forEach(b => {
+          const w = getCycleWindow(b.cycle, cardById(b.card_id));
+          if (w.daysLeft !== null && w.daysLeft <= 3 && b.category === "task" && getBenefitUsed(b) < (b.quota || 1)) {
+            urgentMsgs.push(`⏰ ${cardById(b.card_id).name}「${b.title}」剩 ${w.daysLeft} 天截止`);
+          }
+          if (b.category === "promo" && getBenefitUsed(b) < (b.quota || 1)) {
+            const pm = getMeta(b);
+            if (pm.promo_dt) {
+              const pd = pm.promo_dt.slice(0, 10);
+              const d = diffDays(today, pd);
+              if (d >= 0 && d <= 3) urgentMsgs.push(`🔔 ${cardById(b.card_id).name}「${b.title}」${d === 0 ? "今天" : `${d} 天後`}（${pm.promo_dt.slice(5).replace("T", " ")}）開搶`);
+            }
+          }
+        });
+      }
+      if (urgentMsgs.length) {
+        alertBox.innerHTML = urgentMsgs.slice(0, 2).join("<br>");
+        alertBox.classList.add("show");
+      } else {
+        alertBox.classList.remove("show");
+      }
 
-      const matched = store.cards.filter(c => Array.isArray(c.best_for) && c.best_for.includes(selectedScene))
+      // Contextual Travel Hub deep link on Travel/Overseas scenes
+      const thLink = document.getElementById("travelHubShortcut");
+      if (thLink) {
+        thLink.href = travelHubUrl || "https://r199105.github.io/hiroshima-2026/";
+        thLink.style.display = (selectedMainScene === "機票旅遊" || selectedMainScene === "海外消費") ? "inline-block" : "none";
+      }
+
+      // 2-Level Scene Recommender (with Live Cap Progress Bars & Per-Card Date Reset)
+      document.getElementById("recDateNote").textContent = isLiveMonth
+        ? `依今日 ${today.slice(5)} 各卡週期即時計算`
+        : `檢視 ${ui.ym} 週期`;
+
+      const sBar = document.getElementById("sceneBar");
+      sBar.innerHTML = SCENE_TREE.map(g => `<button type="button" class="pill ${selectedMainScene === g.id ? "active" : ""}" data-sc-main="${g.id}">${g.label}</button>`).join("");
+      sBar.querySelectorAll("[data-sc-main]").forEach(b => b.addEventListener("click", () => {
+        selectedMainScene = b.dataset.scMain;
+        selectedSubScene = "all";
+        renderOverview();
+      }));
+
+      const curGroup = SCENE_TREE.find(g => g.id === selectedMainScene) || SCENE_TREE[0];
+      const subBar = document.getElementById("subSceneBar");
+      subBar.innerHTML = [
+        `<button type="button" class="pill sub ${selectedSubScene === "all" ? "active" : ""}" data-sc-sub="all">全部${esc(curGroup.id)}</button>`,
+        ...curGroup.subs.map(sub => `<button type="button" class="pill sub ${selectedSubScene === sub ? "active" : ""}" data-sc-sub="${esc(sub)}">${esc(sub)}</button>`)
+      ].join("");
+      subBar.querySelectorAll("[data-sc-sub]").forEach(b => b.addEventListener("click", () => {
+        selectedSubScene = b.dataset.scSub;
+        renderOverview();
+      }));
+
+      const matched = store.cards
         .map(c => {
-          const used = getCardMonthSpend(c.id);
+          const hit = cardMatchesScene(c, curGroup.id, selectedSubScene);
+          if (!hit.matched) return null;
+          const used = getCardCapSpend(c);
           const cap = Number(c.monthly_cap) || 0;
           const isCapped = cap > 0 && used >= cap;
+          const pct = cap > 0 ? Math.min(100, Math.round((used / cap) * 100)) : 0;
           const rem = cap > 0 ? Math.max(0, cap - used) : null;
-          return { card: c, used, cap, isCapped, rem };
+          const win = getCycleWindow(c.cap_cycle || "monthly", c);
+          return { card: c, used, cap, pct, isCapped, rem, win, matchedSubs: hit.matchedSubs };
         })
+        .filter(Boolean)
         .sort((a, b) => Number(a.isCapped) - Number(b.isCapped));
 
-      document.getElementById("sceneResults").innerHTML = matched.length ? matched.map((m, idx) => `
-        <div class="rec-row ${m.isCapped ? "capped" : idx === 0 ? "top-pick" : ""}">
-          <div style="min-width:0;flex:1;">
-            <div style="font-weight:800;font-size:14px;">
-              ${!m.isCapped && idx === 0 ? "🥇 " : ""}${esc(m.card.name)}
-              ${m.card.active_plan ? `<span class="badge badge-primary" style="font-size:10.5px;">${esc(m.card.active_plan)}</span>` : ""}
+      const resBox = document.getElementById("sceneResults");
+      resBox.innerHTML = matched.length ? matched.map((m, idx) => {
+        const fillCls = m.pct >= 100 ? "over" : m.pct >= 80 ? "warn" : "";
+        const sceneLabel = selectedSubScene === "all" ? curGroup.id : selectedSubScene;
+        return `
+          <div class="rec-row ${m.isCapped ? "capped" : idx === 0 ? "top-pick" : ""}">
+            <div class="rec-head">
+              <div style="min-width:0;flex:1;">
+                <div style="font-weight:800;font-size:14px;display:flex;align-items:center;gap:5px;flex-wrap:wrap;">
+                  <span>${!m.isCapped && idx === 0 ? "🥇 " : ""}${esc(m.card.name)}</span>
+                  ${m.card.active_plan ? `<span class="badge badge-primary" style="font-size:10.5px;">${esc(m.card.active_plan)}</span>` : ""}
+                </div>
+                <div class="small-muted" style="margin-top:2px;">${esc(m.card.cap_rate || plainNote(m.card.note))}</div>
+                ${selectedSubScene === "all" && m.matchedSubs.length ? `<div style="display:flex;gap:4px;flex-wrap:wrap;margin-top:4px;">${m.matchedSubs.map(s => `<span class="badge badge-purple" style="font-size:10px;padding:1px 6px;">${esc(s)}</span>`).join("")}</div>` : ""}
+              </div>
+              <button type="button" class="mini-btn" data-quick-swipe="${m.card.id}" data-quick-title="${esc(sceneLabel)}" style="flex-shrink:0;background:var(--surface);">＋記刷卡</button>
             </div>
-            <div class="small-muted" style="margin-top:2px;">${esc(m.card.cap_rate || m.card.note)}</div>
+            <div class="rec-bar-wrap">
+              ${m.cap > 0 ? `
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;font-size:12px;font-weight:800;">
+                  <span style="color:${m.isCapped ? "var(--rose)" : "var(--emerald)"};">
+                    ${m.isCapped ? "⚠️ 本期已封頂，建議換卡" : `還可刷 NT$ ${fmt(m.rem)}`}
+                  </span>
+                  <span style="color:var(--ink);">NT$ ${fmt(m.used)} / ${fmt(m.cap)} (${m.pct}%)</span>
+                </div>
+                <div class="prog-track" style="margin:5px 0 4px;"><div class="prog-fill ${fillCls}" style="width:${m.pct}%"></div></div>
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;font-size:11px;color:var(--muted);flex-wrap:wrap;">
+                  <span>${esc(m.win.shortBadge)}・${esc(m.win.label)}</span>
+                  <span>${esc(m.win.resetHint)}</span>
+                </div>
+              ` : `
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;font-size:11.5px;flex-wrap:wrap;">
+                  <span class="badge badge-emerald" style="font-size:10.5px;">♾️ 無上限／常駐</span>
+                  <span class="small-muted">${esc(m.win.label)} 已刷 NT$ ${fmt(m.used)}${m.win.resetHint ? "・" + esc(m.win.resetHint) : ""}</span>
+                </div>
+              `}
+            </div>
           </div>
-          <div style="text-align:right;flex-shrink:0;">
-            ${m.cap > 0
-              ? (m.isCapped ? `<span class="badge badge-rose">已封頂！換卡</span>` : `<div style="font-size:12px;font-weight:800;color:var(--emerald);">剩 NT$ ${fmt(m.rem)}</div><div class="small-muted">上限 ${fmt(m.cap)}</div>`)
-              : `<span class="badge badge-emerald">無上限／常駐</span>`}
-          </div>
+        `;
+      }).join("") : `
+        <div class="small-muted" style="text-align:center;padding:10px 4px;">
+          「${esc(curGroup.id)}${selectedSubScene !== "all" ? " › " + esc(selectedSubScene) : ""}」尚未配對主力卡。<br>
+          <button type="button" class="mini-btn" id="jumpToCardCfg" style="margin-top:7px;">💳 前往卡夾點選配置</button>
         </div>
-      `).join("") : `<div class="small-muted">此場景尚未設定主力卡，可至「💳 卡夾」編輯卡片適用場景。</div>`;
+      `;
+
+      resBox.querySelectorAll("[data-quick-swipe]").forEach(btn => {
+        btn.addEventListener("click", () => {
+          switchTab("spending");
+          document.getElementById("spCard").value = btn.dataset.quickSwipe;
+          const titleEl = document.getElementById("spTitle");
+          if (!titleEl.value.trim()) titleEl.value = btn.dataset.quickTitle || "";
+          document.getElementById("spDate").value = localToday();
+          document.getElementById("spAmount").focus();
+          toast(`已帶入「${cardById(btn.dataset.quickSwipe).name}」，輸入金額即可記帳`);
+        });
+      });
+      const jBtn = document.getElementById("jumpToCardCfg");
+      if (jBtn) jBtn.addEventListener("click", () => switchTab("cards"));
 
       // Quick Monthly Tasks & Switchable Plans
       const tasks = store.benefits.filter(b => b.category === "task");
@@ -924,6 +1813,7 @@
 
       let tHtml = tasks.map(b => {
         const c = cardById(b.card_id);
+        const win = getCycleWindow(b.cycle, c);
         const done = getBenefitUsed(b) >= (b.quota || 1);
         return `
           <div class="task-row">
@@ -931,7 +1821,7 @@
               <input type="checkbox" data-quick-task="${b.id}" ${done ? "checked" : ""} style="width:18px;height:18px;margin-top:2px;accent-color:var(--emerald);" />
               <div>
                 <div style="font-weight:700;${done ? "text-decoration:line-through;color:var(--muted);" : ""}">${esc(c.name)}｜${esc(b.title)}</div>
-                <div class="small-muted">${esc(b.condition)}</div>
+                <div class="small-muted">${esc(win.label)}${win.resetHint ? "・" + esc(win.resetHint) : ""}${b.condition ? "｜" + esc(b.condition) : ""}</div>
               </div>
             </label>
           </div>
@@ -967,11 +1857,14 @@
         cb.addEventListener("change", async () => {
           const b = store.benefits.find(x => x.id === cb.dataset.quickTask);
           if (!b) return;
+          const win = getCycleWindow(b.cycle, cardById(b.card_id));
           if (cb.checked) {
-            await upsertLog({ id: uuid(), card_id: b.card_id, benefit_id: b.id, log_type: "benefit", period_ym: ui.ym, log_date: `${ui.ym}-01`, amount: 1, saved_value: b.est_value || 0, title: b.title, note: "任務達標" });
+            const today = localToday();
+            const dt = (today >= win.start && today <= win.end) ? today : win.start;
+            await upsertLog({ id: uuid(), card_id: b.card_id, benefit_id: b.id, log_type: "benefit", period_ym: dt.slice(0, 7), log_date: dt, amount: 1, saved_value: b.est_value || 0, title: b.title, note: "任務達標" });
             toast("已打卡達標 ✓");
           } else {
-            const log = store.logs.find(l => l.log_type === "benefit" && l.benefit_id === b.id && l.period_ym === ui.ym);
+            const log = store.logs.find(l => l.log_type === "benefit" && l.benefit_id === b.id && logDateStr(l) >= win.start && logDateStr(l) <= win.end);
             if (log) await deleteLog(log.id);
           }
           renderAll();
@@ -1004,21 +1897,33 @@
       cBar.querySelectorAll("[data-bc]").forEach(b => b.addEventListener("click", () => { benCatFilter = b.dataset.bc; renderBenefits(); }));
 
       const cyBar = document.getElementById("benCycleBar");
-      cyBar.innerHTML = [["all", "全部週期"], ["monthly", "📅 每月重置"], ["yearly", "📆 每年重置"], ["always", "♾️ 常駐優惠"]].map(([k, v]) => `<button type="button" class="pill ${benCycleFilter === k ? "active" : ""}" data-bcy="${k}">${v}</button>`).join("");
+      cyBar.innerHTML = [["all", "全部週期"], ["short", "📅 月／帳單期"], ["mid", "🗓️ 季／半年"], ["long", "📆 年／週年／檔期"], ["always", "♾️ 常駐優惠"]].map(([k, v]) => `<button type="button" class="pill ${benCycleFilter === k ? "active" : ""}" data-bcy="${k}">${v}</button>`).join("");
       cyBar.querySelectorAll("[data-bcy]").forEach(b => b.addEventListener("click", () => { benCycleFilter = b.dataset.bcy; renderBenefits(); }));
 
-      const filtered = store.benefits.filter(b => (benCatFilter === "all" || b.category === benCatFilter) && (benCycleFilter === "all" || b.cycle === benCycleFilter));
+      const q = benSearchQ.trim().toLowerCase();
+      const filtered = store.benefits.filter(b => {
+        if (benCatFilter !== "all" && b.category !== benCatFilter) return false;
+        if (benCycleFilter !== "all" && getCycleWindow(b.cycle, cardById(b.card_id)).group !== benCycleFilter) return false;
+        if (q) {
+          const hay = `${cardById(b.card_id).name} ${b.title} ${b.condition || ""} ${b.note || ""}`.toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      });
       const box = document.getElementById("benefitsList");
       if (!filtered.length) { box.innerHTML = `<div class="card small-muted" style="text-align:center;">此分類尚無福利項目</div>`; return; }
 
       box.innerHTML = filtered.map(b => {
         const c = cardById(b.card_id);
+        const win = getCycleWindow(b.cycle, c);
         const used = getBenefitUsed(b);
         const quota = Number(b.quota) || 0;
         const pct = quota > 0 ? Math.min(100, Math.round((used / quota) * 100)) : 0;
         const fillCls = pct >= 100 ? "over" : pct >= 80 ? "warn" : "";
 
         if (editingBenId === b.id) {
+          const spec = parseCycleSpec(b.cycle);
+          const bMeta = getMeta(b);
           return `
             <div class="ben-card">
               <div style="font-weight:800;font-size:13px;margin-bottom:8px;">✏️ 編輯福利項目</div>
@@ -1028,15 +1933,20 @@
               </div>
               <input id="ebTitle" class="inp" type="text" value="${esc(b.title)}" style="margin-bottom:7px;" />
               <div class="form-2">
-                <select id="ebCycle" class="sel">${Object.entries(CYCLE_LABELS).map(([k, v]) => `<option value="${k}" ${b.cycle === k ? "selected" : ""}>${v}</option>`).join("")}</select>
+                <select id="ebCycle" class="sel">${CYCLE_TYPES.map(t => `<option value="${t.id}" ${spec.type === t.id ? "selected" : ""}>${t.label}</option>`).join("")}</select>
                 <input id="ebQuota" class="inp" type="number" value="${quota}" placeholder="上限 (0=不限)" />
               </div>
+              <div id="ebCycleExtra" class="cycle-extra" style="display:none;"></div>
               <div class="form-2">
                 <input id="ebUnit" class="inp" type="text" value="${esc(b.unit)}" placeholder="單位" />
                 <input id="ebVal" class="inp" type="number" value="${b.est_value || 0}" placeholder="單次價值 NT$" />
               </div>
+              <div class="form-2">
+                <div><label class="lbl">開搶／提醒時間（選填，可匯出 .ics）</label><input id="ebPromoDt" class="inp" type="datetime-local" value="${esc(bMeta.promo_dt || "")}" /></div>
+                <div><label class="lbl">活動登錄網址（選填）</label><input id="ebPromoUrl" class="inp" type="url" value="${esc(bMeta.promo_url || "")}" placeholder="https://..." /></div>
+              </div>
               <input id="ebCond" class="inp" type="text" value="${esc(b.condition || "")}" placeholder="門檻條件" style="margin-bottom:6px;" />
-              <input id="ebNote" class="inp" type="text" value="${esc(b.note || "")}" placeholder="備註" />
+              <input id="ebNote" class="inp" type="text" value="${esc(plainNote(b.note))}" placeholder="備註" />
               <div class="row-btns">
                 <button type="button" class="primary-btn" style="flex:1;" data-ben-save="${b.id}">💾 儲存</button>
                 <button type="button" class="ghost-btn" data-ben-cancel>取消</button>
@@ -1045,12 +1955,15 @@
           `;
         }
 
+        const bMeta = getMeta(b);
+        const promoDtLabel = bMeta.promo_dt ? bMeta.promo_dt.replace("T", " ") : "";
         return `
           <div class="ben-card">
             <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:5px;">
               <div style="display:flex;gap:5px;flex-wrap:wrap;">
                 <span class="badge badge-primary">${esc(c.name)}</span>
-                <span class="badge badge-gold">${CYCLE_LABELS[b.cycle] || ""}</span>
+                <span class="badge badge-gold">${esc(win.shortBadge)}</span>
+                ${win.resetHint ? `<span class="badge badge-purple">${esc(win.resetHint)}</span>` : ""}
               </div>
               <div style="display:flex;gap:3px;">
                 <button type="button" class="mini-btn" data-ben-edit="${b.id}">✏️</button>
@@ -1059,32 +1972,42 @@
             </div>
             <div style="font-size:15px;font-weight:800;">${BEN_CATS[b.category] ? BEN_CATS[b.category].slice(0,2) + " " : ""}${esc(b.title)}</div>
             ${b.condition ? `<div class="small-muted" style="margin-top:2px;">📌 ${esc(b.condition)}</div>` : ""}
+            ${promoDtLabel ? `<div class="small-muted" style="margin-top:2px;color:var(--gold);font-weight:700;">⏰ 活動時間：${esc(promoDtLabel)}</div>` : ""}
             ${quota > 0 ? `
               <div style="display:flex;justify-content:space-between;font-size:12px;font-weight:700;margin-top:6px;">
-                <span>${b.cycle === "monthly" ? ui.ym : curYear() + "年"} 已用 ${used} / ${quota} ${esc(b.unit)}</span>
-                <span style="color:${used >= quota ? "var(--rose)" : "var(--emerald)"};">${used >= quota ? "已用完" : `剩 ${Math.max(0, quota - used)} ${esc(b.unit)}`}</span>
+                <span>${esc(win.label)}｜已用 ${used} / ${quota} ${esc(b.unit)}</span>
+                <span style="color:${used >= quota ? "var(--rose)" : "var(--emerald)"};">${used >= quota ? (b.category === "promo" ? "已登錄 ✓" : "已用完") : `剩 ${Math.max(0, quota - used)} ${esc(b.unit)}`}</span>
               </div>
               <div class="prog-track"><div class="prog-fill ${fillCls}" style="width:${pct}%"></div></div>
-            ` : `<div class="small-muted" style="margin-top:5px;font-weight:700;color:var(--emerald);">♾️ 不限次權益｜${curYear()} 年已使用 ${used} ${esc(b.unit)}</div>`}
+            ` : `<div class="small-muted" style="margin-top:5px;font-weight:700;color:var(--emerald);">♾️ 不限次權益｜${esc(win.label)} 已使用 ${used} ${esc(b.unit)}</div>`}
             <div class="ben-actions">
-              <button type="button" class="step-btn plus" data-use-ben="${b.id}" data-amt="1">+1 ${esc(b.unit)}</button>
+              <button type="button" class="step-btn plus" data-use-ben="${b.id}" data-amt="1">${b.category === "promo" ? "✅ 標記已登錄" : `+1 ${esc(b.unit)}`}</button>
               ${b.unit === "小時" ? `<button type="button" class="step-btn plus" data-use-ben="${b.id}" data-amt="2">+2 小時</button><button type="button" class="step-btn plus" data-use-ben="${b.id}" data-amt="4">+4 小時</button>` : ""}
               ${b.category === "dining" ? `<button type="button" class="step-btn" data-use-custom-val="${b.id}">💰 記省下金額</button>` : ""}
+              ${bMeta.promo_url ? `<a class="step-btn" href="${esc(bMeta.promo_url)}" target="_blank" rel="noopener" style="text-decoration:none;">🔗 前往登錄</a>` : ""}
+              ${bMeta.promo_dt ? `<button type="button" class="step-btn" data-ben-ics="${b.id}">📅 加到行事曆</button>` : ""}
               ${used > 0 ? `<button type="button" class="step-btn" data-undo-ben="${b.id}">↺ 撤銷上筆</button>` : ""}
             </div>
           </div>
         `;
       }).join("");
 
+      if (editingBenId) {
+        const eb = store.benefits.find(x => x.id === editingBenId);
+        if (eb) bindCycleExtra("ebCycle", "ebCycleExtra", "ebCyc", eb.cycle);
+      }
+
       box.querySelectorAll("[data-use-ben]").forEach(btn => {
         btn.addEventListener("click", async () => {
           const b = store.benefits.find(x => x.id === btn.dataset.useBen);
           const amt = Number(btn.dataset.amt) || 1;
           if (!b) return;
-          const today = new Date().toISOString().slice(0, 10);
+          const win = getCycleWindow(b.cycle, cardById(b.card_id));
+          const today = localToday();
+          const dt = (today >= win.start && today <= win.end) ? today : win.start;
           await upsertLog({
             id: uuid(), card_id: b.card_id, benefit_id: b.id, log_type: "benefit",
-            period_ym: ui.ym, log_date: today.startsWith(ui.ym) ? today : `${ui.ym}-01`,
+            period_ym: dt.slice(0, 7), log_date: dt,
             amount: amt, saved_value: Math.round((b.est_value || 0) * amt),
             title: `${b.title} (+${amt}${b.unit})`, note: ""
           });
@@ -1099,9 +2022,10 @@
           if (v === null) return;
           const saved = Math.max(0, Math.round(Number(v) || 0));
           const place = prompt("哪一間餐廳？（選填，例：晶華柏麗廳）", "") || b.title;
+          const dt = localToday();
           await upsertLog({
             id: uuid(), card_id: b.card_id, benefit_id: b.id, log_type: "benefit",
-            period_ym: ui.ym, log_date: new Date().toISOString().slice(0, 10),
+            period_ym: dt.slice(0, 7), log_date: dt,
             amount: 1, saved_value: saved, title: place, note: `美饌優惠省 NT$${fmt(saved)}`
           });
           renderAll(); toast(`已記錄省下 NT$ ${fmt(saved)} ✓`);
@@ -1111,8 +2035,18 @@
         btn.addEventListener("click", async () => {
           const b = store.benefits.find(x => x.id === btn.dataset.undoBen);
           if (!b) return;
-          const hit = store.logs.find(l => l.log_type === "benefit" && l.benefit_id === b.id && (b.cycle === "monthly" ? l.period_ym === ui.ym : String(l.period_ym).startsWith(curYear())));
+          const win = getCycleWindow(b.cycle, cardById(b.card_id));
+          const hit = store.logs.find(l => l.log_type === "benefit" && l.benefit_id === b.id && logDateStr(l) >= win.start && logDateStr(l) <= win.end);
           if (hit) { await deleteLog(hit.id); renderAll(); toast("已撤銷最近一筆使用紀錄"); }
+        });
+      });
+      box.querySelectorAll("[data-ben-ics]").forEach(btn => {
+        btn.addEventListener("click", () => {
+          const b = store.benefits.find(x => x.id === btn.dataset.benIcs);
+          if (!b) return;
+          const bm = getMeta(b);
+          const c = cardById(b.card_id);
+          downloadIcs(`${c.name} ${b.title}`, bm.promo_dt, bm.promo_url, b.condition || plainNote(b.note));
         });
       });
       box.querySelectorAll("[data-ben-edit]").forEach(b => b.addEventListener("click", () => { editingBenId = b.dataset.benEdit; renderBenefits(); }));
@@ -1122,16 +2056,20 @@
           const item = store.benefits.find(x => x.id === b.dataset.benSave);
           const title = document.getElementById("ebTitle").value.trim();
           if (!item || !title) return;
+          const nextNote = joinMeta(document.getElementById("ebNote").value.trim(), {
+            promo_dt: document.getElementById("ebPromoDt").value.trim(),
+            promo_url: document.getElementById("ebPromoUrl").value.trim()
+          });
           await upsertBenefit(Object.assign({}, item, {
             card_id: document.getElementById("ebCard").value,
             category: document.getElementById("ebCat").value,
             title,
-            cycle: document.getElementById("ebCycle").value,
+            cycle: readCycleSpec("ebCycle", "ebCyc"),
             quota: Number(document.getElementById("ebQuota").value) || 0,
             unit: document.getElementById("ebUnit").value.trim() || "次",
             est_value: Number(document.getElementById("ebVal").value) || 0,
             condition: document.getElementById("ebCond").value.trim(),
-            note: document.getElementById("ebNote").value.trim()
+            note: nextNote
           }));
           editingBenId = null; renderAll(); toast("已更新福利項目 ✓");
         });
@@ -1144,65 +2082,177 @@
       });
     }
 
+    document.getElementById("nbCat").addEventListener("change", e => {
+      document.getElementById("nbPromoExtra").style.display = e.target.value === "promo" ? "block" : "none";
+      if (e.target.value === "promo") {
+        document.getElementById("nbQuota").value = "1";
+        document.getElementById("nbUnit").value = "次";
+      }
+    });
+
     document.getElementById("nbAddBtn").addEventListener("click", async () => {
       const title = document.getElementById("nbTitle").value.trim();
       if (!title) { toast("請輸入福利名稱"); return; }
+      const cat = document.getElementById("nbCat").value;
+      const noteWithMeta = cat === "promo"
+        ? joinMeta("", { promo_dt: document.getElementById("nbPromoDt").value.trim(), promo_url: document.getElementById("nbPromoUrl").value.trim() })
+        : "";
       await upsertBenefit({
         id: uuid(), card_id: document.getElementById("nbCard").value,
-        category: document.getElementById("nbCat").value, title,
-        cycle: document.getElementById("nbCycle").value,
+        category: cat, title,
+        cycle: readCycleSpec("nbCycle", "nbCyc"),
         quota: Number(document.getElementById("nbQuota").value) || 0,
         unit: document.getElementById("nbUnit").value.trim() || "次",
         est_value: Number(document.getElementById("nbVal").value) || 0,
-        condition: document.getElementById("nbCond").value.trim(), note: "",
+        condition: document.getElementById("nbCond").value.trim(), note: noteWithMeta,
         sort_order: store.benefits.length + 1
       });
       document.getElementById("nbTitle").value = ""; document.getElementById("nbCond").value = "";
+      document.getElementById("nbPromoDt").value = ""; document.getElementById("nbPromoUrl").value = "";
       document.getElementById("addBenDetails").open = false;
       renderAll(); toast("已新增福利項目 ✓");
     });
 
+    // ---- Billing & Payment Due Timeline ----
+    function renderBillingTimeline() {
+      const [vy, vm] = ui.ym.split("-").map(Number);
+      const today = localToday();
+      const events = [];
+      store.cards.forEach(c => {
+        const meta = getMeta(c);
+        const sDay = Math.max(1, Math.min(28, Number(c.statement_day) || 15));
+        const dDay = meta.due_day ? Math.max(1, Math.min(28, Number(meta.due_day))) : (((sDay + 14) % 28) + 1);
+        const sDate = ymd(vy, vm, clampDay(vy, vm, sDay));
+        const dDate = ymd(vy, vm, clampDay(vy, vm, dDay));
+        const pendingTasks = store.benefits.filter(b => b.card_id === c.id && b.category === "task" && getBenefitUsed(b) < (b.quota || 1));
+        events.push({ date: sDate, kind: "結帳日", card: c, extra: pendingTasks.length ? `⚠️ ${pendingTasks.length} 項任務未勾` : "次日重置帳單額度" });
+        events.push({ date: dDate, kind: "繳款日", card: c, extra: meta.autopay ? `🏦 ${meta.autopay}` : "記得確認扣款帳戶" });
+      });
+      events.sort((a, b) => a.date.localeCompare(b.date));
+      const upcoming = events.find(e => e.date >= today) || events[0];
+      const sumEl = document.getElementById("billingTimelineSummary");
+      if (sumEl) {
+        if (upcoming) {
+          const dl = diffDays(today, upcoming.date);
+          const tag = dl === 0 ? "就是今天" : dl > 0 ? `${dl} 天後` : `${Math.abs(dl)} 天前`;
+          sumEl.textContent = `📆 結帳＆繳款時間軸｜最近：${upcoming.date.slice(5)} ${upcoming.card.name} ${upcoming.kind}（${tag}）`;
+        } else {
+          sumEl.textContent = "📆 結帳＆繳款時間軸";
+        }
+      }
+      const box = document.getElementById("billingTimelineBox");
+      if (!box) return;
+      box.innerHTML = events.map(e => {
+        const dl = diffDays(today, e.date);
+        const cls = dl === 0 ? "today" : (dl > 0 && dl <= 3) ? "soon" : "";
+        return `
+          <div class="tl-row">
+            <div style="display:flex;align-items:center;gap:8px;min-width:0;">
+              <span class="tl-date ${cls}">${e.date.slice(5)}</span>
+              <div style="min-width:0;">
+                <div style="font-weight:700;">${esc(e.card.name)} <span class="badge ${e.kind === "結帳日" ? "badge-primary" : "badge-gold"}" style="font-size:10px;padding:1px 6px;">${e.kind}</span></div>
+                <div class="small-muted">${esc(e.extra)}</div>
+              </div>
+            </div>
+            <span class="small-muted" style="flex-shrink:0;">${dl === 0 ? "今天" : dl > 0 ? `剩 ${dl} 天` : "已過"}</span>
+          </div>
+        `;
+      }).join("") || `<div class="small-muted">尚無卡片。</div>`;
+    }
+
+    // ---- FX Quick Spend Helper ----
+    function updateSpFxPreview() {
+      const curr = document.getElementById("spCurr").value;
+      const fxWrap = document.getElementById("spFxWrap");
+      const rateEl = document.getElementById("spFxRate");
+      const lbl = document.getElementById("spAmtLbl");
+      const prev = document.getElementById("spTwdPreview");
+      if (curr === "TWD") {
+        fxWrap.style.display = "none";
+        lbl.textContent = "金額 (NT$) *";
+        prev.style.display = "none";
+        return;
+      }
+      fxWrap.style.display = "inline-flex";
+      lbl.textContent = `外幣金額 (${curr}) *`;
+      const rate = parseFloat(rateEl.value) || fxRates[curr] || 1;
+      const raw = parseFloat(document.getElementById("spAmount").value) || 0;
+      const feeMul = document.getElementById("spFxFee").checked ? 1.015 : 1;
+      if (raw > 0) {
+        const twd = Math.round(raw * rate * feeMul);
+        prev.textContent = `≈ NT$ ${fmt(twd)}${feeMul > 1 ? "（含 1.5% 海外手續費）" : ""}`;
+        prev.style.display = "block";
+      } else {
+        prev.style.display = "none";
+      }
+    }
+    document.getElementById("spCurr").addEventListener("change", () => {
+      const curr = document.getElementById("spCurr").value;
+      if (curr !== "TWD") document.getElementById("spFxRate").value = fxRates[curr] || DEFAULT_FX[curr] || 1;
+      updateSpFxPreview();
+    });
+    document.getElementById("spFxRate").addEventListener("input", () => {
+      const curr = document.getElementById("spCurr").value;
+      const r = parseFloat(document.getElementById("spFxRate").value);
+      if (curr !== "TWD" && r > 0) { fxRates[curr] = r; saveFx(); }
+      updateSpFxPreview();
+    });
+    document.getElementById("spFxFee").addEventListener("change", updateSpFxPreview);
+    document.getElementById("spAmount").addEventListener("input", updateSpFxPreview);
+
     // ---- Render Spending Caps & Logs ----
+    document.getElementById("spLogScopeBtn").addEventListener("click", () => {
+      spLogAll = !spLogAll;
+      renderSpending();
+    });
+
     function renderSpending() {
-      document.getElementById("spMonthTag").textContent = ui.ym;
+      renderBillingTimeline();
+      document.getElementById("spMonthTag").textContent = `檢視 ${ui.ym}`;
       const spCard = document.getElementById("spCard");
       const prev = spCard.value;
       spCard.innerHTML = store.cards.map(c => `<option value="${c.id}">${esc(c.name)}</option>`).join("");
       if (prev) spCard.value = prev;
       const spDate = document.getElementById("spDate");
       if (!spDate.value || !spDate.value.startsWith(ui.ym)) {
-        const today = new Date().toISOString().slice(0, 10);
+        const today = localToday();
         spDate.value = today.startsWith(ui.ym) ? today : `${ui.ym}-01`;
       }
 
-      const capCards = store.cards.filter(c => c.monthly_cap > 0 || getCardMonthSpend(c.id) > 0);
+      const capCards = store.cards.filter(c => c.monthly_cap > 0 || getCardCapSpend(c) > 0);
       document.getElementById("spendCapsList").innerHTML = capCards.map(c => {
-        const used = getCardMonthSpend(c.id);
+        const win = getCycleWindow(c.cap_cycle || "monthly", c);
+        const used = getCardCapSpend(c);
         const cap = Number(c.monthly_cap) || 0;
         const pct = cap > 0 ? Math.min(100, Math.round((used / cap) * 100)) : 0;
         const cls = pct >= 100 ? "over" : pct >= 80 ? "warn" : "";
         return `
-          <div style="margin-bottom:12px;">
-            <div style="display:flex;justify-content:space-between;align-items:center;font-size:13px;">
+          <div style="margin-bottom:13px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;font-size:13px;">
               <b>${esc(c.name)} <span class="small-muted">${c.active_plan ? `(${esc(c.active_plan)})` : ""}</span></b>
-              <span style="font-weight:800;color:${pct >= 100 ? "var(--rose)" : "var(--ink)"};">
+              <span style="font-weight:800;color:${pct >= 100 ? "var(--rose)" : "var(--ink)"};white-space:nowrap;">
                 NT$ ${fmt(used)}${cap > 0 ? ` / ${fmt(cap)} (${pct}%)` : "（無上限）"}
               </span>
             </div>
+            <div style="display:flex;gap:5px;flex-wrap:wrap;margin-top:3px;">
+              <span class="badge badge-gold" style="font-size:10.5px;">${esc(win.shortBadge)}</span>
+              <span class="small-muted" style="align-self:center;">${esc(win.label)}${win.resetHint ? "・" + esc(win.resetHint) : ""}</span>
+            </div>
             ${cap > 0 ? `<div class="prog-track"><div class="prog-fill ${cls}" style="width:${pct}%"></div></div>` : ""}
-            <div class="small-muted">${cap > 0 ? (used >= cap ? "⚠️ 本月加碼額度已滿，建議改刷國泰 CUBE 或玉山 Uni！" : `本月還可刷 NT$ ${fmt(cap - used)}｜${esc(c.cap_rate)}`) : esc(c.cap_rate)}</div>
+            <div class="small-muted">${cap > 0 ? (used >= cap ? "⚠️ 本期加碼額度已滿，建議改刷其他主力卡！" : `本期還可刷 NT$ ${fmt(cap - used)}｜${esc(c.cap_rate)}`) : esc(c.cap_rate)}</div>
           </div>
         `;
       }).join("") || `<div class="small-muted">尚無設定額度卡片。</div>`;
 
-      const monthLogs = store.logs.filter(l => l.period_ym === ui.ym);
-      document.getElementById("spLogCount").textContent = `${monthLogs.length} 筆`;
+      document.getElementById("spLogScopeBtn").textContent = spLogAll ? "顯示：全部紀錄" : `顯示：${ui.ym}`;
+      const shownLogs = spLogAll ? store.logs.slice(0, 60) : store.logs.filter(l => logDateStr(l).startsWith(ui.ym));
+      document.getElementById("spLogCount").textContent = `${shownLogs.length} 筆`;
       const logsEl = document.getElementById("spLogsList");
-      if (!monthLogs.length) {
-        logsEl.innerHTML = `<div class="small-muted" style="text-align:center;padding:14px;">本月尚無刷卡或福利使用紀錄。</div>`;
+      if (!shownLogs.length) {
+        logsEl.innerHTML = `<div class="small-muted" style="text-align:center;padding:14px;">此區間尚無刷卡或福利使用紀錄。</div>`;
         return;
       }
-      logsEl.innerHTML = monthLogs.map(l => {
+      logsEl.innerHTML = shownLogs.map(l => {
         const c = cardById(l.card_id);
         if (editingLogId === l.id) {
           return `
@@ -1264,46 +2314,410 @@
     }
 
     document.getElementById("spAddBtn").addEventListener("click", async () => {
-      const amt = parseFloat(document.getElementById("spAmount").value);
+      const rawAmt = parseFloat(document.getElementById("spAmount").value);
       const title = document.getElementById("spTitle").value.trim();
-      if (!title || isNaN(amt) || amt <= 0) { toast("請輸入項目名稱與金額"); return; }
+      if (!title || isNaN(rawAmt) || rawAmt <= 0) { toast("請輸入項目名稱與金額"); return; }
+      const curr = document.getElementById("spCurr").value;
+      let twdAmt = rawAmt;
+      let userNote = document.getElementById("spNote").value.trim();
+      if (curr !== "TWD") {
+        const rate = parseFloat(document.getElementById("spFxRate").value) || fxRates[curr] || 1;
+        const feeMul = document.getElementById("spFxFee").checked ? 1.015 : 1;
+        twdAmt = Math.round(rawAmt * rate * feeMul);
+        const fxTag = `${curr} ${fmt(rawAmt)} @${rate}${feeMul > 1 ? "+1.5%" : ""}`;
+        userNote = userNote ? `${fxTag}・${userNote}` : fxTag;
+      }
       const dt = document.getElementById("spDate").value || `${ui.ym}-01`;
       await upsertLog({
         id: uuid(), card_id: document.getElementById("spCard").value, benefit_id: null,
         log_type: "spend", period_ym: dt.slice(0, 7), log_date: dt,
-        amount: amt, saved_value: 0, title, note: document.getElementById("spNote").value.trim()
+        amount: twdAmt, saved_value: 0, title, note: userNote
       });
       document.getElementById("spAmount").value = ""; document.getElementById("spTitle").value = ""; document.getElementById("spNote").value = "";
-      renderAll(); toast("已記錄刷卡並更新額度 ✓");
+      updateSpFxPreview();
+      renderAll(); toast(`已記錄 NT$ ${fmt(twdAmt)} 並更新額度 ✓`);
+    });
+
+    // ---- Wallet Annual Fee ROI Summary & Card Detail Drawer ----
+    function getCardEstCashbackYear(card) {
+      const yrSpend = store.logs.filter(l => l.log_type === "spend" && l.card_id === card.id && logDateStr(l).startsWith(curYear()))
+        .reduce((s, l) => s + (Number(l.amount) || 0), 0);
+      return Math.round(yrSpend * (estimateCardRate(card) / 100));
+    }
+
+    function renderWalletRoi() {
+      const box = document.getElementById("walletRoiCard");
+      if (!box) return;
+      const totalFee = store.cards.reduce((s, c) => s + (Number(c.annual_fee) || 0), 0);
+      const totalBenSaved = store.cards.reduce((s, c) => s + getCardYearSaved(c.id), 0);
+      const totalEstCb = store.cards.reduce((s, c) => s + getCardEstCashbackYear(c), 0);
+      const totalEarned = totalBenSaved + totalEstCb;
+      const overallPct = totalFee > 0 ? Math.round((totalEarned / totalFee) * 100) : 100;
+      const feeCards = store.cards.filter(c => Number(c.annual_fee) > 0);
+      box.innerHTML = `
+        <div class="sec-title" style="margin-bottom:4px;">
+          <span>🏆 ${curYear()} 年費總體檢</span>
+          <span class="badge ${overallPct >= 100 ? "badge-emerald" : "badge-gold"}">${totalFee > 0 ? `總回本 ${overallPct}%` : "全免年費"}</span>
+        </div>
+        <div class="roi-grid">
+          <div class="roi-box"><small>總年費支出</small><b>NT$ ${fmt(totalFee)}</b></div>
+          <div class="roi-box"><small>福利＋估回饋</small><b style="color:var(--emerald);">NT$ ${fmt(totalEarned)}</b></div>
+          <div class="roi-box"><small>淨盈虧</small><b style="color:${totalEarned >= totalFee ? "var(--emerald)" : "var(--rose)"};">${totalEarned >= totalFee ? "+" : ""}NT$ ${fmt(totalEarned - totalFee)}</b></div>
+        </div>
+        ${totalFee > 0 ? `<div class="prog-track"><div class="prog-fill ${overallPct >= 100 ? "" : "warn"}" style="width:${Math.min(100, overallPct)}%"></div></div>` : ""}
+        ${feeCards.length ? `
+          <div style="display:flex;flex-wrap:wrap;gap:5px;margin-top:8px;">
+            ${feeCards.map(c => {
+              const earned = getCardYearSaved(c.id) + getCardEstCashbackYear(c);
+              const pct = Math.round((earned / c.annual_fee) * 100);
+              return `<button type="button" class="mini-btn" data-open-drawer="${c.id}" style="color:${pct >= 100 ? "var(--emerald)" : "var(--ink)"};">${esc(c.name)} ${pct}%${pct >= 100 ? " ✓" : ""}</button>`;
+            }).join("")}
+          </div>
+        ` : ""}
+      `;
+      box.querySelectorAll("[data-open-drawer]").forEach(btn => btn.addEventListener("click", () => openCardDrawer(btn.dataset.openDrawer)));
+    }
+
+    let activeDrawerCardId = null;
+    const cardDrawer = document.getElementById("cardDrawer");
+    cardDrawer.addEventListener("click", e => { if (e.target === cardDrawer) { activeDrawerCardId = null; cardDrawer.classList.remove("open"); } });
+
+    function openCardDrawer(cardId) {
+      const c = store.cards.find(x => x.id === cardId);
+      if (!c) return;
+      activeDrawerCardId = cardId;
+      const meta = getMeta(c);
+      const bens = store.benefits.filter(b => b.card_id === c.id);
+      const logs = store.logs.filter(l => l.card_id === c.id).slice(0, 8);
+      const capWin = getCycleWindow(c.cap_cycle || "monthly", c);
+      const capUsed = getCardCapSpend(c);
+      const cap = Number(c.monthly_cap) || 0;
+      const capPct = cap > 0 ? Math.min(100, Math.round((capUsed / cap) * 100)) : 0;
+      const earned = getCardYearSaved(c.id) + getCardEstCashbackYear(c);
+      const roiPct = c.annual_fee > 0 ? Math.round((earned / c.annual_fee) * 100) : null;
+      const dDay = meta.due_day || (((Number(c.statement_day || 15) + 14) % 28) + 1);
+      const cleanNote = plainNote(c.note);
+
+      const body = document.getElementById("cardDrawerBody");
+      body.innerHTML = `
+        <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
+          <div>
+            <div class="small-muted">${esc(c.bank)} ・ 結帳 ${c.statement_day || 15} 日 ・ 繳款約 ${dDay} 日${c.anniversary_md ? ` ・ 週年 ${esc(c.anniversary_md)}` : ""}</div>
+            <div style="font-size:19px;font-weight:900;margin-top:2px;">${esc(c.name)}</div>
+          </div>
+          <button type="button" class="icon-btn" id="drawerCloseBtn">✕</button>
+        </div>
+        ${cleanNote ? `<div class="small-muted" style="margin-top:4px;">💡 ${esc(cleanNote)}</div>` : ""}
+        ${meta.autopay ? `<div style="margin-top:5px;"><span class="badge badge-emerald">🏦 ${esc(meta.autopay)}</span></div>` : ""}
+
+        <div class="ben-actions" style="margin-top:10px;">
+          <button type="button" class="step-btn plus" id="drQuickSpend">＋ 記這張卡刷卡</button>
+          ${meta.hotline ? `<a class="step-btn" href="tel:${esc(meta.hotline)}" style="text-decoration:none;">📞 客服 ${esc(meta.hotline)}</a>` : ""}
+          ${meta.promo_url ? `<a class="step-btn" href="${esc(meta.promo_url)}" target="_blank" rel="noopener" style="text-decoration:none;">🔗 銀行活動頁</a>` : ""}
+          <button type="button" class="step-btn" id="drEditBtn">✏️ 編輯</button>
+        </div>
+
+        <div class="drawer-sec">
+          <div class="drawer-sec-title">
+            <span>📈 本期額度與年度回本</span>
+            <span class="small-muted">${esc(capWin.label)}</span>
+          </div>
+          ${cap > 0 ? `
+            <div style="display:flex;justify-content:space-between;font-size:12.5px;font-weight:800;">
+              <span style="color:${capUsed >= cap ? "var(--rose)" : "var(--emerald)"};">${capUsed >= cap ? "⚠️ 已封頂" : `還可刷 NT$ ${fmt(cap - capUsed)}`}</span>
+              <span>NT$ ${fmt(capUsed)} / ${fmt(cap)} (${capPct}%)</span>
+            </div>
+            <div class="prog-track"><div class="prog-fill ${capPct >= 100 ? "over" : capPct >= 80 ? "warn" : ""}" style="width:${capPct}%"></div></div>
+          ` : `<div class="small-muted">♾️ 無回饋上限・本期已刷 NT$ ${fmt(capUsed)}</div>`}
+          ${c.annual_fee > 0 ? `<div class="small-muted" style="margin-top:4px;">🏆 年費 NT$${fmt(c.annual_fee)}｜今年福利＋估回饋 NT$${fmt(earned)}（回本 <b>${roiPct}%</b>）</div>` : ""}
+        </div>
+
+        <div class="drawer-sec">
+          <div class="drawer-sec-title"><span>🎁 專屬福利與任務（${bens.length} 項）</span></div>
+          ${bens.length ? bens.map(b => {
+            const w = getCycleWindow(b.cycle, c);
+            const u = getBenefitUsed(b);
+            const q = Number(b.quota) || 0;
+            const bm = getMeta(b);
+            return `
+              <div style="padding:8px 0;border-bottom:1px dashed var(--border);">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+                  <b style="font-size:13px;">${esc(b.title)}</b>
+                  <span class="small-muted" style="flex-shrink:0;">${q > 0 ? `${u}/${q}${esc(b.unit)}` : `已用 ${u}${esc(b.unit)}`}</span>
+                </div>
+                <div class="small-muted" style="margin-top:2px;">${esc(w.shortBadge)}・${esc(w.label)}${w.resetHint ? "・" + esc(w.resetHint) : ""}</div>
+                <div class="ben-actions" style="margin-top:5px;">
+                  <button type="button" class="mini-btn" data-dr-use="${b.id}" data-amt="1">+1 ${esc(b.unit)}</button>
+                  ${b.unit === "小時" ? `<button type="button" class="mini-btn" data-dr-use="${b.id}" data-amt="2">+2hr</button>` : ""}
+                  ${bm.promo_dt ? `<button type="button" class="mini-btn" data-dr-ics="${b.id}">📅 行事曆</button>` : ""}
+                  ${u > 0 ? `<button type="button" class="mini-btn" data-dr-undo="${b.id}">↺ 撤銷</button>` : ""}
+                </div>
+              </div>
+            `;
+          }).join("") : `<div class="small-muted">這張卡尚未建立福利項目。</div>`}
+        </div>
+
+        <div class="drawer-sec">
+          <div class="drawer-sec-title"><span>🧾 近期紀錄（最近 ${logs.length} 筆）</span></div>
+          ${logs.length ? logs.map(l => `
+            <div class="log-row">
+              <div style="min-width:0;flex:1;">
+                <div style="font-weight:700;font-size:13px;">${l.log_type === "spend" ? "💳" : "🎁"} ${esc(l.title)}</div>
+                <div class="small-muted">${esc(l.log_date)}${l.note ? "・" + esc(l.note) : ""}</div>
+              </div>
+              <b style="font-size:13px;flex-shrink:0;">${l.log_type === "spend" ? `NT$ ${fmt(l.amount)}` : `使用 ${l.amount}`}</b>
+            </div>
+          `).join("") : `<div class="small-muted">尚無刷卡或使用紀錄。</div>`}
+        </div>
+      `;
+
+      document.getElementById("drawerCloseBtn").addEventListener("click", () => { activeDrawerCardId = null; cardDrawer.classList.remove("open"); });
+      document.getElementById("drQuickSpend").addEventListener("click", () => {
+        activeDrawerCardId = null; cardDrawer.classList.remove("open");
+        switchTab("spending");
+        document.getElementById("spCard").value = c.id;
+        document.getElementById("spDate").value = localToday();
+        document.getElementById("spAmount").focus();
+      });
+      document.getElementById("drEditBtn").addEventListener("click", () => {
+        activeDrawerCardId = null; cardDrawer.classList.remove("open");
+        editingCardId = c.id; renderCardsDeck();
+      });
+      body.querySelectorAll("[data-dr-use]").forEach(btn => {
+        btn.addEventListener("click", async () => {
+          const b = store.benefits.find(x => x.id === btn.dataset.drUse);
+          const amt = Number(btn.dataset.amt) || 1;
+          if (!b) return;
+          const w = getCycleWindow(b.cycle, c);
+          const t = localToday();
+          const dt = (t >= w.start && t <= w.end) ? t : w.start;
+          await upsertLog({ id: uuid(), card_id: b.card_id, benefit_id: b.id, log_type: "benefit", period_ym: dt.slice(0, 7), log_date: dt, amount: amt, saved_value: Math.round((b.est_value || 0) * amt), title: `${b.title} (+${amt}${b.unit})`, note: "" });
+          renderAll(); openCardDrawer(c.id); toast(`已記錄 +${amt}${b.unit} ✓`);
+        });
+      });
+      body.querySelectorAll("[data-dr-undo]").forEach(btn => {
+        btn.addEventListener("click", async () => {
+          const b = store.benefits.find(x => x.id === btn.dataset.drUndo);
+          if (!b) return;
+          const w = getCycleWindow(b.cycle, c);
+          const hit = store.logs.find(l => l.log_type === "benefit" && l.benefit_id === b.id && logDateStr(l) >= w.start && logDateStr(l) <= w.end);
+          if (hit) { await deleteLog(hit.id); renderAll(); openCardDrawer(c.id); toast("已撤銷上筆紀錄"); }
+        });
+      });
+      body.querySelectorAll("[data-dr-ics]").forEach(btn => {
+        btn.addEventListener("click", () => {
+          const b = store.benefits.find(x => x.id === btn.dataset.drIcs);
+          if (!b) return;
+          const bm = getMeta(b);
+          downloadIcs(`${c.name} ${b.title}`, bm.promo_dt, bm.promo_url, b.condition || plainNote(b.note));
+        });
+      });
+      cardDrawer.classList.add("open");
+    }
+
+    // ---- Split Payment Calculator Modal ----
+    const splitModal = document.getElementById("splitModal");
+    let lastSplitPlan = [];
+    function populateSplitSub() {
+      const mainId = document.getElementById("splitMainSel").value;
+      const grp = SCENE_TREE.find(g => g.id === mainId) || SCENE_TREE[0];
+      document.getElementById("splitSubSel").innerHTML = [
+        `<option value="all">全部${esc(grp.id)}</option>`,
+        ...grp.subs.map(s => `<option value="${esc(s)}">${esc(s)}</option>`)
+      ].join("");
+    }
+    function runSplitCalc() {
+      const raw = parseFloat(document.getElementById("splitAmt").value) || 0;
+      const curr = document.getElementById("splitCurr").value;
+      const rate = curr === "TWD" ? 1 : (fxRates[curr] || DEFAULT_FX[curr] || 1);
+      const totalTwd = curr === "TWD" ? Math.round(raw) : Math.round(raw * rate * 1.015);
+      const noteEl = document.getElementById("splitTwdNote");
+      noteEl.textContent = (curr !== "TWD" && raw > 0) ? `依匯率 ${rate}（含 1.5% 海外手續費）換算 ≈ NT$ ${fmt(totalTwd)}` : "";
+
+      const resBox = document.getElementById("splitResultBox");
+      const commitBtn = document.getElementById("splitCommitBtn");
+      lastSplitPlan = [];
+      if (totalTwd <= 0) {
+        resBox.innerHTML = `<div class="small-muted" style="text-align:center;padding:12px;">輸入欲刷金額，自動幫你算出最賺的拆刷組合！</div>`;
+        commitBtn.style.display = "none";
+        return;
+      }
+
+      const mainId = document.getElementById("splitMainSel").value;
+      const subId = document.getElementById("splitSubSel").value;
+      const candidates = store.cards
+        .filter(c => cardMatchesScene(c, mainId, subId).matched)
+        .map(c => {
+          const cap = Number(c.monthly_cap) || 0;
+          const used = getCardCapSpend(c);
+          const rem = cap > 0 ? Math.max(0, cap - used) : Infinity;
+          return { card: c, estRate: estimateCardRate(c), cap, used, rem };
+        })
+        .filter(x => x.rem > 0)
+        .sort((a, b) => b.estRate - a.estRate);
+
+      let left = totalTwd;
+      const plan = [];
+      for (const cand of candidates) {
+        if (left <= 0) break;
+        const take = cand.rem === Infinity ? left : Math.min(left, cand.rem);
+        if (take > 0) {
+          plan.push({ card: cand.card, amount: take, rate: cand.estRate, estCb: Math.round(take * cand.estRate / 100), isFallback: false, capLeftAfter: cand.rem === Infinity ? null : cand.rem - take });
+          left -= take;
+        }
+      }
+      if (left > 0) {
+        const fb = store.cards
+          .filter(c => !plan.some(p => p.card.id === c.id))
+          .map(c => ({ card: c, estRate: estimateCardRate(c), cap: Number(c.monthly_cap) || 0 }))
+          .sort((a, b) => (b.cap === 0 ? 1 : 0) - (a.cap === 0 ? 1 : 0) || b.estRate - a.estRate)[0];
+        if (fb) plan.push({ card: fb.card, amount: left, rate: fb.estRate, estCb: Math.round(left * fb.estRate / 100), isFallback: true, capLeftAfter: null });
+      }
+
+      lastSplitPlan = plan;
+      const totalCb = plan.reduce((s, p) => s + p.estCb, 0);
+      resBox.innerHTML = plan.length ? `
+        <div style="font-size:12.5px;font-weight:800;color:var(--emerald);margin-bottom:7px;">
+          ✨ 建議分 ${plan.length} 筆刷｜預估共賺約 NT$ ${fmt(totalCb)}（平均 ${(totalCb / totalTwd * 100).toFixed(2)}%）
+        </div>
+        ${plan.map((p, i) => `
+          <div class="split-leg">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+              <b style="font-size:13.5px;">第 ${i + 1} 筆：${esc(p.card.name)} ${p.isFallback ? `<span class="badge badge-gold" style="font-size:10px;">無上限兜底</span>` : ""}</b>
+              <b style="color:var(--primary);font-size:14px;">NT$ ${fmt(p.amount)}</b>
+            </div>
+            <div class="small-muted" style="margin-top:2px;">
+              預估 ${p.rate}% ≈ 回饋 NT$ ${fmt(p.estCb)}・${p.capLeftAfter === null ? "無上限" : (p.capLeftAfter === 0 ? "剛好刷滿本期額度 ✓" : `刷完還剩 NT$ ${fmt(p.capLeftAfter)}`)}
+            </div>
+          </div>
+        `).join("")}
+      ` : `<div class="small-muted" style="text-align:center;padding:12px;">此場景尚無可用額度的卡片，請至卡夾配置場景。</div>`;
+      commitBtn.style.display = plan.length ? "block" : "none";
+    }
+
+    document.getElementById("openSplitBtn").addEventListener("click", () => {
+      const mSel = document.getElementById("splitMainSel");
+      mSel.innerHTML = SCENE_TREE.map(g => `<option value="${g.id}">${g.label}</option>`).join("");
+      mSel.value = selectedMainScene;
+      populateSplitSub();
+      document.getElementById("splitSubSel").value = selectedSubScene;
+      document.getElementById("splitCurr").value = selectedMainScene === "海外消費" ? "JPY" : "TWD";
+      runSplitCalc();
+      splitModal.classList.add("open");
+      setTimeout(() => document.getElementById("splitAmt").focus(), 60);
+    });
+    document.getElementById("splitCloseBtn").addEventListener("click", () => splitModal.classList.remove("open"));
+    splitModal.addEventListener("click", e => { if (e.target === splitModal) splitModal.classList.remove("open"); });
+    document.getElementById("splitMainSel").addEventListener("change", () => { populateSplitSub(); runSplitCalc(); });
+    document.getElementById("splitSubSel").addEventListener("change", runSplitCalc);
+    document.getElementById("splitCurr").addEventListener("change", runSplitCalc);
+    document.getElementById("splitAmt").addEventListener("input", runSplitCalc);
+    document.getElementById("splitCommitBtn").addEventListener("click", async () => {
+      if (!lastSplitPlan.length) return;
+      const sceneName = document.getElementById("splitSubSel").value === "all"
+        ? document.getElementById("splitMainSel").value
+        : document.getElementById("splitSubSel").value;
+      const dt = localToday();
+      for (const leg of lastSplitPlan) {
+        await upsertLog({
+          id: uuid(), card_id: leg.card.id, benefit_id: null,
+          log_type: "spend", period_ym: dt.slice(0, 7), log_date: dt,
+          amount: leg.amount, saved_value: 0,
+          title: `${sceneName}（拆刷）`, note: `試算拆刷・估 ${leg.rate}%`
+        });
+      }
+      document.getElementById("splitAmt").value = "";
+      splitModal.classList.remove("open");
+      renderAll(); toast(`已完成 ${lastSplitPlan.length} 筆拆單記帳並更新餘額 ✓`);
     });
 
     // ---- Render Card Deck ----
+    function paintImgPreview(boxId, clearId, dataUrl) {
+      const box = document.getElementById(boxId);
+      const clr = document.getElementById(clearId);
+      if (!box) return;
+      if (dataUrl) {
+        box.style.backgroundImage = `url("${dataUrl.replace(/"/g, "")}")`;
+        box.textContent = "";
+        if (clr) clr.style.display = "inline-block";
+      } else {
+        box.style.backgroundImage = "";
+        box.textContent = "尚無圖片";
+        if (clr) clr.style.display = "none";
+      }
+    }
+
     function renderCardsDeck() {
+      renderWalletRoi();
       const box = document.getElementById("cardsDeckList");
       box.innerHTML = store.cards.map(c => {
         const bens = store.benefits.filter(b => b.card_id === c.id);
-        const ySaved = getCardYearSaved(c.id);
-        const roiPct = c.annual_fee > 0 ? Math.round((ySaved / c.annual_fee) * 100) : null;
+        const yEarned = getCardYearSaved(c.id) + getCardEstCashbackYear(c);
+        const roiPct = c.annual_fee > 0 ? Math.round((yEarned / c.annual_fee) * 100) : null;
+        const themeKey = normalizeTheme(c.theme);
+        const capWin = getCycleWindow(c.cap_cycle || "monthly", c);
+        const cMeta = getMeta(c);
 
         if (editingCardId === c.id) {
+          const capSpec = parseCycleSpec(c.cap_cycle || "monthly");
           return `
             <div class="card">
               <div style="font-weight:800;margin-bottom:8px;">✏️ 編輯「${esc(c.name)}」</div>
               <div class="form-2">
-                <input id="ecName" class="inp" type="text" value="${esc(c.name)}" />
-                <input id="ecBank" class="inp" type="text" value="${esc(c.bank)}" />
+                <div><label class="lbl">卡片名稱</label><input id="ecName" class="inp" type="text" value="${esc(c.name)}" /></div>
+                <div><label class="lbl">發卡銀行</label><input id="ecBank" class="inp" type="text" value="${esc(c.bank)}" /></div>
               </div>
               <div class="form-2">
                 <div><label class="lbl">年費 NT$</label><input id="ecFee" class="inp" type="number" value="${c.annual_fee || 0}" /></div>
-                <div><label class="lbl">結帳日</label><input id="ecDay" class="inp" type="number" value="${c.statement_day || 15}" /></div>
+                <div><label class="lbl">結帳日（1–28）</label><input id="ecDay" class="inp" type="number" min="1" max="28" value="${c.statement_day || 15}" /></div>
               </div>
               <div class="form-2">
-                <div><label class="lbl">月加碼刷卡上限 NT$</label><input id="ecCap" class="inp" type="number" value="${c.monthly_cap || 0}" /></div>
+                <div><label class="lbl">核卡／週年重置日 (MM-DD)</label><input id="ecAnniv" class="inp" type="text" value="${esc(c.anniversary_md || "")}" placeholder="例：04-15" /></div>
+                <div><label class="lbl">週期刷卡上限 NT$</label><input id="ecCap" class="inp" type="number" value="${c.monthly_cap || 0}" /></div>
+              </div>
+              <div class="form-2">
+                <div>
+                  <label class="lbl">刷卡額度重置規則</label>
+                  <select id="ecCapCycle" class="sel">${CYCLE_TYPES.filter(t => t.id !== "always").map(t => `<option value="${t.id}" ${capSpec.type === t.id ? "selected" : ""}>${t.label}</option>`).join("")}</select>
+                </div>
                 <div><label class="lbl">目前方案</label><input id="ecPlan" class="inp" type="text" value="${esc(c.active_plan || "")}" /></div>
               </div>
+              <div id="ecCapExtra" class="cycle-extra" style="display:none;"></div>
+              <div style="margin-bottom:4px;">
+                <label class="lbl">卡面色系（未上傳圖片時顯示）</label>
+                <select id="ecTheme" class="sel"></select>
+              </div>
+              <div id="ecSwatches" class="swatch-bar"></div>
+              <div>
+                <label class="lbl">自訂卡面圖片（自動裁切壓縮，支援雲端同步）</label>
+                <div class="img-upload-row">
+                  <div id="ecImgPreview" class="img-preview-box">尚無圖片</div>
+                  <div style="display:flex;flex-direction:column;gap:6px;flex:1;">
+                    <button id="ecImgBtn" type="button" class="ghost-btn" style="padding:6px 10px;">🖼️ 上傳／更換卡面圖片</button>
+                    <button id="ecImgClear" type="button" class="mini-btn" style="display:none;color:var(--rose);align-self:flex-start;">🗑️ 移除圖片（改回純色系）</button>
+                  </div>
+                  <input id="ecImgFile" type="file" accept="image/*" style="display:none;" />
+                </div>
+              </div>
               <input id="ecRate" class="inp" type="text" value="${esc(c.cap_rate || "")}" placeholder="回饋說明" style="margin-bottom:6px;" />
-              <input id="ecBest" class="inp" type="text" value="${esc((c.best_for || []).join(", "))}" placeholder="適用場景（逗號分隔）" style="margin-bottom:6px;" />
-              <input id="ecNote" class="inp" type="text" value="${esc(c.note || "")}" placeholder="備註" />
+              <div style="margin-bottom:6px;">
+                <label class="lbl">適用結帳場景（直接點選，自動對應首頁推薦）</label>
+                <div id="ecScenePicker" class="scene-picker"></div>
+              </div>
+              <input id="ecNote" class="inp" type="text" value="${esc(plainNote(c.note))}" placeholder="備註" style="margin-bottom:6px;" />
+              <details style="margin-bottom:8px;background:var(--surface-soft);padding:8px 10px;border-radius:10px;">
+                <summary style="font-size:12px;">📞 進階資訊（繳款日／客服電話／登錄網址／自扣帳戶）</summary>
+                <div style="margin-top:8px;">
+                  <div class="form-2">
+                    <div><label class="lbl">每月繳款日（1–28）</label><input id="ecDue" class="inp" type="number" min="1" max="28" value="${esc(cMeta.due_day || "")}" placeholder="例：3" /></div>
+                    <div><label class="lbl">銀行客服電話</label><input id="ecHotline" class="inp" type="tel" value="${esc(cMeta.hotline || "")}" placeholder="02-xxxx-xxxx" /></div>
+                  </div>
+                  <div class="form-2" style="margin-bottom:0;">
+                    <div><label class="lbl">活動登錄網址</label><input id="ecPromoUrl" class="inp" type="url" value="${esc(cMeta.promo_url || "")}" placeholder="https://..." /></div>
+                    <div><label class="lbl">自扣帳戶備忘</label><input id="ecAutopay" class="inp" type="text" value="${esc(cMeta.autopay || "")}" placeholder="例：永豐自扣" /></div>
+                  </div>
+                </div>
+              </details>
               <div class="row-btns">
                 <button type="button" class="primary-btn" style="flex:1;" data-c-save="${c.id}">💾 儲存</button>
                 <button type="button" class="ghost-btn" data-c-cancel>取消</button>
@@ -1312,56 +2726,126 @@
           `;
         }
 
+        const hasImg = !!(c.card_image && c.card_image.trim());
+        const bgStyle = hasImg ? `style="background-image:url('${esc(c.card_image.replace(/'/g, ""))}')"` : "";
+        const normTags = normalizeCardTags(c.best_for);
         return `
-          <div class="credit-card-visual cc-${esc(c.theme || "navy")}">
-            <div class="cc-top">
-              <div>
-                <div class="cc-bank">${esc(c.bank)} ・ 結帳日每月 ${c.statement_day || 15} 日</div>
-                <div class="cc-name">${esc(c.name)}</div>
+          <div class="credit-card-visual cc-${esc(themeKey)} ${hasImg ? "has-img" : ""}" ${bgStyle} data-card-tap="${c.id}">
+            <div class="cc-inner">
+              <div class="cc-top">
+                <div>
+                  <div class="cc-bank">${esc(c.bank)} ・ 結帳日 ${c.statement_day || 15} 日${c.anniversary_md ? ` ・ 週年 ${esc(c.anniversary_md)}` : ""}</div>
+                  <div class="cc-name">${esc(c.name)}</div>
+                </div>
+                <div style="display:flex;gap:5px;">
+                  <button type="button" class="badge badge-glass" style="border:none;cursor:pointer;" data-c-edit="${c.id}">✏️ 編輯</button>
+                  <button type="button" class="badge badge-glass" style="border:none;cursor:pointer;" data-c-del="${c.id}">✕</button>
+                </div>
               </div>
-              <div style="display:flex;gap:5px;">
-                <button type="button" class="badge badge-glass" style="border:none;cursor:pointer;" data-c-edit="${c.id}">✏️ 編輯</button>
-                <button type="button" class="badge badge-glass" style="border:none;cursor:pointer;" data-c-del="${c.id}">✕</button>
+              <div style="font-size:12.5px;opacity:0.95;">${esc(c.cap_rate || "")}</div>
+              <div class="cc-chip-bar">
+                ${c.active_plan ? `<span class="badge badge-glass">✨ ${esc(c.active_plan)}</span>` : ""}
+                ${c.monthly_cap > 0 ? `<span class="badge badge-glass">${esc(capWin.shortBadge)}</span>` : ""}
+                ${normTags.slice(0, 6).map(t => `<span class="badge badge-glass">#${esc(shortTagLabel(t))}</span>`).join("")}
+                ${normTags.length > 6 ? `<span class="badge badge-glass">+${normTags.length - 6}</span>` : ""}
               </div>
-            </div>
-            <div style="font-size:12.5px;opacity:0.93;">${esc(c.cap_rate || "")}</div>
-            <div class="cc-chip-bar">
-              ${c.active_plan ? `<span class="badge badge-glass">✨ ${esc(c.active_plan)}</span>` : ""}
-              ${(c.best_for || []).map(t => `<span class="badge badge-glass">#${esc(t)}</span>`).join("")}
-            </div>
-            <div class="cc-footer">
-              <span>${c.annual_fee > 0 ? `年費 NT$${fmt(c.annual_fee)}（已回本 ${roiPct}%）` : "免年費／達檻免年費"}</span>
-              <span>共 ${bens.length} 項福利</span>
+              <div class="cc-footer">
+                <span>${c.annual_fee > 0 ? `年費 NT$${fmt(c.annual_fee)}（已回本 ${roiPct}%）` : "免年費／達檻免年費"}</span>
+                <span>共 ${bens.length} 項福利 ・ 點卡看詳情 ›</span>
+              </div>
             </div>
           </div>
         `;
       }).join("");
 
-      box.querySelectorAll("[data-c-edit]").forEach(b => b.addEventListener("click", () => { editingCardId = b.dataset.cEdit; renderCardsDeck(); }));
+      if (editingCardId) {
+        const ec = store.cards.find(x => x.id === editingCardId);
+        if (ec) {
+          editCardImgData = ec.card_image || "";
+          editCardSceneSet = new Set(normalizeCardTags(ec.best_for));
+          bindThemePicker("ecTheme", "ecSwatches", ec.theme);
+          bindCycleExtra("ecCapCycle", "ecCapExtra", "ecCap", ec.cap_cycle || "monthly");
+          renderScenePicker("ecScenePicker", editCardSceneSet);
+          paintImgPreview("ecImgPreview", "ecImgClear", editCardImgData);
+          const fEl = document.getElementById("ecImgFile");
+          document.getElementById("ecImgBtn").addEventListener("click", () => fEl.click());
+          document.getElementById("ecImgClear").addEventListener("click", () => {
+            editCardImgData = ""; paintImgPreview("ecImgPreview", "ecImgClear", ""); toast("已移除卡面圖片（記得按儲存）");
+          });
+          fEl.addEventListener("change", async () => {
+            const f = fEl.files && fEl.files[0]; if (!f) return;
+            try {
+              editCardImgData = await compressCardImage(f);
+              paintImgPreview("ecImgPreview", "ecImgClear", editCardImgData);
+              toast("已載入卡面圖片（按儲存即套用）✓");
+            } catch (e) { toast("圖片處理失敗：" + e.message); }
+            finally { fEl.value = ""; }
+          });
+        }
+      }
+
+      box.querySelectorAll("[data-card-tap]").forEach(el => {
+        el.addEventListener("click", () => openCardDrawer(el.dataset.cardTap));
+      });
+      box.querySelectorAll("[data-c-edit]").forEach(b => b.addEventListener("click", e => { e.stopPropagation(); editingCardId = b.dataset.cEdit; renderCardsDeck(); }));
       box.querySelectorAll("[data-c-cancel]").forEach(b => b.addEventListener("click", () => { editingCardId = null; renderCardsDeck(); }));
       box.querySelectorAll("[data-c-save]").forEach(b => {
         b.addEventListener("click", async () => {
           const item = store.cards.find(x => x.id === b.dataset.cSave);
           if (!item) return;
+          const nextNote = joinMeta(document.getElementById("ecNote").value.trim(), {
+            due_day: document.getElementById("ecDue").value ? Number(document.getElementById("ecDue").value) : "",
+            hotline: document.getElementById("ecHotline").value.trim(),
+            promo_url: document.getElementById("ecPromoUrl").value.trim(),
+            autopay: document.getElementById("ecAutopay").value.trim()
+          });
           await upsertCard(Object.assign({}, item, {
             name: document.getElementById("ecName").value.trim() || item.name,
             bank: document.getElementById("ecBank").value.trim(),
+            theme: document.getElementById("ecTheme").value,
+            card_image: editCardImgData,
             annual_fee: Number(document.getElementById("ecFee").value) || 0,
-            statement_day: Number(document.getElementById("ecDay").value) || 15,
+            statement_day: Math.max(1, Math.min(28, Number(document.getElementById("ecDay").value) || 15)),
+            anniversary_md: document.getElementById("ecAnniv").value.trim(),
             monthly_cap: Number(document.getElementById("ecCap").value) || 0,
+            cap_cycle: readCycleSpec("ecCapCycle", "ecCap"),
             active_plan: document.getElementById("ecPlan").value.trim(),
             cap_rate: document.getElementById("ecRate").value.trim(),
-            best_for: document.getElementById("ecBest").value.split(/[,，]/).map(s => s.trim()).filter(Boolean),
-            note: document.getElementById("ecNote").value.trim()
+            best_for: Array.from(editCardSceneSet),
+            note: nextNote
           }));
           editingCardId = null; renderAll(); toast("已更新卡片資訊 ✓");
         });
       });
       box.querySelectorAll("[data-c-del]").forEach(b => {
-        b.addEventListener("click", async () => {
+        b.addEventListener("click", async e => {
+          e.stopPropagation();
           if (!confirm("確定刪除這張卡及其福利與紀錄嗎？")) return;
           await deleteCard(b.dataset.cDel); renderAll(); toast("已刪除卡片");
         });
+      });
+    }
+
+    // Bind Benefit search + Add-Benefit & Add-Card dynamic pickers
+    document.getElementById("benSearchInp").addEventListener("input", e => { benSearchQ = e.target.value; renderBenefits(); });
+    bindCycleExtra("nbCycle", "nbCycleExtra", "nbCyc", "monthly");
+    bindCycleExtra("ncCapCycle", "ncCapExtra", "ncCap", "monthly");
+    bindThemePicker("ncTheme", "ncSwatches", "navy");
+    renderScenePicker("ncScenePicker", newCardSceneSet);
+    {
+      const nf = document.getElementById("ncImgFile");
+      document.getElementById("ncImgBtn").addEventListener("click", () => nf.click());
+      document.getElementById("ncImgClear").addEventListener("click", () => {
+        newCardImgData = ""; paintImgPreview("ncImgPreview", "ncImgClear", "");
+      });
+      nf.addEventListener("change", async () => {
+        const f = nf.files && nf.files[0]; if (!f) return;
+        try {
+          newCardImgData = await compressCardImage(f);
+          paintImgPreview("ncImgPreview", "ncImgClear", newCardImgData);
+          toast("已載入卡面圖片 ✓");
+        } catch (e) { toast("圖片處理失敗：" + e.message); }
+        finally { nf.value = ""; }
       });
     }
 
@@ -1371,15 +2855,25 @@
       await upsertCard({
         id: uuid(), name, bank: document.getElementById("ncBank").value.trim(),
         network: "VISA", theme: document.getElementById("ncTheme").value,
+        card_image: newCardImgData,
         annual_fee: Number(document.getElementById("ncFee").value) || 0,
-        statement_day: Number(document.getElementById("ncDay").value) || 15,
+        statement_day: Math.max(1, Math.min(28, Number(document.getElementById("ncDay").value) || 15)),
+        anniversary_md: document.getElementById("ncAnniv").value.trim(),
         active_plan: document.getElementById("ncPlan").value.trim(),
         monthly_cap: Number(document.getElementById("ncCap").value) || 0,
+        cap_cycle: readCycleSpec("ncCapCycle", "ncCap"),
         cap_rate: document.getElementById("ncRate").value.trim(),
-        best_for: document.getElementById("ncBest").value.split(/[,，]/).map(s => s.trim()).filter(Boolean),
-        note: "", sort_order: store.cards.length + 1
+        best_for: Array.from(newCardSceneSet),
+        note: joinMeta("", {
+          due_day: document.getElementById("ncDue").value ? Number(document.getElementById("ncDue").value) : "",
+          hotline: document.getElementById("ncHotline").value.trim(),
+          promo_url: document.getElementById("ncPromoUrl").value.trim(),
+          autopay: document.getElementById("ncAutopay").value.trim()
+        }), sort_order: store.cards.length + 1
       });
-      ["ncName", "ncBank", "ncRate", "ncPlan", "ncBest"].forEach(id => { document.getElementById(id).value = ""; });
+      ["ncName", "ncBank", "ncRate", "ncPlan", "ncAnniv", "ncDue", "ncHotline", "ncPromoUrl", "ncAutopay"].forEach(id => { document.getElementById(id).value = ""; });
+      newCardSceneSet = new Set(); renderScenePicker("ncScenePicker", newCardSceneSet);
+      newCardImgData = ""; paintImgPreview("ncImgPreview", "ncImgClear", "");
       document.getElementById("addCardDetails").open = false;
       renderAll(); toast("已新增信用卡 ✓");
     });
@@ -1408,7 +2902,13 @@
     document.getElementById("cloudBtn").addEventListener("click", () => {
       document.getElementById("sbUrl").value = sbCfg.url || "";
       document.getElementById("sbKey").value = sbCfg.anonKey || "";
+      document.getElementById("travelUrlInp").value = travelHubUrl || "";
       updateCloudUi(); cloudModal.classList.add("open");
+    });
+    document.getElementById("travelUrlSaveBtn").addEventListener("click", () => {
+      travelHubUrl = document.getElementById("travelUrlInp").value.trim() || "https://r199105.github.io/hiroshima-2026/";
+      try { localStorage.setItem(TRAVEL_URL_KEY, travelHubUrl); } catch (e) {}
+      renderOverview(); toast("已儲存旅遊 App 捷徑網址 ✓");
     });
     document.getElementById("cloudCloseBtn").addEventListener("click", () => cloudModal.classList.remove("open"));
     cloudModal.addEventListener("click", e => { if (e.target === cloudModal) cloudModal.classList.remove("open"); });
