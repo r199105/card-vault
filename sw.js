@@ -1,7 +1,8 @@
-const CACHE_NAME = "card-vault-v5";
+const CACHE_NAME = "card-vault-v6";
 const APP_SHELL = [
   "./",
   "./index.html",
+  "./wealth.js",
   "./manifest.webmanifest",
   "./icon.svg",
   "./icon-192.png",

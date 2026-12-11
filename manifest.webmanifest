@@ -1,7 +1,7 @@
 {
-  "name": "刷卡權益管家｜個人信用卡福利與額度追蹤",
-  "short_name": "刷卡管家",
-  "description": "統整主力信用卡市區停車、機場接送、貴賓室、五星餐飲與每月回饋刷卡上限，支援 Supabase 雲端同步與離線使用。",
+  "name": "個人財務＆卡庫中樞｜資產・月損益・帳單・信用卡",
+  "short_name": "財務卡庫",
+  "description": "整合個人資產負債、台美股期貨報價、月損益一鍵快照、歷年帳單與信用卡福利額度管家，支援 Supabase 雲端同步與離線使用。",
   "start_url": "./index.html",
   "scope": "./",
   "display": "standalone",
