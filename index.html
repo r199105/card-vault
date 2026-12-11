@@ -289,6 +289,10 @@
     .ins-tbl th, .ins-tbl td { padding: 4px 4px; text-align: right; border-bottom: 1px solid var(--border); }
     .ins-tbl th:first-child, .ins-tbl td:first-child { text-align: left; }
     .ins-tbl tr.cur-yr { background: var(--primary-soft); font-weight: 800; }
+    .bm-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 7px; margin-top: 8px; }
+    .bm-card { background: var(--surface-soft); border: 1px solid var(--border); border-radius: 11px; padding: 8px 10px; }
+    .bm-card small { display: block; font-size: 10.5px; color: var(--muted); }
+    .bm-card b { font-size: 14px; font-weight: 900; }
     .seg-btn.active { background: var(--primary); color: #FFFFFF; }
     body.dark .seg-btn.active { background: #3B82F6; color: #FFFFFF; }
     .kpi-strip { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; margin-bottom: 10px; }
@@ -424,14 +428,14 @@
     }
     .log-row:last-child { border-bottom: none; }
 
-    /* Bottom Nav (4 Tabs) */
+    /* Bottom Nav (5 Tabs) */
     .bottom-nav {
       position: fixed; bottom: 0; left: 50%; transform: translateX(-50%); width: 100%; max-width: 560px;
       background: color-mix(in srgb, var(--surface) 95%, transparent);
       backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
       border-top: 1px solid var(--border);
-      display: grid; grid-template-columns: repeat(4, 1fr);
-      padding: 6px 6px calc(8px + env(safe-area-inset-bottom)); gap: 4px; z-index: 40;
+      display: grid; grid-template-columns: repeat(5, 1fr);
+      padding: 6px 4px calc(8px + env(safe-area-inset-bottom)); gap: 2px; z-index: 40;
     }
     .nav-btn {
       border: none; background: transparent; color: var(--muted);
@@ -800,32 +804,54 @@
       </div>
 
       <div id="cardsDeckList"></div>
-
-      <div class="card">
-        <div class="sec-title"><span>📦 歷史匯入、雲端備份與還原</span></div>
-        <div style="margin-bottom:8px;">
-          <button id="importWealthHistoryBtn" type="button" class="primary-btn" style="margin-bottom:7px;">📥 匯入個人財務總表歷史 (wealth_history_import.json)</button>
-          <input id="importWealthHistoryFile" type="file" accept="application/json,.json" style="display:none;" />
-          <button id="triggerSheetsBackupBtn" type="button" class="ghost-btn" style="width:100%;">☁️ 立即鏡像備份到 Google 試算表</button>
-        </div>
-        <div class="row-btns" style="margin-top:0;">
-          <button id="exportJsonBtn" type="button" class="ghost-btn">💾 匯出備份 (JSON)</button>
-          <button id="importJsonBtn" type="button" class="ghost-btn">📂 匯入還原</button>
-          <input id="importJsonFile" type="file" accept="application/json,.json" style="display:none;" />
-        </div>
-        <div style="text-align:center;margin-top:10px;">
-          <button id="resetSeedBtn" type="button" class="mini-btn" style="color:var(--rose);">↺ 重置為 7 張主力卡預設範本</button>
-        </div>
-      </div>
       </div><!-- /walletDeckPanel -->
     </main>
 
-    <!-- Bottom Nav (4 Tabs) -->
+    <!-- View 5: Settings, Data Import, Cloud Sync & Backup -->
+    <main id="view-settings" class="view">
+      <div class="card">
+        <div class="sec-title">
+          <span>☁️ 雲端同步與自動備份</span>
+          <span id="settingsCloudBadge" class="badge badge-primary">檢查中...</span>
+        </div>
+        <div class="small-muted" style="margin-bottom:9px;">與你的旅遊 App 共用同一個 Supabase 資料庫；所有外幣估值一律採 <b>台灣銀行「即期買入」匯率</b> 換算。</div>
+        <div class="row-btns" style="margin-top:0;margin-bottom:8px;">
+          <button id="settingsCloudBtn" type="button" class="primary-btn" style="flex:1;">☁️ 開啟 Supabase 連線與登入</button>
+        </div>
+        <button id="triggerSheetsBackupBtn" type="button" class="ghost-btn" style="width:100%;">📊 立即鏡像備份到 Google 試算表</button>
+      </div>
+
+      <div class="card">
+        <div class="sec-title"><span>📥 歷史總表匯入與 JSON 還原</span></div>
+        <div class="small-muted" style="margin-bottom:8px;">匯入 <code>wealth_history_import.json</code> 會自動先清除舊版匯入的重複紀錄再寫入新版（不影響你的信用卡卡片與福利）。</div>
+        <button id="importWealthHistoryBtn" type="button" class="primary-btn" style="margin-bottom:8px;">📥 匯入個人財務總表歷史 (wealth_history_import.json)</button>
+        <input id="importWealthHistoryFile" type="file" accept="application/json,.json" style="display:none;" />
+        <div class="row-btns" style="margin-top:0;">
+          <button id="exportJsonBtn" type="button" class="ghost-btn">💾 匯出卡夾備份 (JSON)</button>
+          <button id="importJsonBtn" type="button" class="ghost-btn">📂 匯入卡夾還原</button>
+          <input id="importJsonFile" type="file" accept="application/json,.json" style="display:none;" />
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="sec-title"><span>🎨 外觀與系統維護</span></div>
+        <div class="row-btns" style="margin-top:0;margin-bottom:10px;">
+          <button id="settingsThemeBtn" type="button" class="ghost-btn">🌓 切換深色／淺色外觀</button>
+          <button id="settingsRecalcBtn" type="button" class="ghost-btn">🧮 全部月份重算損益</button>
+        </div>
+        <div style="text-align:center;padding-top:6px;border-top:1px dashed var(--border);">
+          <button id="resetSeedBtn" type="button" class="mini-btn" style="color:var(--rose);">↺ 重置為 7 張主力卡預設範本</button>
+        </div>
+      </div>
+    </main>
+
+    <!-- Bottom Nav (5 Tabs) -->
     <nav class="bottom-nav" aria-label="主導覽列">
       <button type="button" class="nav-btn active" data-tab="overview"><span class="ic">📊</span>總覽</button>
       <button type="button" class="nav-btn" data-tab="assets"><span class="ic">💰</span>資產</button>
       <button type="button" class="nav-btn" data-tab="pnl"><span class="ic">📅</span>月損益</button>
       <button type="button" class="nav-btn" data-tab="cards"><span class="ic">💳</span>信用卡</button>
+      <button type="button" class="nav-btn" data-tab="settings"><span class="ic">⚙️</span>設定</button>
     </nav>
   </div>
 
@@ -3304,9 +3330,15 @@
       if (isCloud()) await cloudPushAll();
       renderAll(); toast("已重置為 7 張主力卡範本 ✓");
     });
+    const sCloudBtn = document.getElementById("settingsCloudBtn");
+    if (sCloudBtn) sCloudBtn.addEventListener("click", () => { document.getElementById("cloudBtn").click(); });
+    const sThemeBtn = document.getElementById("settingsThemeBtn");
+    if (sThemeBtn) sThemeBtn.addEventListener("click", () => { document.getElementById("themeBtn").click(); });
 
     function renderAll() {
       updateCloudUi();
+      const sBadge = document.getElementById("settingsCloudBadge");
+      if (sBadge) sBadge.textContent = isCloud() ? "☁️ Supabase 已連線" : "💾 本機模式";
       renderOverview();
       renderBenefits();
       renderSpending();
