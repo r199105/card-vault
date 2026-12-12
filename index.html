@@ -2596,7 +2596,7 @@
       if (!sel) return;
       const curVal = preferredVal !== undefined ? String(preferredVal || "").trim() : sel.value;
       const card = store.cards.find(c => c.id === cardId);
-      const cardTags = card ? expandTags(card.best_for || []) : [];
+      const cardTags = card ? Array.from(normalizeCardTags(card.best_for || [])) : [];
       const cardSubs = [...new Set(cardTags.map(t => t.includes("/") ? t.split("/")[1] : t).filter(Boolean))];
 
       const groups = [];
@@ -3591,7 +3591,8 @@
       getFx: () => fxRates,
       setFx: (map) => { Object.assign(fxRates, map); saveFx(); },
       getTravelUrl: () => travelHubUrl,
-      upsertLog, deleteLog, SCENE_TREE, expandTags,
+      upsertLog, deleteLog, SCENE_TREE,
+      expandTags: (arr) => Array.from(normalizeCardTags(arr)),
       esc, fmt, uuid, localToday, localYm, toast, renderAll, switchTab, setWalletSub
     };
 
@@ -3600,36 +3601,49 @@
     }
 
     async function boot() {
-      applyTheme();
-      syncGateUi(true);
-      // Optional magic config URL (?sb_url=...&sb_key=...) -> save to localStorage and strip from URL bar immediately
       try {
-        const sp = new URLSearchParams(window.location.search);
-        const qUrl = sp.get("sb_url");
-        const qKey = sp.get("sb_key");
-        if (qUrl && qKey) {
-          connectSb(qUrl, qKey);
-          window.history.replaceState({}, document.title, window.location.pathname);
-        }
-      } catch (e) {}
-
-      connectSb();
-      if (sb) {
+        applyTheme();
+        syncGateUi(true);
+        // Optional magic config URL (?sb_url=...&sb_key=...) -> save to localStorage and strip from URL bar immediately
         try {
-          const { data } = await sb.auth.getSession();
-          user = data && data.session ? data.session.user : null;
-          if (user) {
-            await cloudLoad();
-            if (window.__WEALTH) await window.__WEALTH.cloudLoad();
+          const sp = new URLSearchParams(window.location.search);
+          const qUrl = sp.get("sb_url");
+          const qKey = sp.get("sb_key");
+          if (qUrl && qKey) {
+            connectSb(qUrl, qKey);
+            window.history.replaceState({}, document.title, window.location.pathname);
           }
-        } catch (e) { user = null; }
-      }
-      if (user) {
-        unlockApp();
-        renderAll();
-        switchTab(ui.tab || "overview");
-      } else {
+        } catch (e) {}
+
+        connectSb();
+        if (sb) {
+          try {
+            // Timeout guard (8s) so spotty mobile network can NEVER trap the user on the checking spinner
+            const sessRes = await Promise.race([
+              sb.auth.getSession(),
+              new Promise((_, rej) => setTimeout(() => rej(new Error("連線逾時，請重新登入")), 8000))
+            ]);
+            user = sessRes && sessRes.data && sessRes.data.session ? sessRes.data.session.user : null;
+            if (user) {
+              await cloudLoad();
+              if (window.__WEALTH) await window.__WEALTH.cloudLoad();
+            }
+          } catch (e) {
+            user = null;
+            console.warn("boot session check:", e);
+          }
+        }
+        if (user) {
+          unlockApp();
+          renderAll();
+          switchTab(ui.tab || "overview");
+        } else {
+          lockApp();
+        }
+      } catch (fatal) {
+        console.error("boot error:", fatal);
         lockApp();
+        showGateError("初始化發生異常：" + (fatal && fatal.message ? fatal.message : fatal));
       }
     }
     boot();
