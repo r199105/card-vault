@@ -466,9 +466,102 @@
       max-width: 90vw; text-align: center;
     }
     .toast.show { opacity: 1; }
+
+    /* ---- Fullscreen Mandatory Login Gate (v12 Security Hardening) ---- */
+    body.app-locked .app-shell,
+    body.app-locked .modal-bg { display: none !important; }
+    .auth-gate {
+      display: none; position: fixed; inset: 0; z-index: 9999;
+      background: var(--bg); padding: 24px 16px;
+      align-items: center; justify-content: center; overflow-y: auto;
+    }
+    body.app-locked .auth-gate { display: flex; }
+    .auth-gate-card {
+      width: 100%; max-width: 400px; background: var(--surface);
+      border: 1px solid var(--border); border-radius: 22px; padding: 26px 22px;
+      box-shadow: 0 20px 50px rgba(15, 23, 42, 0.16);
+    }
+    .auth-gate-ic {
+      width: 56px; height: 56px; border-radius: 16px; margin: 0 auto 12px;
+      background: linear-gradient(135deg, #0F172A, #2563EB); color: #fff;
+      display: grid; place-items: center; font-size: 26px;
+      box-shadow: 0 8px 20px rgba(37, 99, 235, 0.25);
+    }
+    .auth-gate-err {
+      display: none; background: var(--rose-soft); color: var(--rose);
+      border-radius: 10px; padding: 8px 11px; font-size: 12.5px; font-weight: 600;
+      margin-bottom: 10px; line-height: 1.45;
+    }
+    .auth-gate-err.show { display: block; }
+
+    /* ---- One-Tap Privacy Mask (Blur Sensitive Monetary Figures) ---- */
+    body.privacy-masked .vault-hero b,
+    body.privacy-masked #ovMonthSpend,
+    body.privacy-masked #ovYearSaved,
+    body.privacy-masked .hero-box b,
+    body.privacy-masked .w-amt,
+    body.privacy-masked .acct-bal,
+    body.privacy-masked .pos-val,
+    body.privacy-masked .bill-amt,
+    body.privacy-masked .w-table td:not(:first-child),
+    body.privacy-masked #ovWealthMount [style*="font-size:28px"],
+    body.privacy-masked #ovWealthMount [style*="font-size:26px"],
+    body.privacy-masked #ovWealthMount [style*="font-size:22px"],
+    body.privacy-masked #ovWealthMount [style*="font-weight:900"],
+    body.privacy-masked #ovWealthMount [style*="font-weight:800"],
+    body.privacy-masked #assetsMount [style*="font-weight:900"],
+    body.privacy-masked #assetsMount [style*="font-weight:800"],
+    body.privacy-masked #pnlMount [style*="font-weight:900"],
+    body.privacy-masked #pnlMount [style*="font-weight:800"] {
+      filter: blur(7px) !important;
+      user-select: none !important;
+      transition: filter 0.18s ease;
+    }
   </style>
 </head>
-<body>
+<body class="app-locked">
+  <!-- Mandatory Fullscreen Login Gate -->
+  <div id="authGate" class="auth-gate" role="dialog" aria-modal="true" aria-label="帳號登入驗證">
+    <div class="auth-gate-card">
+      <div class="auth-gate-ic">🔒</div>
+      <div style="text-align:center;margin-bottom:16px;">
+        <div style="font-size:19px;font-weight:900;letter-spacing:-0.02em;">私人財務＆卡庫中樞</div>
+        <div class="small-muted" style="margin-top:4px;">受帳號密碼保護，請登入後存取資料</div>
+      </div>
+
+      <div id="gateChecking" style="text-align:center;padding:18px 0;font-size:13.5px;color:var(--muted);font-weight:700;">
+        🔐 正在驗證登入狀態...
+      </div>
+
+      <div id="gateFormBox" style="display:none;">
+        <div id="gateErr" class="auth-gate-err"></div>
+
+        <details id="gateSbBox" style="background:var(--surface-soft);border:1px solid var(--border);border-radius:12px;padding:10px 12px;margin-bottom:12px;">
+          <summary id="gateSbSummary" style="font-size:12.5px;">🔧 雲端伺服器設定（首次登入填寫）</summary>
+          <div style="margin-top:9px;">
+            <label class="lbl">Supabase Project URL</label>
+            <input id="gateSbUrl" class="inp" type="url" placeholder="https://xxxx.supabase.co" style="margin-bottom:7px;" autocomplete="off" />
+            <label class="lbl">Publishable / Anon Key</label>
+            <input id="gateSbKey" class="inp" type="password" placeholder="eyJhbGci... 或 sb_publishable_..." autocomplete="off" />
+          </div>
+        </details>
+
+        <form id="gateLoginForm" autocomplete="on">
+          <label class="lbl">登入信箱 (Email)</label>
+          <input id="gateEmail" class="inp" type="email" required placeholder="name@example.com" style="margin-bottom:9px;" autocomplete="username" />
+          <label class="lbl">密碼</label>
+          <input id="gatePw" class="inp" type="password" required placeholder="請輸入密碼" style="margin-bottom:14px;" autocomplete="current-password" />
+          <button id="gateLoginBtn" type="submit" class="primary-btn" style="padding:12px;font-size:14.5px;">🔓 登入並解鎖</button>
+        </form>
+
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-top:14px;padding-top:10px;border-top:1px dashed var(--border);">
+          <span class="small-muted" style="font-size:11px;">🛡️ RLS 資料隔離・未開放公開註冊</span>
+          <button id="gateThemeBtn" type="button" class="mini-btn">🌓 切換外觀</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <div class="app-shell">
     <!-- Topbar -->
     <header class="topbar">
@@ -486,6 +579,7 @@
       </div>
       <div class="topbar-right">
         <button id="cloudBtn" type="button" class="sync-btn">☁️ 雲端</button>
+        <button id="privacyBtn" type="button" class="icon-btn" aria-label="隱私遮罩" title="隱藏／顯示金額">👁️</button>
         <button id="themeBtn" type="button" class="icon-btn" aria-label="切換外觀">🌓</button>
       </div>
     </header>
@@ -643,7 +737,7 @@
           </div>
           <div class="form-2">
             <div><label class="lbl">省下價值 NT$（算年費回本）</label><input id="sbSaved" class="inp" type="number" inputmode="numeric" value="0" /></div>
-            <div><label class="lbl">地點／備註（選填）</label><input id="sbNote" class="inp" type="text" placeholder="例：嘟嘟房101、桃機接送、柏麗廳" /></div>
+            <div><label class="lbl">地點／備註（選填）</label><input id="sbNote" class="inp" type="text" placeholder="例：市區停車、機場接送、飯店餐廳" /></div>
           </div>
           <button id="sbAddBtn" type="button" class="primary-btn">✅ 記錄福利使用並扣除額度</button>
         </div>
@@ -702,7 +796,7 @@
           <div class="sec-title">
             <span>🎯 結帳刷哪張最划算？</span>
             <div style="display:flex;align-items:center;gap:5px;">
-              <a id="travelHubShortcut" href="https://r199105.github.io/hiroshima-2026/" target="_blank" rel="noopener" class="mini-btn" style="display:none;text-decoration:none;">✈️ 旅遊 App ↗</a>
+              <a id="travelHubShortcut" href="#" target="_blank" rel="noopener" class="mini-btn" style="display:none;text-decoration:none;">✈️ 旅遊 App ↗</a>
               <button id="openSplitBtn" type="button" class="mini-btn" style="background:var(--primary-soft);color:var(--primary);border-color:color-mix(in srgb,var(--primary) 30%,transparent);">🧮 拆刷試算</button>
             </div>
           </div>
@@ -834,18 +928,22 @@
       </div>
 
       <div class="card">
-        <div class="sec-title"><span>💱 外幣匯率設定（預設台銀即期買入・可手動修改）</span></div>
+        <div class="sec-title"><span>💱 外幣匯率設定（玉山／台銀即期買入＋讓分）</span></div>
         <div id="settingsFxMount"></div>
       </div>
 
       <div class="card">
-        <div class="sec-title"><span>🎨 外觀與系統維護</span></div>
+        <div class="sec-title"><span>🎨 外觀、安全鎖與系統維護</span></div>
         <div class="row-btns" style="margin-top:0;margin-bottom:10px;">
           <button id="settingsThemeBtn" type="button" class="ghost-btn">🌓 切換深色／淺色外觀</button>
           <button id="settingsRecalcBtn" type="button" class="ghost-btn">🧮 全部月份重算損益</button>
         </div>
+        <div class="row-btns" style="margin-top:0;margin-bottom:8px;">
+          <button id="settingsPrivacyBtn" type="button" class="ghost-btn">👁️ 切換金額隱私遮罩</button>
+          <button id="settingsLockBtn" type="button" class="ghost-btn" style="color:var(--rose);">🔒 立即登出並鎖定</button>
+        </div>
         <div style="text-align:center;padding-top:6px;border-top:1px dashed var(--border);">
-          <button id="resetSeedBtn" type="button" class="mini-btn" style="color:var(--rose);">↺ 重置為 7 張主力卡預設範本</button>
+          <button id="wipeDeviceBtn" type="button" class="mini-btn" style="color:var(--rose);">🧹 清除此裝置所有連線設定與快取（公用電腦用）</button>
         </div>
       </div>
     </main>
@@ -890,15 +988,16 @@
         <div id="authUserLbl" style="font-size:13px;font-weight:800;color:var(--emerald);margin-bottom:8px;"></div>
         <button id="cloudPullBtn" type="button" class="primary-btn">🔄 從雲端重新載入</button>
         <div class="row-btns">
-          <button id="cloudPushBtn" type="button" class="ghost-btn">⬆️ 上傳這 7 張卡到雲端</button>
-          <button id="authLogoutBtn" type="button" class="ghost-btn" style="color:var(--rose);">登出</button>
+          <button id="cloudPushBtn" type="button" class="ghost-btn">⬆️ 上傳本機卡片到雲端</button>
+          <button id="authLogoutBtn" type="button" class="ghost-btn" style="color:var(--rose);">🔒 登出並鎖定</button>
         </div>
+        <button id="copySetupLinkBtn" type="button" class="ghost-btn" style="width:100%;margin-top:7px;font-size:12px;">🔗 複製本機免輸入連線網址（僅含伺服器設定，仍需帳密登入）</button>
       </div>
 
       <div style="margin-top:10px;padding-top:10px;border-top:1px dashed var(--border);">
-        <label class="lbl">✈️ 旅遊 App 捷徑網址（機票／海外場景快速切換）</label>
+        <label class="lbl">✈️ 旅遊 App 捷徑網址（選填・機票／海外場景快速切換）</label>
         <div style="display:flex;gap:6px;margin-bottom:9px;">
-          <input id="travelUrlInp" class="inp" type="url" placeholder="https://r199105.github.io/hiroshima-2026/" />
+          <input id="travelUrlInp" class="inp" type="url" placeholder="https://your-site.github.io/travel-hub/" />
           <button id="travelUrlSaveBtn" type="button" class="mini-btn" style="padding:0 12px;border-radius:10px;">儲存</button>
         </div>
         <label class="lbl">🛡️ Google 試算表自動備份 Web App 網址（選填，搭配 backup_to_sheets.gs）</label>
@@ -1103,8 +1202,8 @@
     let fxRates = loadFx();
     function saveFx() { try { localStorage.setItem(FX_KEY, JSON.stringify(fxRates)); } catch (e) {} }
     function loadTravelUrl() {
-      try { return localStorage.getItem(TRAVEL_URL_KEY) || "https://r199105.github.io/hiroshima-2026/"; }
-      catch (e) { return "https://r199105.github.io/hiroshima-2026/"; }
+      try { return localStorage.getItem(TRAVEL_URL_KEY) || ""; }
+      catch (e) { return ""; }
     }
     let travelHubUrl = loadTravelUrl();
 
@@ -1509,82 +1608,9 @@
       clearTimeout(window.__ct); window.__ct = setTimeout(() => el.classList.remove("show"), 2300);
     }
 
-    // Build realistic seed for user's 7 main cards (100% editable!)
+    // Clean empty store (zero hardcoded personal cards in public HTML; real cards load from Supabase after login)
     function buildSeed(ownerId = "local") {
-      const cUni = uuid(), cSport = uuid(), cCube = uuid(), cEvr = uuid(), cAmex = uuid(), cHsbc = uuid(), cEva = uuid();
-      const cards = [
-        {
-          id: cUni, owner_id: ownerId, name: "玉山 Unicard", bank: "玉山銀行", network: "VISA", theme: "emerald", card_image: "",
-          annual_fee: 0, statement_day: 15, anniversary_md: "", active_plan: "UP選 (4.5%)", monthly_cap: 142857, cap_cycle: "monthly",
-          cap_rate: "最高 4.5%（加碼3.5% 上限5,000點）",
-          best_for: ["行動支付/Apple / Google Pay", "行動支付/LINE Pay", "百貨網購/百貨／Outlet", "百貨網購/網購電商", "海外消費/日本實體", "機票旅遊/機票", "機票旅遊/住宿／訂房"],
-          note: joinMeta("玉山 Wallet 切換方案；UP 選需上月刷 3 萬＋資產 30 萬或 149 點訂閱。", { due_day: 2, hotline: "02-2182-1313", promo_url: "https://card.esunbank.com.tw/" }), sort_order: 1
-        },
-        {
-          id: cSport, owner_id: ownerId, name: "永豐 SPORT 卡", bank: "永豐銀行", network: "Mastercard", theme: "crimson", card_image: "",
-          annual_fee: 0, statement_day: 12, anniversary_md: "", active_plan: "行動支付 5%", monthly_cap: 10000, cap_cycle: "monthly",
-          cap_rate: "Apple/Google Pay 最高 5%（加碼3% 月上限300點 ≈ 刷$10,000）",
-          best_for: ["行動支付/Apple / Google Pay", "百貨網購/超商／量販超市", "百貨網購/藥妝／日用品", "餐飲聚餐/一般餐廳／咖啡"],
-          note: joinMeta("每月需透過大咖 App 達成 10,000 大卡／Apple Watch 畫圈＋永豐自扣。", { due_day: 27, hotline: "02-2528-7776", promo_url: "https://bank.sinopac.com/", autopay: "永豐帳戶自動扣繳" }), sort_order: 2
-        },
-        {
-          id: cCube, owner_id: ownerId, name: "國泰 CUBE 卡", bank: "國泰世華", network: "VISA", theme: "forest", card_image: "",
-          annual_fee: 0, statement_day: 10, anniversary_md: "", active_plan: "樂饗購 (3%~3.3%)", monthly_cap: 0, cap_cycle: "monthly",
-          cap_rate: "Lv2 3% / Lv3 3.3% 小樹點無上限",
-          best_for: ["百貨網購/百貨／Outlet", "百貨網購/網購電商", "餐飲聚餐/一般餐廳／咖啡", "餐飲聚餐/外送平台", "海外消費/日本實體", "海外消費/歐美／其他海外", "機票旅遊/住宿／訂房", "機票旅遊/高鐵／大眾交通", "交通生活/加油／充電"],
-          note: joinMeta("每日透過 CUBE App 免費切換權益；集精選含停車／充電／加油，大額無上限主力！", { due_day: 25, hotline: "02-2383-1000", promo_url: "https://www.cathaybk.com.tw/cathaybk/personal/product/credit-card/cards/cube/", autopay: "國泰世華自扣" }), sort_order: 3
-        },
-        {
-          id: cEvr, owner_id: ownerId, name: "台新 昇恆昌無限卡", bank: "台新銀行", network: "VISA", theme: "obsidian", card_image: "",
-          annual_fee: 25000, statement_day: 18, anniversary_md: "", active_plan: "無限卡頂級權益", monthly_cap: 0, cap_cycle: "billing",
-          cap_rate: "昇恆昌免稅店折扣＋最強市區停車＆機場接送",
-          best_for: ["機票旅遊/免稅店／旅行社", "機票旅遊/機票"],
-          note: joinMeta("停車神卡！當期任刷一筆即享市區每日 4 小時／每期帳單最高 40 小時。", { due_day: 3, hotline: "02-2655-3355", promo_url: "https://www.taishinbank.com.tw/" }), sort_order: 4
-        },
-        {
-          id: cAmex, owner_id: ownerId, name: "美國運通 信用白金卡", bank: "American Express", network: "AMEX", theme: "platinum", card_image: "",
-          annual_fee: 8500, statement_day: 20, anniversary_md: "", active_plan: "五星美饌 5 折", monthly_cap: 0, cap_cycle: "monthly",
-          cap_rate: "五星自助餐 2人同行1人免費／精選餐廳 85 折",
-          best_for: ["餐飲聚餐/五星飯店／自助餐", "機票旅遊/機票", "機票旅遊/住宿／訂房"],
-          note: joinMeta("年費 NT$8,500（附卡 4 張免費）；刷機票享機場外圍停車每次最高 20 天。", { due_day: 5, hotline: "0800-055-500", promo_url: "https://www.americanexpress.com/zh-tw/" }), sort_order: 5
-        },
-        {
-          id: cHsbc, owner_id: ownerId, name: "滙豐 Premier 卓越理財", bank: "滙豐銀行", network: "Mastercard", theme: "charcoal", card_image: "",
-          annual_fee: 0, statement_day: 15, anniversary_md: "", active_plan: "卓越理財專屬", monthly_cap: 0, cap_cycle: "monthly",
-          cap_rate: "旅遊點數自由兌換機接／貴賓室／環宇通關",
-          best_for: ["機票旅遊/機票", "機票旅遊/住宿／訂房", "餐飲聚餐/五星飯店／自助餐", "海外消費/歐美／其他海外"],
-          note: joinMeta("依卓越理財等級發放年度旅遊點數（可依實際額度與重置日點 ✏️ 調整）。", { due_day: 1, hotline: "02-6616-6000", promo_url: "https://www.hsbc.com.tw/" }), sort_order: 6
-        },
-        {
-          id: cEva, owner_id: ownerId, name: "國泰 長榮航空無限卡", bank: "國泰世華", network: "VISA", theme: "jade", card_image: "",
-          annual_fee: 2400, statement_day: 10, anniversary_md: "", active_plan: "長榮哩程累積", monthly_cap: 20000, cap_cycle: "billing",
-          cap_rate: "當期或前期滿 $20,000（或三期 $60,000）解鎖機接",
-          best_for: ["機票旅遊/機票", "機票旅遊/免稅店／旅行社", "海外消費/日本實體", "海外消費/歐美／其他海外"],
-          note: joinMeta("買長榮機票＆海外累積哩程主力；如為極致無限卡可將機接改為 6 次、貴賓室改為 10 次。", { due_day: 25, hotline: "02-2383-1000", promo_url: "https://www.cathaybk.com.tw/" }), sort_order: 7
-        }
-      ];
-
-      const benefits = [
-        // Billing & Monthly parking & tasks
-        { id: uuid(), owner_id: ownerId, card_id: cEvr, category: "parking", title: "市區免費停車（每日最高4hr）", cycle: "billing", quota: 40, unit: "小時", est_value: 60, condition: "當期任刷1筆（嘟嘟房／台灣聯通／車麻吉／永固）", note: "依帳單週期上限 40 小時，記得停完車點 +2hr 記錄！", sort_order: 1 },
-        { id: uuid(), owner_id: ownerId, card_id: cSport, category: "task", title: "每月運動達標 10,000 大卡（大咖 App）", cycle: "monthly", quota: 1, unit: "任務", est_value: 300, condition: "需綁定永豐自扣＋大咖 App 同步運動數據", note: "沒達標就少了 1%+3% 加碼，月初優先勾選！", sort_order: 2 },
-        { id: uuid(), owner_id: ownerId, card_id: cEvr, category: "task", title: "當期任刷 1 筆解鎖市區停車", cycle: "billing", quota: 1, unit: "任務", est_value: 0, condition: "當期帳單新增一般消費 > $0", note: "可刷一筆小額或保費確保次期市區停車無縫使用", sort_order: 3 },
-        { id: uuid(), owner_id: ownerId, card_id: cUni, category: "task", title: "確認玉山 Uni 本月方案（UP選／任意選）", cycle: "monthly", quota: 1, unit: "任務", est_value: 0, condition: "上月刷 3 萬＋資產 30 萬或扣 149 點升級 UP 選", note: "月底記得檢查是否需要訂閱或切換方案", sort_order: 4 },
-        // Yearly Airport Transfers
-        { id: uuid(), owner_id: ownerId, card_id: cEvr, category: "transfer", title: "免費機場接送（單程計次）", cycle: "yearly", quota: 6, unit: "次", est_value: 1400, condition: "依當年度刷機票／團費或理財門檻預約", note: "支援全鋒、格上、台灣快綫車隊", sort_order: 5 },
-        { id: uuid(), owner_id: ownerId, card_id: cEva, category: "transfer", title: "免費機場接送（無限卡 2 次）", cycle: "yearly", quota: 2, unit: "次", est_value: 1400, condition: "當月或前月消費滿 NT$20,000（或三期滿 6 萬）", note: "若是極致無限卡可按 ✏️ 改成 6 次", sort_order: 6 },
-        { id: uuid(), owner_id: ownerId, card_id: cHsbc, category: "transfer", title: "卓越理財旅遊點數（機接／貴賓室／通關）", cycle: "yearly", quota: 12, unit: "點", est_value: 1200, condition: "依滙豐卓越理財等級發放（可依實際點數編輯）", note: "可自由混搭兌換機接、貴賓室或環宇通關", sort_order: 7 },
-        // Yearly Airport Lounges
-        { id: uuid(), owner_id: ownerId, card_id: cEvr, category: "lounge", title: "機場貴賓室／環宇商務通關禮遇", cycle: "yearly", quota: 6, unit: "次", est_value: 1200, condition: "依台新當年度活動登錄與扣抵規範", note: "桃園機場環宇通關＋全球合作貴賓室", sort_order: 8 },
-        { id: uuid(), owner_id: ownerId, card_id: cEva, category: "lounge", title: "長榮貴賓室／合作貴賓室", cycle: "yearly", quota: 4, unit: "次", est_value: 1000, condition: "搭乘長榮航空或依卡等使用 U.First 額度", note: "極致無限卡可按 ✏️ 改為 10 次", sort_order: 9 },
-        // Always-on Dining & Airport Parking
-        { id: uuid(), owner_id: ownerId, card_id: cAmex, category: "dining", title: "五星飯店自助餐 2 人同行 1 人免費（5 折）", cycle: "always", quota: 0, unit: "次", est_value: 1600, condition: "台北晶華柏麗廳、美福彩匯、君悅凱菲屋等（需提前訂位）", note: "每次吃完按 +1 記錄省下金額，自動幫你算年費 NT$8,500 回本進度！", sort_order: 10 },
-        { id: uuid(), owner_id: ownerId, card_id: cAmex, category: "parking", title: "機場外圍免費停車（每次最高 20 天）", cycle: "always", quota: 0, unit: "天", est_value: 200, condition: "刷當次全額機票或 80% 團費（嘟嘟房／大鵬）", note: "不限次數，出國自駕超好用", sort_order: 11 },
-        { id: uuid(), owner_id: ownerId, card_id: cEva, category: "parking", title: "機場外圍免費停車（每次最高 30 天）", cycle: "always", quota: 0, unit: "天", est_value: 200, condition: "刷機票或團費滿額即可使用", note: "長天數出國首選", sort_order: 12 },
-        { id: uuid(), owner_id: ownerId, card_id: cEvr, category: "other", title: "昇恆昌免稅店專屬折扣", cycle: "always", quota: 0, unit: "次", est_value: 500, condition: "出示台新昇恆昌無限卡結帳", note: "出國免稅店購物直接打折", sort_order: 13 },
-        { id: uuid(), owner_id: ownerId, card_id: cCube, category: "promo", title: "每月限時加碼活動搶登錄（範例・可點 ✏️ 修改）", cycle: "monthly", quota: 1, unit: "次", est_value: 300, condition: "CUBE App / 銀行官網限時登錄加碼回饋", note: joinMeta("點下方「加到行事曆」可一鍵匯入 iPhone 提醒！", { promo_dt: `${localYm()}-20T12:00`, promo_url: "https://www.cathaybk.com.tw/" }), sort_order: 14 }
-      ];
-      return { cards, benefits, logs: [] };
+      return { cards: [], benefits: [], logs: [] };
     }
 
     // ---- State & Persistence ----
@@ -1923,11 +1949,11 @@
         alertBox.classList.remove("show");
       }
 
-      // Contextual Travel Hub deep link on Travel/Overseas scenes
+      // Contextual Travel Hub deep link (only shown when configured in Settings)
       const thLink = document.getElementById("travelHubShortcut");
       if (thLink) {
-        thLink.href = travelHubUrl || "https://r199105.github.io/hiroshima-2026/";
-        thLink.style.display = (selectedMainScene === "機票旅遊" || selectedMainScene === "海外消費") ? "inline-block" : "none";
+        thLink.href = travelHubUrl || "#";
+        thLink.style.display = (travelHubUrl && (selectedMainScene === "機票旅遊" || selectedMainScene === "海外消費")) ? "inline-block" : "none";
       }
 
       // 2-Level Scene Recommender (with Live Cap Progress Bars & Per-Card Date Reset)
@@ -2248,7 +2274,7 @@
           const v = prompt("這次聚餐大約省下多少台幣？（用於計算年費回本）", String(b.est_value || 1600));
           if (v === null) return;
           const saved = Math.max(0, Math.round(Number(v) || 0));
-          const place = prompt("哪一間餐廳？（選填，例：晶華柏麗廳）", "") || b.title;
+          const place = prompt("哪一間餐廳？（選填）", "") || b.title;
           const dt = localToday();
           await upsertLog({
             id: uuid(), card_id: b.card_id, benefit_id: b.id, log_type: "benefit",
@@ -3245,12 +3271,129 @@
       updateCloudUi(); cloudModal.classList.add("open");
     });
     document.getElementById("travelUrlSaveBtn").addEventListener("click", () => {
-      travelHubUrl = document.getElementById("travelUrlInp").value.trim() || "https://r199105.github.io/hiroshima-2026/";
+      travelHubUrl = document.getElementById("travelUrlInp").value.trim();
       try { localStorage.setItem(TRAVEL_URL_KEY, travelHubUrl); } catch (e) {}
-      renderOverview(); toast("已儲存旅遊 App 捷徑網址 ✓");
+      renderOverview(); toast(travelHubUrl ? "已儲存旅遊 App 捷徑網址 ✓" : "已清除旅遊 App 捷徑網址");
     });
     document.getElementById("cloudCloseBtn").addEventListener("click", () => cloudModal.classList.remove("open"));
     cloudModal.addEventListener("click", e => { if (e.target === cloudModal) cloudModal.classList.remove("open"); });
+
+    // ---- Mandatory Fullscreen Login Gate & Privacy Controls (v12) ----
+    const PRIVACY_KEY = "cv_privacy_v1";
+    function applyPrivacyMask(masked) {
+      document.body.classList.toggle("privacy-masked", Boolean(masked));
+      const pBtn = document.getElementById("privacyBtn");
+      if (pBtn) pBtn.textContent = masked ? "🙈" : "👁️";
+      try { localStorage.setItem(PRIVACY_KEY, masked ? "1" : "0"); } catch (e) {}
+    }
+    applyPrivacyMask((() => { try { return localStorage.getItem(PRIVACY_KEY) === "1"; } catch (e) { return false; } })());
+    const privacyBtn = document.getElementById("privacyBtn");
+    if (privacyBtn) privacyBtn.addEventListener("click", () => {
+      const next = !document.body.classList.contains("privacy-masked");
+      applyPrivacyMask(next);
+      toast(next ? "🙈 已開啟金額隱私遮罩" : "👁️ 已顯示金額");
+    });
+    const gateThemeBtn = document.getElementById("gateThemeBtn");
+    if (gateThemeBtn) gateThemeBtn.addEventListener("click", () => document.getElementById("themeBtn").click());
+
+    function showGateError(msg) {
+      const el = document.getElementById("gateErr");
+      if (!el) return;
+      el.textContent = msg || "";
+      el.classList.toggle("show", Boolean(msg));
+    }
+
+    function syncGateUi(checking) {
+      const chk = document.getElementById("gateChecking");
+      const formBox = document.getElementById("gateFormBox");
+      if (chk) chk.style.display = checking ? "block" : "none";
+      if (formBox) formBox.style.display = checking ? "none" : "block";
+      const sbUrlEl = document.getElementById("gateSbUrl");
+      const sbKeyEl = document.getElementById("gateSbKey");
+      const sbBox = document.getElementById("gateSbBox");
+      const sbSum = document.getElementById("gateSbSummary");
+      if (sbUrlEl && !sbUrlEl.value) sbUrlEl.value = sbCfg.url || "";
+      if (sbKeyEl && !sbKeyEl.value) sbKeyEl.value = sbCfg.anonKey || "";
+      if (sbBox) sbBox.open = !(sbCfg.url && sbCfg.anonKey);
+      if (sbSum) sbSum.textContent = (sbCfg.url && sbCfg.anonKey)
+        ? "✅ 已設定雲端伺服器（點此修改）"
+        : "🔧 雲端伺服器設定（首次登入必填）";
+    }
+
+    function lockApp() {
+      document.body.classList.add("app-locked");
+      cloudModal.classList.remove("open");
+      const pw = document.getElementById("gatePw");
+      if (pw) pw.value = "";
+      showGateError("");
+      syncGateUi(false);
+    }
+
+    function unlockApp() {
+      document.body.classList.remove("app-locked");
+      showGateError("");
+    }
+
+    async function performSignOut(wipeServerCfg) {
+      try { if (sb) await sb.auth.signOut(); } catch (e) {}
+      user = null;
+      store = buildSeed("local");
+      try {
+        localStorage.removeItem(STORE_KEY);
+        localStorage.removeItem(FX_KEY);
+        localStorage.removeItem("wealth_vault_db_v1");
+        localStorage.removeItem("wealth_fx_pref_v1");
+        localStorage.removeItem("wealth_backup_cfg_v1");
+        if (wipeServerCfg) {
+          localStorage.removeItem(SB_CFG_KEY);
+          localStorage.removeItem(TRAVEL_URL_KEY);
+          sbCfg = { url: "", anonKey: "" };
+          sb = null;
+          travelHubUrl = "";
+          const u1 = document.getElementById("gateSbUrl"); if (u1) u1.value = "";
+          const k1 = document.getElementById("gateSbKey"); if (k1) k1.value = "";
+        }
+      } catch (e) {}
+      if (window.__WEALTH && window.__WEALTH.clearMemory) window.__WEALTH.clearMemory();
+      updateCloudUi();
+      lockApp();
+      toast(wipeServerCfg ? "已登出並清除此裝置所有連線設定與快取 ✓" : "已登出並鎖定系統 ✓");
+    }
+
+    document.getElementById("gateLoginForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      showGateError("");
+      const uVal = (document.getElementById("gateSbUrl").value || sbCfg.url || "").trim();
+      const kVal = (document.getElementById("gateSbKey").value || sbCfg.anonKey || "").trim();
+      const email = document.getElementById("gateEmail").value.trim();
+      const password = document.getElementById("gatePw").value;
+      if (!uVal || !kVal) {
+        const sbBox = document.getElementById("gateSbBox");
+        if (sbBox) sbBox.open = true;
+        showGateError("請先展開上方「雲端伺服器設定」填寫 Supabase Project URL 與 Key。");
+        return;
+      }
+      connectSb(uVal, kVal);
+      if (!sb) { showGateError("無法連線 Supabase，請確認 URL 與 Key 格式是否正確。"); return; }
+      const btn = document.getElementById("gateLoginBtn");
+      const oldTxt = btn.textContent;
+      btn.disabled = true; btn.textContent = "⏳ 驗證登入中...";
+      try {
+        const { data, error } = await sb.auth.signInWithPassword({ email, password });
+        if (error) throw error;
+        user = data.user;
+        await cloudLoad();
+        if (window.__WEALTH) await window.__WEALTH.cloudLoad();
+        unlockApp();
+        renderAll();
+        switchTab(ui.tab || "overview");
+        toast("登入成功 ✓");
+      } catch (err) {
+        showGateError("登入失敗：" + (err.message || err));
+      } finally {
+        btn.disabled = false; btn.textContent = oldTxt;
+      }
+    });
 
     document.getElementById("sbSaveBtn").addEventListener("click", () => {
       connectSb(document.getElementById("sbUrl").value, document.getElementById("sbKey").value);
@@ -3268,13 +3411,8 @@
         user = data.user;
         await cloudLoad();
         if (window.__WEALTH) await window.__WEALTH.cloudLoad();
-        if (!store.cards.length) {
-          store = buildSeed(user.id);
-          await cloudPushAll();
-          toast("登入成功！已自動為你把 7 張主力卡建入 Supabase 雲端 ✓");
-        } else {
-          toast("登入並同步成功 ✓");
-        }
+        unlockApp();
+        toast("登入並同步成功 ✓");
         updateCloudUi(); renderAll(); cloudModal.classList.remove("open");
       } catch (err) {
         document.getElementById("cloudStatusBox").textContent = `❌ ${err.message || err}`;
@@ -3293,9 +3431,13 @@
       try { await cloudPushAll(); renderAll(); cloudModal.classList.remove("open"); toast("已將本機卡片與紀錄上傳至雲端 ✓"); }
       catch (err) { document.getElementById("cloudStatusBox").textContent = `❌ ${err.message || err}`; }
     });
-    document.getElementById("authLogoutBtn").addEventListener("click", async () => {
-      if (sb) await sb.auth.signOut();
-      user = null; updateCloudUi(); renderAll(); cloudModal.classList.remove("open"); toast("已登出");
+    document.getElementById("authLogoutBtn").addEventListener("click", () => performSignOut(false));
+    const copySetupBtn = document.getElementById("copySetupLinkBtn");
+    if (copySetupBtn) copySetupBtn.addEventListener("click", async () => {
+      if (!sbCfg.url || !sbCfg.anonKey) { toast("尚未設定 Supabase 連線"); return; }
+      const link = `${window.location.origin}${window.location.pathname}?sb_url=${encodeURIComponent(sbCfg.url)}&sb_key=${encodeURIComponent(sbCfg.anonKey)}`;
+      try { await navigator.clipboard.writeText(link); toast("已複製免輸入伺服器網址（私訊自己開新手機用，仍需輸入帳密登入）✓"); }
+      catch (e) { prompt("請手動複製此設定連結（切勿公開張貼）：", link); }
     });
     document.getElementById("forceReloadBtn").addEventListener("click", async () => {
       if ("caches" in window) { const ks = await caches.keys(); await Promise.all(ks.map(k => caches.delete(k))); }
@@ -3303,7 +3445,7 @@
       window.location.href = `${window.location.pathname}?r=${Date.now()}`;
     });
 
-    // ---- Backup & Reset ----
+    // ---- Backup & Security Controls ----
     document.getElementById("exportJsonBtn").addEventListener("click", () => {
       const wealthRaw = (() => { try { return JSON.parse(localStorage.getItem("wealth_vault_db_v1") || "null"); } catch (e) { return null; } })();
       const blob = new Blob([JSON.stringify({ version: 2, store, wealth: wealthRaw }, null, 2)], { type: "application/json" });
@@ -3329,11 +3471,14 @@
       };
       r.readAsText(f);
     });
-    document.getElementById("resetSeedBtn").addEventListener("click", async () => {
-      if (!confirm("確定重置為預設的 7 張主力卡資料嗎？")) return;
-      store = buildSeed(user ? user.id : "local"); saveStore();
-      if (isCloud()) await cloudPushAll();
-      renderAll(); toast("已重置為 7 張主力卡範本 ✓");
+    const sPrivBtn = document.getElementById("settingsPrivacyBtn");
+    if (sPrivBtn) sPrivBtn.addEventListener("click", () => { if (privacyBtn) privacyBtn.click(); });
+    const sLockBtn = document.getElementById("settingsLockBtn");
+    if (sLockBtn) sLockBtn.addEventListener("click", () => performSignOut(false));
+    const wipeBtn = document.getElementById("wipeDeviceBtn");
+    if (wipeBtn) wipeBtn.addEventListener("click", () => {
+      if (!confirm("確定登出並清除此裝置的 Supabase 連線設定與全部本機快取嗎？（不會影響雲端資料）")) return;
+      performSignOut(true);
     });
     const sCloudBtn = document.getElementById("settingsCloudBtn");
     if (sCloudBtn) sCloudBtn.addEventListener("click", () => { document.getElementById("cloudBtn").click(); });
@@ -3341,6 +3486,7 @@
     if (sThemeBtn) sThemeBtn.addEventListener("click", () => { document.getElementById("themeBtn").click(); });
 
     function renderAll() {
+      if (!user) return;
       updateCloudUi();
       const sBadge = document.getElementById("settingsCloudBadge");
       if (sBadge) sBadge.textContent = isCloud() ? "☁️ Supabase 已連線" : "💾 本機模式";
@@ -3370,6 +3516,18 @@
 
     async function boot() {
       applyTheme();
+      syncGateUi(true);
+      // Optional magic config URL (?sb_url=...&sb_key=...) -> save to localStorage and strip from URL bar immediately
+      try {
+        const sp = new URLSearchParams(window.location.search);
+        const qUrl = sp.get("sb_url");
+        const qKey = sp.get("sb_key");
+        if (qUrl && qKey) {
+          connectSb(qUrl, qKey);
+          window.history.replaceState({}, document.title, window.location.pathname);
+        }
+      } catch (e) {}
+
       connectSb();
       if (sb) {
         try {
@@ -3379,10 +3537,15 @@
             await cloudLoad();
             if (window.__WEALTH) await window.__WEALTH.cloudLoad();
           }
-        } catch (e) {}
+        } catch (e) { user = null; }
       }
-      renderAll();
-      switchTab(ui.tab || "overview");
+      if (user) {
+        unlockApp();
+        renderAll();
+        switchTab(ui.tab || "overview");
+      } else {
+        lockApp();
+      }
     }
     boot();
   })();

@@ -515,12 +515,34 @@
         fetchAllTable("fin_quotes_cache", "symbol", true)
       ]);
       const fxPatch = {};
+      const esunSheetRaw = {};
+      let esunSheetTs = "";
       quotes.forEach(q => {
-        if (String(q.symbol).startsWith("FX:") && Number(q.price) > 0) {
-          fxPatch[q.symbol.slice(3)] = Number(q.price);
+        const sym = String(q.symbol || "");
+        if (sym.startsWith("FX:ESUN:") && Number(q.price) > 0) {
+          esunSheetRaw[sym.slice(8)] = Number(q.price);
+          if (q.updated_at && (!esunSheetTs || q.updated_at > esunSheetTs)) esunSheetTs = q.updated_at;
+        } else if (sym.startsWith("FX:") && !sym.includes(":", 3) && Number(q.price) > 0) {
+          fxPatch[sym.slice(3)] = Number(q.price);
         }
       });
-      if (Object.keys(fxPatch).length) CV.setFx(fxPatch);
+      const pref = loadFxPref();
+      if (pref.bank !== "bot" && Object.keys(esunSheetRaw).length) {
+        const sheetPatch = {};
+        Object.entries(esunSheetRaw).forEach(([ccy, base]) => {
+          const b = Number((pref.bonus && pref.bonus[ccy]) || 0);
+          sheetPatch[ccy] = Number((base + b).toFixed(4));
+        });
+        CV.setFx(sheetPatch);
+        pref.raw = Object.assign({}, pref.raw || {}, esunSheetRaw);
+        pref.source = "esun_sheet";
+        pref.fallback = false;
+        pref.note = "";
+        if (esunSheetTs) pref.updated_at = esunSheetTs;
+        saveFxPref(pref);
+      } else if (Object.keys(fxPatch).length) {
+        CV.setFx(fxPatch);
+      }
       if (accounts.length || positions.length || snapshots.length || bills.length || transactions.length) {
         W.accounts = accounts;
         W.positions = positions;
@@ -587,7 +609,7 @@
   function fxSourceLabel() {
     const p = loadFxPref();
     const hasBonus = (Number(p.bonus.USD) || 0) !== 0 || (Number(p.bonus.AUD) || 0) !== 0;
-    const tag = p.source === "esun" ? "玉山即期買入" : (p.source === "bot" ? (p.fallback ? "台銀買入(備援)" : "台銀即期買入") : (p.source === "manual" ? "手動匯率" : "即期買入"));
+    const tag = p.source === "esun_sheet" ? "玉山試算表買入" : (p.source === "esun" ? "玉山即期買入" : (p.source === "bot" ? (p.fallback ? "台銀買入(備援)" : "台銀即期買入") : (p.source === "manual" ? "手動匯率" : "即期買入")));
     return hasBonus && p.source !== "manual" ? `${tag}+讓分` : tag;
   }
   function fxRate(ccy) {
@@ -599,16 +621,29 @@
     return defaults[c] || 1;
   }
 
+  // US Treasury Bond quote helpers: normalize per-$100 quote (e.g. 98.41) & legacy decimal (0.9841) seamlessly!
+  function bondQuoteFactor(px) {
+    const n = Number(px) || 0;
+    if (n <= 0) return 0;
+    return n > 2 ? n / 100 : n;
+  }
+  function bondDisplayQuote(px) {
+    const n = Number(px) || 0;
+    if (n <= 0) return 0;
+    return Number((n <= 2 ? n * 100 : n).toFixed(4));
+  }
+
   function posValueNative(p) {
     if (p.market === "FUTURES") {
       return (Number(p.last_price) - Number(p.avg_cost)) * Number(p.shares) * (Number(p.multiplier) || 50);
     }
-    const base = Number(p.shares) * Number(p.last_price) * (Number(p.multiplier) || 1);
-    if (p.market === "BOND" && p.meta) {
-      const acc = calcBondAccrued(p.shares, p.meta.coupon, p.meta.maturity_date, CV.localToday());
-      return base + (acc ? acc.accruedUsd : (Number(p.meta.accrued_interest) || 0));
+    if (p.market === "BOND") {
+      const cleanVal = Number(p.shares) * bondQuoteFactor(p.last_price) * (Number(p.multiplier) || 1);
+      const m = p.meta || {};
+      const acc = calcBondAccrued(p.shares, m.coupon, m.maturity_date, CV.localToday());
+      return cleanVal + (acc ? acc.accruedUsd : (Number(m.accrued_interest) || 0));
     }
-    return base;
+    return Number(p.shares) * Number(p.last_price) * (Number(p.multiplier) || 1);
   }
   function posValueTwd(p) { return posValueNative(p) * fxRate(p.currency); }
 
@@ -700,12 +735,17 @@
       cfsTwd = cfsT;
     } else if (tx.tx_type === "bond") {
       const couponLogs = Array.isArray(meta.coupon_logs) ? meta.coupon_logs : [];
+      const buyAccrued = Number(meta.buy_accrued) || 0;
+      const buyFee = Number(meta.buy_fee) || 0;
+      const cleanCost = shares > 0 && price > 0 ? shares * bondQuoteFactor(price) : 0;
+      costNative = Number(tx.amount) || (cleanCost + buyAccrued + buyFee);
+      costTwd = costNative * fx;
       if (open) {
         const matchPos = W.positions.find(p => p.market === "BOND" && p.name === tx.name && p.broker === tx.broker && Math.abs(Number(p.shares) - shares) < 1);
-        const cleanPx = matchPos && Number(matchPos.last_price) > 0
+        const rawPx = matchPos && Number(matchPos.last_price) > 0
           ? Number(matchPos.last_price)
-          : (Number(meta.clean_price) > 0 ? Number(meta.clean_price) : (price <= 2 ? price : 1));
-        const cleanVal = shares > 0 ? shares * cleanPx : costNative;
+          : (Number(meta.clean_price) > 0 ? Number(meta.clean_price) : price);
+        const cleanVal = shares > 0 ? shares * bondQuoteFactor(rawPx) : costNative;
         const acc = calcBondAccrued(shares, meta.coupon, meta.maturity_date, today);
         const accruedUsd = acc ? acc.accruedUsd : (Number(meta.accrued_interest) || 0);
         valNative = cleanVal + accruedUsd + div;
@@ -799,14 +839,110 @@
     return { openLots, closedLots };
   }
 
+  // ---- Smart CD Reconciliation (Syncs Closed CDs in fin_transactions with fin_accounts!) ----
+  function cdMatchKey(type, ccy, matDate, amt) {
+    return `${type}|${String(ccy || "TWD").toUpperCase()}|${String(matDate || "").slice(0, 10)}|${Math.round(Number(amt || 0) * 100)}`;
+  }
+
+  function findStaleCdAccountIds() {
+    const staleIds = new Set();
+    const cdAccts = W.accounts.filter(a => a.acct_type === "twd_cd" || a.acct_type === "fx_cd");
+    if (!cdAccts.length) return staleIds;
+    const cdTxs = W.transactions.filter(tx => tx.tx_type === "twd_cd" || tx.tx_type === "fx_cd");
+    const closedByDedup = new Set(cdTxs.filter(tx => !isTxOpen(tx) && tx.dedup_key).map(tx => tx.dedup_key));
+    const closedByLot = new Set(cdTxs.filter(tx => !isTxOpen(tx) && tx.meta && tx.meta.lot_idx != null).map(tx => `${tx.tx_type}|${tx.meta.lot_idx}`));
+
+    // Count how many OPEN transactions exist per (type, ccy, maturity_date, amount)
+    const openCounts = new Map();
+    const totalCounts = new Map();
+    cdTxs.forEach(tx => {
+      const m = tx.meta || {};
+      const k = cdMatchKey(tx.tx_type, tx.currency, m.maturity_date || tx.sell_date, tx.amount);
+      totalCounts.set(k, (totalCounts.get(k) || 0) + 1);
+      if (isTxOpen(tx)) openCounts.set(k, (openCounts.get(k) || 0) + 1);
+    });
+
+    const keptByKey = new Map();
+    cdAccts.forEach(a => {
+      const m = a.meta || {};
+      if (m.tx_dedup_key && closedByDedup.has(m.tx_dedup_key)) { staleIds.add(a.id); return; }
+      if (m.lot_idx != null && closedByLot.has(`${a.acct_type}|${m.lot_idx}`)) { staleIds.add(a.id); return; }
+      const k = cdMatchKey(a.acct_type, a.currency, m.maturity_date, a.balance);
+      if (totalCounts.has(k)) {
+        const allowOpen = openCounts.get(k) || 0;
+        const used = keptByKey.get(k) || 0;
+        if (used >= allowOpen) {
+          staleIds.add(a.id);
+        } else {
+          keptByKey.set(k, used + 1);
+        }
+      }
+    });
+    return staleIds;
+  }
+
+  function findMatchingCdAccountForTx(tx) {
+    if (!tx || (tx.tx_type !== "twd_cd" && tx.tx_type !== "fx_cd")) return null;
+    const tm = tx.meta || {};
+    const cdAccts = W.accounts.filter(a => a.acct_type === tx.tx_type && a.currency === tx.currency);
+    let hit = cdAccts.find(a => a.meta && ((tx.dedup_key && a.meta.tx_dedup_key === tx.dedup_key) || (tm.lot_idx != null && a.meta.lot_idx === tm.lot_idx)));
+    if (hit) return hit;
+    const mat = String(tm.maturity_date || tx.sell_date || "").slice(0, 10);
+    hit = cdAccts.find(a => Math.abs(Number(a.balance || 0) - Number(tx.amount || 0)) < 0.05 && (!mat || String((a.meta && a.meta.maturity_date) || "").slice(0, 10) === mat));
+    if (hit) return hit;
+    return cdAccts.find(a => Math.abs(Number(a.balance || 0) - Number(tx.amount || 0)) < 0.05) || null;
+  }
+
+  function findMatchingCdTxForAccount(acct) {
+    if (!acct || (acct.acct_type !== "twd_cd" && acct.acct_type !== "fx_cd")) return null;
+    const m = acct.meta || {};
+    const openTxs = W.transactions.filter(tx => tx.tx_type === acct.acct_type && tx.currency === acct.currency && isTxOpen(tx));
+    let hit = openTxs.find(tx => (m.tx_dedup_key && tx.dedup_key === m.tx_dedup_key) || (m.lot_idx != null && tx.meta && tx.meta.lot_idx === m.lot_idx));
+    if (hit) return hit;
+    const mat = String(m.maturity_date || "").slice(0, 10);
+    return openTxs.find(tx => Math.abs(Number(tx.amount || 0) - Number(acct.balance || 0)) < 0.05 && (!mat || String((tx.meta && tx.meta.maturity_date) || "").slice(0, 10) === mat)) || null;
+  }
+
+  // ---- Mortgage & Loan Amortization Schedule Helper (Auto-fills Monthly Principal & Interest!) ----
+  function getLoanScheduleForMonth(ym) {
+    const out = { ym, items: [], mortgage_prin: 0, mortgage_int: 0, loan_prin: 0, loan_int: 0, total_payment: 0 };
+    W.accounts.forEach(a => {
+      if (a.acct_type !== "mortgage" && a.acct_type !== "loan") return;
+      const m = a.meta || {};
+      const sched = Array.isArray(m.amortization_schedule) ? m.amortization_schedule : [];
+      let entry = sched.find(r => r.ym === ym);
+      let isEstimated = false;
+      // Fallback: calculate single-month interest/principal from balance, rate, monthly_payment if no schedule
+      if (!entry && Number(a.balance) > 0 && Number(m.monthly_payment) > 0) {
+        const intr = Math.round(Number(a.balance) * (Number(a.rate) || 0) / 12);
+        const prin = Math.max(0, Math.round(Number(m.monthly_payment) - intr));
+        entry = { period: 0, date: `${ym}-${String(m.due_day || 15).padStart(2, "0")}`, ym, rate: Number(a.rate) || 0, principal: prin, interest: intr, payment: prin + intr, remaining: Math.max(0, Math.round(Number(a.balance) - prin)) };
+        isEstimated = true;
+      }
+      if (!entry) return;
+      out.items.push({ acct: a, entry, isEstimated });
+      if (a.acct_type === "mortgage") {
+        out.mortgage_prin += Math.round(Number(entry.principal) || 0);
+        out.mortgage_int += Math.round(Number(entry.interest) || 0);
+      } else {
+        out.loan_prin += Math.round(Number(entry.principal) || 0);
+        out.loan_int += Math.round(Number(entry.interest) || 0);
+      }
+      out.total_payment += Math.round(Number(entry.payment) || 0);
+    });
+    return out;
+  }
+
   // ---- Balance Sheet Totals (Matches 綜覽: Current + Next Month Bills & Standalone 信貸!) ----
   function computeTotals() {
     const ym = CV.getUi().ym;
     const nextYm = nextYmOf(ym);
+    const staleCdIds = findStaleCdAccountIds();
     let cashTwd = 0, twdCdTwd = 0, fxCdTwd = 0, insTwd = 0;
     let fixedAssets = 0, pensionTwd = 0, futuresMargin = 0;
     let fixedDebt = 0, loanDebt = 0, otherDebt = 0;
     W.accounts.forEach(a => {
+      if (staleCdIds.has(a.id)) return; // Auto-exclude CDs already closed in 交易配息!
       const twd = Number(a.balance || 0) * fxRate(a.currency);
       if (DEBT_TYPES.has(a.acct_type)) {
         if (a.acct_type === "mortgage") fixedDebt += twd;
@@ -825,16 +961,49 @@
     const safeCashTotal = cashTwd + twdCdTwd + fxCdTwd + insTwd;
 
     let usStockUsd = 0, usBondUsd = 0, twStockTwd = 0, futFloatTwd = 0, investTotalTwd = 0;
+    let usBondTwd = 0, usSchwabStockTwd = 0, usSchwabEtfTwd = 0, ibkrEtfTwd = 0, hsbcEtfTwd = 0, otherInvTwd = 0;
     W.positions.forEach(p => {
       if (isThirdPartyPos(p)) return; // Strictly exclude 媽媽代買 bonds from personal net worth!
       const nat = posValueNative(p);
       const twd = nat * fxRate(p.currency);
-      if (p.market === "FUTURES") futFloatTwd += twd;
-      else if (p.market === "BOND") usBondUsd += nat;
-      else if (p.market === "TW") twStockTwd += twd;
-      else usStockUsd += nat;
+      const brk = String(p.broker || "");
+      if (p.market === "FUTURES") {
+        futFloatTwd += twd;
+      } else if (p.market === "BOND") {
+        usBondUsd += nat;
+        usBondTwd += twd;
+      } else if (p.market === "TW") {
+        twStockTwd += twd;
+      } else {
+        usStockUsd += nat;
+        if (p.market === "UK_ETF" || /盈透|IBKR|IB/i.test(brk)) ibkrEtfTwd += twd;
+        else if (/匯豐|滙豐|HSBC/i.test(brk)) hsbcEtfTwd += twd;
+        else if (/ETF/i.test(brk)) usSchwabEtfTwd += twd;
+        else if (/嘉信|Schwab/i.test(brk) || p.market === "US") usSchwabStockTwd += twd;
+        else otherInvTwd += twd;
+      }
       investTotalTwd += twd;
     });
+
+    // Exact 13-item Asset Breakdown matching 綜覽!
+    const assetRows = [
+      { key: "cash",      icon: "💵", label: "活存",           twd: cashTwd,                    jump: "assets:accounts" },
+      { key: "twd_cd",    icon: "🏦", label: "台幣定存",       twd: twdCdTwd,                   jump: "assets:accounts" },
+      { key: "fx_cd",     icon: "💱", label: "外幣定存",       twd: fxCdTwd,                    jump: "assets:accounts" },
+      { key: "insurance", icon: "🛡️", label: "外幣儲蓄險",     twd: insTwd,                     jump: "assets:accounts" },
+      { key: "bond",      icon: "🇺🇸", label: "債券(嘉信)",     twd: usBondTwd,                  jump: "assets:positions" },
+      { key: "pension",   icon: "🏢", label: "Google福儲帳戶", twd: pensionTwd,                 jump: "assets:accounts" },
+      { key: "tw_stock",  icon: "🇹🇼", label: "股票(TPE)",      twd: twStockTwd,                 jump: "assets:positions" },
+      { key: "futures",   icon: "📉", label: "期貨(TPE)",      twd: futuresMargin + futFloatTwd, jump: "assets:positions" },
+      { key: "us_stock",  icon: "🇺🇸", label: "股票(嘉信)",     twd: usSchwabStockTwd,           jump: "assets:positions" },
+      { key: "us_etf",    icon: "📈", label: "ETF(嘉信)",      twd: usSchwabEtfTwd,             jump: "assets:positions" },
+      { key: "ibkr_etf",  icon: "🌍", label: "ETF(盈透)",      twd: ibkrEtfTwd,                 jump: "assets:positions" },
+      { key: "hsbc_etf",  icon: "🏛️", label: "ETF(HSBC)",      twd: hsbcEtfTwd,                 jump: "assets:positions" },
+      { key: "property",  icon: "🏠", label: "房屋(板橋)",     twd: fixedAssets,                jump: "assets:accounts" }
+    ];
+    if (Math.abs(otherInvTwd) >= 1) {
+      assetRows.push({ key: "other", icon: "📦", label: "其他投資", twd: otherInvTwd, jump: "assets:positions" });
+    }
 
     // Count BOTH current month AND next month unpaid bills (matches 綜覽 R2 + R3: e.g. Dec & Jan mortgage/loan!)
     const unpaidCurYm = W.bills.filter(b => b.ym === ym).reduce((s, b) => s + Math.max(0, Number(b.unpaid_amount) || 0), 0);
@@ -847,33 +1016,75 @@
     const liquidDebt = shortDebt + loanDebt;   // 短期/非房貸負債合計
     const totalDebt = shortDebt + loanDebt + fixedDebt;
     const netWorth = totalAssets - totalDebt;
+    const houseEquity = fixedAssets - fixedDebt;
+    const cashEquity = netWorth - houseEquity;
 
     return {
       ym, nextYm,
       cashTwd: safeCashTotal, cashOnlyTwd: cashTwd, twdCdTwd, fxCdTwd, insTwd,
       fixedAssets, pensionTwd, futuresMargin,
-      usStockUsd, usBondUsd, twStockTwd, futFloatTwd,
+      usStockUsd, usBondUsd, usBondTwd, twStockTwd, futFloatTwd,
+      usSchwabStockTwd, usSchwabEtfTwd, ibkrEtfTwd, hsbcEtfTwd,
+      assetRows,
       investTotalTwd: investTotalTwd + futuresMargin,
       unpaidCurYm, unpaidNextYm, unpaidBills,
       liquidAssets, totalAssets,
-      shortDebt, loanDebt, liquidDebt, fixedDebt, totalDebt, netWorth
+      shortDebt, loanDebt, liquidDebt, fixedDebt, totalDebt, netWorth,
+      houseEquity, cashEquity
     };
   }
 
-  // ---- Plan A: Call Supabase Edge Function (玉山優先 / 台銀 CSV 備援 + 讓分優惠!) ----
+  // ---- Plan A: Call Supabase Edge Function + Google Sheets IMPORTHTML E.SUN Live FX! ----
   async function refreshLiveQuotes() {
     const sb = CV.getSb();
     if (!sb) { CV.toast("請先至「⚙️ 設定」連線 Supabase 並部署 market-quotes Edge Function"); return; }
     const pref = loadFxPref();
-    const bankLabel = pref.bank === "bot" ? "台銀" : "玉山／台銀";
+    const bankLabel = pref.bank === "bot" ? "台銀" : "玉山試算表／台銀";
     const posSyms = W.positions
       .filter(p => !p.manual_price && p.market !== "BOND" && (p.quote_symbol || p.symbol))
       .map(p => p.quote_symbol || p.symbol);
     const activeSyms = [...new Set([...posSyms, "VOO", "QQQM", "SOXQ", "0050.TW"])];
     CV.toast(`正在透過雲端抓 ${activeSyms.length} 檔報價與${bankLabel}即期買入匯率...`);
     try {
+      // Step 1: If preferred bank is E.SUN & Apps Script Web App URL is set, trigger live Google Sheets IMPORTHTML sync first!
+      let sheetFxMap = null;
+      let sheetFxTime = "";
+      if (pref.bank !== "bot" && backupCfg && backupCfg.url) {
+        try {
+          const sRes = await fetch(backupCfg.url, {
+            method: "POST",
+            headers: { "Content-Type": "text/plain;charset=utf-8" },
+            body: JSON.stringify({ action: "sync_esun_fx", pin: backupCfg.pin || "" })
+          });
+          const sJson = await sRes.json();
+          if (sJson && sJson.ok && sJson.fx && sJson.fx.USD) {
+            sheetFxMap = sJson.fx;
+            sheetFxTime = new Date().toISOString();
+          }
+        } catch (e) { console.warn("Apps Script E.SUN sync skipped:", e); }
+      }
+
+      // Step 2: Also check fin_quotes_cache for fresh FX:ESUN:* synced by hourly Apps Script trigger
+      if (pref.bank !== "bot" && !sheetFxMap) {
+        try {
+          const { data: esunRows } = await sb.from("fin_quotes_cache").select("*").like("symbol", "FX:ESUN:%");
+          if (Array.isArray(esunRows) && esunRows.length) {
+            const tmp = {};
+            let maxTs = "";
+            esunRows.forEach(r => {
+              const c = String(r.symbol).slice(8);
+              if (Number(r.price) > 0) {
+                tmp[c] = { spot_buy: Number(r.price), source: "esun_sheet" };
+                if (r.updated_at && (!maxTs || r.updated_at > maxTs)) maxTs = r.updated_at;
+              }
+            });
+            if (tmp.USD) { sheetFxMap = tmp; sheetFxTime = maxTs || new Date().toISOString(); }
+          }
+        } catch (e) {}
+      }
+
       const { data, error } = await sb.functions.invoke("market-quotes", {
-        body: { symbols: activeSyms, fx: true, fx_bank: pref.bank || "esun" }
+        body: { symbols: activeSyms, fx: !sheetFxMap, fx_bank: pref.bank === "bot" ? "bot" : "esun" }
       });
       if (error) throw error;
       if (!data || !data.ok) throw new Error((data && data.error) || "報價回傳異常");
@@ -881,8 +1092,9 @@
       // Apply spot_buy + user's preferential bonus (讓分: e.g. USD +0.031, AUD +0.05)
       const fxPatch = {};
       const rawMap = Object.assign({}, pref.raw || {});
-      if (data.fx) {
-        Object.entries(data.fx).forEach(([ccy, obj]) => {
+      const chosenFx = sheetFxMap || data.fx;
+      if (chosenFx) {
+        Object.entries(chosenFx).forEach(([ccy, obj]) => {
           const base = Number(obj.spot_buy || obj.mid || obj.spot_sell || 0);
           if (ccy !== "TWD" && base > 0) {
             rawMap[ccy] = Number(base.toFixed(4));
@@ -893,10 +1105,10 @@
         if (Object.keys(fxPatch).length) {
           CV.setFx(fxPatch);
           pref.raw = rawMap;
-          pref.source = data.fx_source || (data.fx.USD && data.fx.USD.source) || "bot";
-          pref.fallback = Boolean(data.fx_fallback);
-          pref.note = data.fx_note || "";
-          pref.updated_at = data.updated_at || new Date().toISOString();
+          pref.source = sheetFxMap ? "esun_sheet" : (data.fx_source || (data.fx && data.fx.USD && data.fx.USD.source) || "bot");
+          pref.fallback = sheetFxMap ? false : Boolean(data.fx_fallback);
+          pref.note = sheetFxMap ? "" : (data.fx_note || "");
+          pref.updated_at = sheetFxMap ? sheetFxTime : (data.updated_at || new Date().toISOString());
           saveFxPref(pref);
         }
       }
@@ -1082,10 +1294,10 @@
         </div>
       </div>
 
-      <!-- Asset & Liability Breakdown (With Standalone 信貸!) -->
+      <!-- Asset & Liability Breakdown (Exact 13-Item 綜覽 Parity + Standalone 信貸!) -->
       <div class="card">
         <div class="sec-title">
-          <span>📊 資產負債結構摘要</span>
+          <span>📊 資產負債結構總表（同試算表綜覽 13 項）</span>
           ${travelUrl ? `<a href="${CV.esc(travelUrl)}" target="_blank" rel="noopener" class="mini-btn" style="text-decoration:none;">✈️ 旅遊 App ↗</a>` : ""}
         </div>
         <div class="kpi-strip" style="margin-bottom:8px;">
@@ -1097,6 +1309,33 @@
           <div class="roi-box"><small>💳 信貸<br>(獨立列示)</small><b style="color:var(--rose);font-size:13px;">NT$ ${CV.fmt(t.loanDebt)}</b></div>
           <div class="roi-box"><small>🏡 房貸<br>(長期負債)</small><b style="color:var(--rose);font-size:13px;">NT$ ${CV.fmt(t.fixedDebt)}</b></div>
         </div>
+
+        <div style="background:var(--surface-soft);border:1px solid var(--border);border-radius:12px;padding:9px 11px;margin-bottom:10px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;font-size:11.5px;font-weight:800;color:var(--muted);padding-bottom:5px;border-bottom:1px solid var(--border);">
+            <span>資產項目明細</span>
+            <span>等值台幣 / 佔比</span>
+          </div>
+          ${t.assetRows.map(r => {
+            const pct = t.totalAssets > 0 ? ((r.twd / t.totalAssets) * 100).toFixed(1) : "0.0";
+            return `
+              <div class="tl-row" data-ov-jump="${r.jump}" style="cursor:pointer;padding:5px 0;font-size:12.5px;">
+                <span>${r.icon} ${CV.esc(r.label)}</span>
+                <span style="display:flex;align-items:center;gap:7px;">
+                  <b class="w-amt" style="color:${r.twd < 0 ? "var(--rose)" : "var(--ink)"};">NT$ ${CV.fmt(r.twd)}</b>
+                  <span class="small-muted" style="width:40px;text-align:right;font-size:11px;">${pct}%</span>
+                </span>
+              </div>`;
+          }).join("")}
+          <div class="tl-row" style="padding:6px 0 2px;border-top:1.5px solid var(--border);font-size:13px;">
+            <b>💰 總資產合計</b>
+            <b class="w-amt" style="color:var(--primary);">NT$ ${CV.fmt(t.totalAssets)}</b>
+          </div>
+          <div style="display:flex;justify-content:space-between;gap:8px;margin-top:6px;padding-top:6px;border-top:1px dashed var(--border);font-size:11.5px;color:var(--muted);flex-wrap:wrap;">
+            <span>🏠 房屋權益：<b class="w-amt" style="color:var(--ink);">NT$ ${CV.fmt(t.houseEquity)}</b></span>
+            <span>💵 現金投資權益：<b class="w-amt" style="color:var(--emerald);">NT$ ${CV.fmt(t.cashEquity)}</b></span>
+          </div>
+        </div>
+
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:8px 10px;border-radius:10px;background:var(--surface-soft);font-size:12px;">
           <div>
             <b>📅 最新月損益${latestSnap ? ` (${latestSnap.ym})` : ""}</b>
@@ -1326,7 +1565,7 @@
                       ${p.manual_price && !is3p ? `<span class="badge badge-gold" style="font-size:10px;padding:1px 5px;">手動價</span>` : ""}
                       ${openIrr !== null ? `<span class="badge ${openIrr >= 0 ? "badge-emerald" : "badge-rose"}" style="font-size:10px;padding:1px 5px;">IRR ${fmtPct(openIrr, 1)}</span>` : ""}
                     </div>
-                    <div class="small-muted">${CV.esc(p.broker)}・${p.shares} ${p.market === "FUTURES" ? "口" : "股"} × ${p.currency} ${p.last_price}${chg !== undefined ? ` (<span style="color:${chg >= 0 ? "var(--emerald)" : "var(--rose)"};">${chg >= 0 ? "+" : ""}${chg}%</span>)` : ""}</div>
+                    <div class="small-muted">${CV.esc(p.broker)}・${p.market === "BOND" ? `面額 ${p.currency} ${CV.fmt(p.shares)} × 淨價報價 ${bondDisplayQuote(p.last_price)}（淨價 ${p.currency} ${CV.fmt(Number(p.shares) * bondQuoteFactor(p.last_price))}）` : `${p.shares} ${p.market === "FUTURES" ? "口" : "股"} × ${p.currency} ${p.last_price}${chg !== undefined ? ` (<span style="color:${chg >= 0 ? "var(--emerald)" : "var(--rose)"};">${chg >= 0 ? "+" : ""}${chg}%</span>)` : ""}`}</div>
                     ${bondAcc ? `<div style="font-size:11px;color:var(--primary);font-weight:700;margin-top:2px;">💧 內含利息 +USD ${CV.fmt(bondAcc.accruedUsd)}（上次配息 ${bondAcc.lastCouponDate.slice(5)}・已計 ${bondAcc.accruedDays} 天）</div>` : ""}
                     ${openLots.length > 0 ? `
                       <div style="font-size:11px;margin-top:2px;display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
@@ -1426,8 +1665,36 @@
               </details>` : ""}`;
         } else if (DEBT_TYPES.has(a.acct_type) && m.monthly_payment) {
           subLine += `・月繳 NT$${CV.fmt(m.monthly_payment)}${m.due_day ? `（每月${m.due_day}日）` : ""}`;
+          const sched = Array.isArray(m.amortization_schedule) ? m.amortization_schedule : [];
+          if (sched.length) {
+            const curYm = CV.getUi().ym;
+            const upcoming = sched.filter(r => r.ym >= curYm);
+            const previewRows = upcoming.slice(0, 12);
+            const curRow = sched.find(r => r.ym === curYm);
+            extraHtml = `
+              ${curRow ? `<div style="font-size:11px;margin-top:2px;color:var(--primary);font-weight:700;">📅 ${curYm}（第 ${curRow.period} 期）：還本 NT$${CV.fmt(curRow.principal)} ＋ 利息 NT$${CV.fmt(curRow.interest)} ＝ NT$${CV.fmt(curRow.payment)}</div>` : ""}
+              <details style="margin-top:6px;background:var(--surface-soft);padding:6px 8px;border-radius:9px;">
+                <summary style="font-size:11.5px;color:var(--primary);">📋 本息攤還明細表（剩餘 ${upcoming.length} 期／共 ${sched.length} 期・顯示未來 12 期）</summary>
+                <div style="overflow-x:auto;">
+                  <table class="ins-tbl">
+                    <thead><tr><th>期數/月份</th><th>還本</th><th>利息</th><th>月付</th><th>剩餘本金</th></tr></thead>
+                    <tbody>
+                      ${previewRows.map(r => `
+                        <tr class="${r.ym === curYm ? "cur-yr" : ""}">
+                          <td>#${r.period} (${r.ym})</td>
+                          <td>NT$${CV.fmt(r.principal)}</td>
+                          <td style="color:var(--rose);">NT$${CV.fmt(r.interest)}</td>
+                          <td><b>NT$${CV.fmt(r.payment)}</b></td>
+                          <td>NT$${CV.fmt(r.remaining)}</td>
+                        </tr>`).join("")}
+                    </tbody>
+                  </table>
+                </div>
+              </details>`;
+          }
         }
 
+        const isCdRow = a.acct_type === "twd_cd" || a.acct_type === "fx_cd";
         return `
           <div style="border-bottom:1px solid var(--border);padding:7px 0;">
             <div class="pos-row" style="border-bottom:none;padding:0;">
@@ -1436,14 +1703,16 @@
                 <div class="small-muted">${subLine}</div>
               </div>
               <div style="font-weight:800;font-size:13.5px;color:${DEBT_TYPES.has(a.acct_type) ? "var(--rose)" : "var(--ink)"};flex-shrink:0;">NT$ ${CV.fmt(twd)}</div>
+              ${isCdRow ? `<button type="button" class="mini-btn" data-cd-settle="${a.id}" style="padding:3px 7px;font-size:11px;color:var(--emerald);" title="標記到期並同步平倉交易配息">✅結清</button>` : ""}
               <button type="button" class="del-btn" data-ea-edit="${a.id}">✏️</button>
             </div>
             ${extraHtml}
           </div>`;
       };
 
+      const staleCdIds = findStaleCdAccountIds();
       const groupsHtml = ACCT_GROUPS.map(g => {
-        const allItems = W.accounts.filter(a => g.types.includes(a.acct_type));
+        const allItems = W.accounts.filter(a => g.types.includes(a.acct_type) && !staleCdIds.has(a.id));
         let hiddenZeroCnt = 0;
         const items = allItems.filter(a => {
           if (g.id === "cash" && acctHideZeroCash && Number(a.balance || 0) === 0) { hiddenZeroCnt++; return false; }
@@ -1500,6 +1769,11 @@
           <label style="font-size:12px;color:var(--muted);display:inline-flex;align-items:center;gap:5px;margin-top:8px;cursor:pointer;">
             <input type="checkbox" id="acctHideZeroChk" ${acctHideZeroCash ? "checked" : ""} /> 隱藏餘額為 $0 的活存帳戶
           </label>
+          ${staleCdIds.size > 0 ? `
+            <div style="margin-top:8px;background:var(--gold-soft);border:1px solid color-mix(in srgb,var(--gold) 30%,transparent);border-radius:10px;padding:8px 10px;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+              <span style="font-size:12px;font-weight:700;">🧹 偵測到 <b>${staleCdIds.size}</b> 筆定存已在「交易配息」平倉，已自動隱藏不計入總資產。</span>
+              <button type="button" id="purgeStaleCdBtn" class="mini-btn" style="background:var(--surface);color:var(--rose);font-weight:700;">🗑️ 從資料庫永久清理</button>
+            </div>` : ""}
         </div>
         ${groupsHtml}`;
     } else {
@@ -1657,6 +1931,35 @@
     if (colAll) colAll.addEventListener("click", () => { ACCT_GROUPS.forEach(g => acctGroupOpen[g.id] = false); renderAssets(); });
     const ahz = document.getElementById("acctHideZeroChk");
     if (ahz) ahz.addEventListener("change", () => { acctHideZeroCash = ahz.checked; renderAssets(); });
+    const purgeCdBtn = document.getElementById("purgeStaleCdBtn");
+    if (purgeCdBtn) purgeCdBtn.addEventListener("click", async () => {
+      const ids = Array.from(findStaleCdAccountIds());
+      if (!ids.length) return;
+      for (const id of ids) await deleteRow("fin_accounts", "accounts", id);
+      CV.renderAll();
+      CV.toast(`已從資料庫清除 ${ids.length} 筆已平倉定存 ✓`);
+    });
+    mount.querySelectorAll("[data-cd-settle]").forEach(b => b.addEventListener("click", async () => {
+      const a = W.accounts.find(x => x.id === b.dataset.cdSettle);
+      if (!a) return;
+      const m = a.meta || {};
+      const matDate = m.maturity_date || CV.localToday();
+      const expInt = Number(m.expected_interest) || 0;
+      if (!confirm(`確定結清「${a.name}」並移至已到期紀錄？\n（將從現金房貸移除，並把交易配息標記到期日 ${matDate}、利息 ${a.currency} ${expInt}）`)) return;
+      const matchTx = findMatchingCdTxForAccount(a);
+      if (matchTx) {
+        const divVal = Number(matchTx.dividend) > 0 ? Number(matchTx.dividend) : expInt;
+        await upsertRow("fin_transactions", "transactions", Object.assign({}, matchTx, {
+          sell_date: matDate,
+          dividend: divVal,
+          sell_price: Number(matchTx.amount || a.balance) + divVal,
+          realized_pnl: divVal
+        }));
+      }
+      await deleteRow("fin_accounts", "accounts", a.id);
+      CV.renderAll();
+      CV.toast(`已結清「${a.name}」並同步平倉交易配息 ✓`);
+    }));
     mount.querySelectorAll("[data-jump-txtype]").forEach(b => b.addEventListener("click", () => {
       txStatusFilter = "all"; txTypeFilter = b.dataset.jumpTxtype; txShowLimit = 100; assetsSub = "tx"; renderAssets();
     }));
@@ -2014,6 +2317,12 @@
       const monthLogs = W.transactions
         .filter(tx => (tx.tx_type === "income" || tx.tx_type === "expense") && (tx.tx_date || "").startsWith(ym))
         .sort((a, b) => (b.tx_date || "").localeCompare(a.tx_date || ""));
+      const loanSched = getLoanScheduleForMonth(ym);
+      const loanAlreadyFilled = loanSched.items.length > 0 &&
+        Math.abs((Number(d.exp.mortgage_prin) || 0) - loanSched.mortgage_prin) < 5 &&
+        Math.abs((Number(d.exp.mortgage_int) || 0) - loanSched.mortgage_int) < 5 &&
+        Math.abs((Number(d.exp.loan_prin) || 0) - loanSched.loan_prin) < 5 &&
+        Math.abs((Number(d.exp.loan_int) || 0) - loanSched.loan_int) < 5;
 
       bodyHtml = `
         <div class="card">
@@ -2027,6 +2336,25 @@
             <div class="roi-box"><small>不含投資淨儲蓄<br>(含貸款本金)</small><b style="color:var(--primary);">NT$ ${CV.fmt(salTot + intTot - expTot + loanPrin)}</b></div>
           </div>
         </div>
+
+        ${loanSched.items.length ? `
+          <div class="card" style="border-left:4px solid var(--primary);">
+            <div class="sec-title">
+              <span>🏡 ${CV.esc(ym)} 房貸＆信貸本息攤還自動帶入</span>
+              ${loanAlreadyFilled ? `<span class="badge badge-emerald">✓ 已帶入本月</span>` : `<span class="badge badge-gold">待帶入</span>`}
+            </div>
+            ${loanSched.items.map(({ acct, entry, isEstimated }) => `
+              <div class="tl-row" style="font-size:12.5px;">
+                <span><b>${CV.esc(acct.name)}</b>${entry.period ? ` 第${entry.period}期` : ""}${isEstimated ? " (估算)" : ""}</span>
+                <span>還本 <b>NT$${CV.fmt(entry.principal)}</b> ＋ 息 <b style="color:var(--rose);">NT$${CV.fmt(entry.interest)}</b></span>
+              </div>`).join("")}
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:8px;flex-wrap:wrap;">
+              <label style="font-size:11.5px;color:var(--muted);display:inline-flex;align-items:center;gap:5px;cursor:pointer;">
+                <input type="checkbox" id="loanSyncBalChk" ${ym === CV.localYm() ? "checked" : ""} /> 同時更新房／信貸剩餘本金餘額
+              </label>
+              <button id="ieApplyLoanBtn" type="button" class="mini-btn" style="background:var(--primary);color:#fff;border:none;padding:6px 11px;font-weight:700;">⚡ 一鍵帶入 ${CV.esc(ym)} 本金＆利息</button>
+            </div>
+          </div>` : ""}
 
         <div class="card">
           <div class="sec-title">
@@ -2185,7 +2513,45 @@
       CV.renderAll(); CV.toast("已刪除快照");
     }));
 
-    // Income / Expense Handlers (With USD/AUD + Editable BOT spot_buy FX!)
+    // Auto-fill Monthly Mortgage & Loan Principal/Interest from Amortization Schedule!
+    const applyLoanBtn = document.getElementById("ieApplyLoanBtn");
+    if (applyLoanBtn) applyLoanBtn.addEventListener("click", async () => {
+      const sched = getLoanScheduleForMonth(ym);
+      if (!sched.items.length) return;
+      let snap = W.snapshots.find(s => s.ym === ym && !s.is_forecast);
+      if (!snap) {
+        const t = computeTotals();
+        snap = {
+          id: CV.uuid(), ym, snap_date: `${ym}-28`, is_forecast: false, fx_usd: fxRate("USD"),
+          net_worth: Math.round(t.netWorth), total_assets: Math.round(t.totalAssets),
+          liquid_assets: Math.round(t.liquidAssets), fixed_assets: Math.round(t.fixedAssets),
+          total_debt: Math.round(t.totalDebt), liquid_debt: Math.round(t.liquidDebt), fixed_debt: Math.round(t.fixedDebt),
+          us_stock_usd: Math.round(t.usStockUsd + t.usBondUsd), us_bond_usd: Math.round(t.usBondUsd), rsu_usd: 0,
+          tw_stock_twd: Math.round(t.twStockTwd), tw_futures_twd: Math.round(t.futuresMargin + t.futFloatTwd),
+          pension_twd: Math.round(t.pensionTwd), invest_pnl_twd: 0, income_twd: 0, expense_twd: 0, savings_twd: 0, details: {}
+        };
+        await upsertRow("fin_monthly_snapshots", "snapshots", snap, "owner_id,ym");
+      }
+      const d = ensureSnapDetails(snap);
+      if (sched.mortgage_prin > 0) d.exp.mortgage_prin = sched.mortgage_prin;
+      if (sched.mortgage_int > 0) d.exp.mortgage_int = sched.mortgage_int;
+      if (sched.loan_prin > 0) d.exp.loan_prin = sched.loan_prin;
+      if (sched.loan_int > 0) d.exp.loan_int = sched.loan_int;
+
+      const syncBal = document.getElementById("loanSyncBalChk") && document.getElementById("loanSyncBalChk").checked;
+      if (syncBal) {
+        for (const { acct, entry } of sched.items) {
+          if (Number(entry.remaining) > 0) {
+            await upsertRow("fin_accounts", "accounts", Object.assign({}, acct, { balance: Number(entry.remaining) }));
+          }
+        }
+      }
+      await recalcAllSnapshots(true, new Set([ym]));
+      CV.renderAll();
+      CV.toast(`已自動帶入 ${ym} 房／信貸本金＆利息（合計 NT$${CV.fmt(sched.total_payment)}）✓`);
+    });
+
+    // Income / Expense Handlers (With USD/AUD + Editable FX!)
     mount.querySelectorAll("[data-iemode]").forEach(b => b.addEventListener("click", () => { ieMode = b.dataset.iemode; renderPnl(); }));
     const ieCatSel = document.getElementById("ieCatSel");
     const ieCcySel = document.getElementById("ieCcySel");
@@ -2627,7 +2993,7 @@
   document.getElementById("waCloseBtn").addEventListener("click", () => wAddModal.classList.remove("open"));
   wAddModal.addEventListener("click", e => { if (e.target === wAddModal) wAddModal.classList.remove("open"); });
 
-  // ---- Full Transaction / CD / Bond Editor Modal (Point 2!) ----
+  // ---- Full Transaction / CD / Bond Editor Modal (Auto PnL = Sell - Buy + Dividend + CD Sync!) ----
   function openEditTxModal(tx, isNewPrefill = false) {
     const isNew = !tx || isNewPrefill;
     const o = Object.assign({
@@ -2651,16 +3017,49 @@
         <div><label class="lbl">賣出／到期日（留空＝未平倉）</label><input id="etxSellDate" class="inp" type="date" value="${CV.esc(o.sell_date || "")}" /></div>
       </div>
       <div class="form-2">
-        <div><label class="lbl">股數／口數／面額</label><input id="etxShares" class="inp" type="number" step="any" value="${o.shares}" /></div>
-        <div><label class="lbl">買入價／本金</label><input id="etxPrice" class="inp" type="number" step="any" value="${o.price}" /></div>
+        <div><label class="lbl" id="etxSharesLbl">${o.tx_type === "bond" ? "面額 Face Value (USD)" : "股數／口數／面額"}</label><input id="etxShares" class="inp" type="number" step="any" value="${o.shares}" /></div>
+        <div><label class="lbl" id="etxPriceLbl">${o.tx_type === "bond" ? "成交淨價（每 $100 報價，例 98.41）" : "買入價／本金"}</label><input id="etxPrice" class="inp" type="number" step="any" value="${o.tx_type === "bond" ? bondDisplayQuote(o.price) : o.price}" /></div>
+      </div>
+      <div id="etxBondPanel" style="display:${o.tx_type === "bond" ? "block" : "none"};background:var(--primary-soft);border:1px solid color-mix(in srgb,var(--primary) 25%,transparent);border-radius:10px;padding:8px 10px;margin-bottom:8px;">
+        <div style="font-size:11.5px;font-weight:800;color:var(--primary);margin-bottom:6px;">🇺🇸 美債全價交割公式：淨價本金（面額 × 報價/100）＋ 買入前手息 ＋ 手續費</div>
+        <div class="form-2">
+          <div><label class="lbl">到期日 (Maturity)</label><input id="etxBondMat" class="inp" type="date" value="${CV.esc(m.maturity_date || "")}" /></div>
+          <div><label class="lbl">票面利率（小數例 0.05125）</label><input id="etxBondCpn" class="inp" type="number" step="0.00001" value="${m.coupon || 0}" /></div>
+        </div>
+        <div class="form-2" style="margin-bottom:4px;">
+          <div>
+            <label class="lbl" style="display:flex;justify-content:space-between;"><span>買入前手息 (Accrued)</span><button type="button" id="etxBondCalcAccBtn" class="mini-btn" style="padding:0 5px;font-size:10px;color:var(--primary);">🧮 試算</button></label>
+            <input id="etxBondBuyAcc" class="inp" type="number" step="any" value="${m.buy_accrued || 0}" />
+          </div>
+          <div><label class="lbl">手續費 (Fee, USD)</label><input id="etxBondFee" class="inp" type="number" step="any" value="${m.buy_fee || 0}" /></div>
+        </div>
+        <div id="etxBondBreakdown" class="small-muted" style="font-size:11px;line-height:1.5;"></div>
       </div>
       <div class="form-2">
-        <div><label class="lbl">投入成本總額</label><input id="etxAmt" class="inp" type="number" step="any" value="${o.amount}" /></div>
-        <div><label class="lbl">賣出價／到期金額</label><input id="etxSellPx" class="inp" type="number" step="any" value="${o.sell_price || 0}" /></div>
+        <div>
+          <label class="lbl" style="display:flex;justify-content:space-between;"><span id="etxAmtLbl">${o.tx_type === "bond" ? "實際交割總成本（全價）" : "投入成本總額"}</span><button type="button" id="etxCalcAmtBtn" class="mini-btn" style="padding:0 5px;font-size:10px;">${o.tx_type === "bond" ? "=全價重算" : "=股×買價"}</button></label>
+          <input id="etxAmt" class="inp" type="number" step="any" value="${o.amount}" />
+        </div>
+        <div><label class="lbl" id="etxSellPxLbl">${o.tx_type === "bond" ? "賣出淨價（每 $100，到期填 100）" : "賣出價／到期總金額"}</label><input id="etxSellPx" class="inp" type="number" step="any" value="${o.tx_type === "bond" && Number(o.sell_price) > 0 ? bondDisplayQuote(o.sell_price) : (o.sell_price || 0)}" /></div>
       </div>
       <div class="form-2">
         <div><label class="lbl">已配息／利息</label><input id="etxDiv" class="inp" type="number" step="any" value="${o.dividend || 0}" /></div>
-        <div><label class="lbl">已實現損益</label><input id="etxPnl" class="inp" type="number" step="any" value="${o.realized_pnl || 0}" /></div>
+        <div>
+          <label class="lbl" style="display:flex;justify-content:space-between;"><span>已實現損益（自動試算）</span><button type="button" id="etxRecalcBtn" class="mini-btn" style="padding:0 5px;font-size:10px;color:var(--primary);">🧮重算</button></label>
+          <input id="etxPnl" class="inp" type="number" step="any" value="${o.realized_pnl || 0}" />
+        </div>
+      </div>
+      <div style="background:var(--surface-soft);border:1px solid var(--border);border-radius:10px;padding:8px 10px;margin-bottom:8px;font-size:11.5px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:4px;">
+          <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer;font-weight:700;">
+            <input type="checkbox" id="etxAutoCalcChk" checked /> 自動算損益（賣出 − 買入）
+          </label>
+          <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer;font-weight:700;">
+            <input type="checkbox" id="etxIncDivChk" checked /> 計入已配息
+          </label>
+        </div>
+        <div id="etxCalcSummary" class="small-muted">填入賣出價或到期金額將即時自動計算含息已實現損益。</div>
+        <div id="etxDivLookupBox" style="margin-top:5px;"></div>
       </div>
       <div class="form-2">
         <div><label class="lbl">券商／銀行</label><input id="etxBroker" class="inp" type="text" value="${CV.esc(o.broker || "")}" /></div>
@@ -2674,6 +3073,195 @@
         ${!isNew ? `<button id="etxDelBtn" type="button" class="mini-btn" style="color:var(--rose);">🗑️ 刪除</button>` : ""}
       </div>`;
 
+    let userEditedAmt = !isNew && Number(o.amount) > 0 && Math.abs(Number(o.amount) - (o.tx_type === "bond" ? Number(o.shares) * bondQuoteFactor(o.price) + (Number(m.buy_accrued) || 0) + (Number(m.buy_fee) || 0) : Number(o.shares) * Number(o.price))) > 0.05;
+    let userEditedPnl = false;
+
+    function syncBondPanelVisibility() {
+      const isBond = document.getElementById("etxType").value === "bond";
+      const bp = document.getElementById("etxBondPanel");
+      if (bp) bp.style.display = isBond ? "block" : "none";
+      const sl = document.getElementById("etxSharesLbl"); if (sl) sl.textContent = isBond ? "面額 Face Value (USD)" : "股數／口數／面額";
+      const pl = document.getElementById("etxPriceLbl"); if (pl) pl.textContent = isBond ? "成交淨價（每 $100 報價，例 98.41）" : "買入價／本金";
+      const al = document.getElementById("etxAmtLbl"); if (al) al.textContent = isBond ? "實際交割總成本（全價）" : "投入成本總額";
+      const sp = document.getElementById("etxSellPxLbl"); if (sp) sp.textContent = isBond ? "賣出淨價（每 $100，到期填 100）" : "賣出價／到期總金額";
+      const cb = document.getElementById("etxCalcAmtBtn"); if (cb) cb.textContent = isBond ? "=全價重算" : "=股×買價";
+    }
+    const bondAccBtn = document.getElementById("etxBondCalcAccBtn");
+    if (bondAccBtn) bondAccBtn.addEventListener("click", () => {
+      const face = parseFloat(document.getElementById("etxShares").value) || 0;
+      const cpn = parseFloat(document.getElementById("etxBondCpn").value) || 0;
+      const mat = document.getElementById("etxBondMat").value;
+      const buyDt = document.getElementById("etxDate").value || CV.localToday();
+      const res = calcBondAccrued(face, cpn, mat, buyDt);
+      if (!res) { CV.toast("請先填妥「面額」、「到期日」與「票面利率」才能試算前手息"); return; }
+      document.getElementById("etxBondBuyAcc").value = res.accruedUsd;
+      userEditedAmt = false;
+      recalcTxForm(false);
+      CV.toast(`依買入日 ${buyDt}（距上次配息 ${res.accruedDays} 天）試算前手息 USD ${CV.fmt(res.accruedUsd)} ✓`);
+    });
+
+    function getFuturesMult(sym) {
+      const pos = W.positions.find(p => p.market === "FUTURES" && normSym(p.symbol) === normSym(sym));
+      if (pos && Number(pos.multiplier) > 0) return Number(pos.multiplier);
+      const u = String(sym || "").toUpperCase();
+      if (u.includes("TXF") || u.includes("WTX")) return 200;
+      if (u.includes("MTX") || u.includes("WMT")) return 50;
+      return 50;
+    }
+
+    function refreshDivLookup() {
+      const box = document.getElementById("etxDivLookupBox");
+      if (!box) return;
+      const tp = document.getElementById("etxType").value;
+      const sym = normSym(document.getElementById("etxSym").value);
+      const dt1 = document.getElementById("etxDate").value || "1900-01-01";
+      const dt2 = document.getElementById("etxSellDate").value || CV.localToday();
+      if (!sym || ["twd_cd", "fx_cd", "insurance", "dividend", "cashflow"].includes(tp)) { box.innerHTML = ""; return; }
+      const hits = W.transactions.filter(x =>
+        x.tx_type === "dividend" && normSym(x.symbol) === sym &&
+        x.tx_date >= dt1 && x.tx_date <= dt2
+      );
+      if (!hits.length) { box.innerHTML = ""; return; }
+      const sumDiv = hits.reduce((s, x) => s + (Number(x.dividend) || Number(x.amount) || 0), 0);
+      const ccy = document.getElementById("etxCcy").value;
+      box.innerHTML = `
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;padding-top:4px;border-top:1px dashed var(--border);">
+          <span style="color:var(--primary);font-weight:700;">💰 持有期間同標的配息：${hits.length} 筆共 ${ccy} ${CV.fmt(sumDiv)}</span>
+          <button type="button" id="etxPullDivBtn" class="mini-btn" style="color:var(--primary);padding:2px 7px;font-size:10.5px;">➕ 帶入已配息並重算</button>
+        </div>`;
+      const pb = document.getElementById("etxPullDivBtn");
+      if (pb) pb.addEventListener("click", () => {
+        document.getElementById("etxDiv").value = Number(sumDiv.toFixed(2));
+        userEditedPnl = false;
+        recalcTxForm(true);
+        CV.toast(`已帶入持有期間 ${hits.length} 筆配息並重算損益 ✓`);
+      });
+    }
+
+    function recalcTxForm(forcePnl = false) {
+      const tp = document.getElementById("etxType").value;
+      const ccy = document.getElementById("etxCcy").value;
+      const sh = parseFloat(document.getElementById("etxShares").value) || 0;
+      const pr = parseFloat(document.getElementById("etxPrice").value) || 0;
+      const amtEl = document.getElementById("etxAmt");
+      const sellPx = parseFloat(document.getElementById("etxSellPx").value) || 0;
+      const divEl = document.getElementById("etxDiv");
+      const pnlEl = document.getElementById("etxPnl");
+      const rateVal = parseFloat(document.getElementById("etxRate").value) || 0;
+      const autoOn = document.getElementById("etxAutoCalcChk").checked;
+      const incDiv = document.getElementById("etxIncDivChk").checked;
+      const sumBox = document.getElementById("etxCalcSummary");
+
+      syncBondPanelVisibility();
+      if (tp === "bond") {
+        const cleanPrincipal = sh > 0 && pr > 0 ? sh * bondQuoteFactor(pr) : 0;
+        const buyAcc = parseFloat(document.getElementById("etxBondBuyAcc").value) || 0;
+        const buyFee = parseFloat(document.getElementById("etxBondFee").value) || 0;
+        const dirtyCost = Number((cleanPrincipal + buyAcc + buyFee).toFixed(2));
+        if (!userEditedAmt && cleanPrincipal > 0) amtEl.value = dirtyCost;
+        const bdEl = document.getElementById("etxBondBreakdown");
+        if (bdEl && sh > 0 && pr > 0) {
+          const capAtMat = sh - cleanPrincipal;
+          bdEl.innerHTML = `淨價本金 <b>USD ${CV.fmt(cleanPrincipal)}</b>（${CV.fmt(sh)} × ${bondDisplayQuote(pr)}/100）＋ 前手息 <b>${CV.fmt(buyAcc)}</b> ＋ 手續費 <b>${CV.fmt(buyFee)}</b> ＝ <b>全價 USD ${CV.fmt(dirtyCost)}</b><br>持有至到期資本利得（${capAtMat >= 0 ? "折價賺" : "溢價扣"}）：<b style="color:${capAtMat >= 0 ? "var(--emerald)" : "var(--rose)"};">${capAtMat >= 0 ? "+" : ""}USD ${CV.fmt(capAtMat)}</b>`;
+        }
+      } else if (!userEditedAmt && !["twd_cd", "fx_cd", "insurance"].includes(tp) && sh > 0 && pr > 0) {
+        amtEl.value = Number((sh * pr).toFixed(2));
+      }
+      const amt = parseFloat(amtEl.value) || (tp === "bond" ? sh * bondQuoteFactor(pr) : sh * pr);
+      let div = parseFloat(divEl.value) || 0;
+
+      if (!autoOn && !forcePnl) {
+        sumBox.textContent = "已關閉自動試算（使用你手動輸入的已實現損益）。";
+        return;
+      }
+
+      let capGain = 0;
+      let totalPnl = 0;
+      let desc = "";
+
+      if (tp === "twd_cd" || tp === "fx_cd") {
+        if (sellPx > 0 && amt > 0) {
+          const interest = Number((sellPx - amt).toFixed(2));
+          if (forcePnl || div === 0) { div = interest; divEl.value = interest; }
+          capGain = 0;
+          totalPnl = interest;
+          desc = `到期金額 ${CV.fmt(sellPx)} − 本金 ${CV.fmt(amt)} ＝ 利息損益 ${interest >= 0 ? "+" : ""}${ccy} ${CV.fmt(interest)}`;
+        } else if (amt > 0 && rateVal > 0 && document.getElementById("etxSellDate").value) {
+          const days = Math.max(1, daysBetween(document.getElementById("etxDate").value, document.getElementById("etxSellDate").value));
+          const estInt = Number((amt * rateVal * days / 365).toFixed(2));
+          totalPnl = div > 0 ? div : estInt;
+          desc = `持有 ${days} 天・依利率 ${(rateVal * 100).toFixed(2)}% 試算息 ≈ ${ccy} ${CV.fmt(estInt)}${div > 0 ? `（目前填配息 ${CV.fmt(div)}）` : ""}`;
+        } else {
+          totalPnl = div;
+          desc = div > 0 ? `定存利息損益 ${ccy} ${CV.fmt(div)}` : "填入「到期總金額」或「已配息／利息」即可自動計算損益。";
+        }
+      } else if (sellPx > 0) {
+        if (tp === "tw_futures") {
+          const mult = getFuturesMult(document.getElementById("etxSym").value);
+          capGain = (sellPx - pr) * sh * mult;
+          totalPnl = capGain + (incDiv ? div : 0);
+          desc = `(${sellPx} − ${pr}) × ${sh}口 × ${mult} ＝ 價差 ${capGain >= 0 ? "+" : ""}${CV.fmt(capGain)}${incDiv && div ? ` ＋ 息 ${CV.fmt(div)} ＝ ${totalPnl >= 0 ? "+" : ""}${CV.fmt(totalPnl)}` : ""}`;
+        } else if (tp === "bond") {
+          const sellProceeds = sh * bondQuoteFactor(sellPx);
+          capGain = sellProceeds - amt;
+          totalPnl = capGain + (incDiv ? div : 0);
+          desc = `賣出淨額 ${ccy} ${CV.fmt(sellProceeds)}（${CV.fmt(sh)}×${bondDisplayQuote(sellPx)}/100） − 全價成本 ${CV.fmt(amt)} ＝ 價差 ${capGain >= 0 ? "+" : ""}${CV.fmt(capGain)}${incDiv && div ? ` ＋ 累積債息 ${CV.fmt(div)} ＝ <b>${totalPnl >= 0 ? "+" : ""}${ccy} ${CV.fmt(totalPnl)}</b>` : ""}`;
+        } else {
+          const sellProceeds = sellPx * sh;
+          capGain = sellProceeds - amt;
+          totalPnl = capGain + (incDiv ? div : 0);
+          const retPct = amt > 0 ? ((totalPnl / amt) * 100).toFixed(1) : null;
+          desc = `賣出 ${CV.fmt(sellProceeds)} − 成本 ${CV.fmt(amt)} ＝ 價差 <b>${capGain >= 0 ? "+" : ""}${CV.fmt(capGain)}</b>${incDiv && div ? ` ＋ 配息 <b>${CV.fmt(div)}</b>` : ""} ＝ <b style="color:${totalPnl >= 0 ? "var(--emerald)" : "var(--rose)"};">${totalPnl >= 0 ? "+" : ""}${ccy} ${CV.fmt(totalPnl)}</b>${retPct !== null ? ` (${retPct}%)` : ""}`;
+        }
+      } else {
+        sumBox.textContent = "填入賣出價（或到期金額）後，系統會自動計算「賣出 − 買入 ＋ 已配息」。";
+        return;
+      }
+
+      if (forcePnl || !userEditedPnl) {
+        pnlEl.value = Number(totalPnl.toFixed(2));
+      }
+      sumBox.innerHTML = `📊 ${desc}`;
+    }
+
+    document.getElementById("etxAmt").addEventListener("input", () => { userEditedAmt = true; recalcTxForm(false); });
+    document.getElementById("etxPnl").addEventListener("input", () => { userEditedPnl = true; });
+    document.getElementById("etxCalcAmtBtn").addEventListener("click", () => {
+      userEditedAmt = false;
+      const tp = document.getElementById("etxType").value;
+      const sh = parseFloat(document.getElementById("etxShares").value) || 0;
+      const pr = parseFloat(document.getElementById("etxPrice").value) || 0;
+      if (tp === "bond") {
+        const buyAcc = parseFloat(document.getElementById("etxBondBuyAcc").value) || 0;
+        const buyFee = parseFloat(document.getElementById("etxBondFee").value) || 0;
+        document.getElementById("etxAmt").value = Number((sh * bondQuoteFactor(pr) + buyAcc + buyFee).toFixed(2));
+      } else {
+        document.getElementById("etxAmt").value = Number((sh * pr).toFixed(2));
+      }
+      recalcTxForm(true);
+    });
+    document.getElementById("etxRecalcBtn").addEventListener("click", () => { userEditedPnl = false; recalcTxForm(true); });
+    ["etxType", "etxCcy", "etxShares", "etxPrice", "etxSellPx", "etxDiv", "etxRate", "etxAutoCalcChk", "etxIncDivChk", "etxBondMat", "etxBondCpn", "etxBondBuyAcc", "etxBondFee"].forEach(id => {
+      const el = document.getElementById(id);
+      if (el) el.addEventListener("input", () => recalcTxForm(false));
+      if (el) el.addEventListener("change", () => { recalcTxForm(false); refreshDivLookup(); });
+    });
+    ["etxSym", "etxDate", "etxSellDate"].forEach(id => {
+      const el = document.getElementById(id);
+      if (el) el.addEventListener("change", () => { recalcTxForm(false); refreshDivLookup(); });
+    });
+    refreshDivLookup();
+    if (Number(o.sell_price) > 0 || o.tx_type === "bond") {
+      // Show live breakdown without overwriting user's saved realized_pnl unless they edit fields
+      const prevEdited = userEditedPnl;
+      const prevAmt = userEditedAmt;
+      userEditedPnl = true;
+      userEditedAmt = !isNew;
+      recalcTxForm(false);
+      userEditedPnl = prevEdited;
+      userEditedAmt = prevAmt;
+    }
+
     document.getElementById("etxSaveBtn").addEventListener("click", async () => {
       const sym = document.getElementById("etxSym").value.trim();
       const dt = document.getElementById("etxDate").value || CV.localToday();
@@ -2685,8 +3273,20 @@
       const sd = document.getElementById("etxSellDate").value || null;
       const rateVal = parseFloat(document.getElementById("etxRate").value) || 0;
       const newMeta = Object.assign({}, m);
-      if (tp === "bond" && rateVal > 0) newMeta.ytm = rateVal;
-      else if (rateVal > 0) newMeta.rate = rateVal;
+      if (tp === "bond") {
+        if (rateVal > 0) newMeta.ytm = rateVal;
+        const bMat = document.getElementById("etxBondMat").value;
+        const bCpn = parseFloat(document.getElementById("etxBondCpn").value) || 0;
+        const bAcc = parseFloat(document.getElementById("etxBondBuyAcc").value) || 0;
+        const bFee = parseFloat(document.getElementById("etxBondFee").value) || 0;
+        if (bMat) newMeta.maturity_date = bMat;
+        if (bCpn > 0) newMeta.coupon = bCpn;
+        newMeta.buy_accrued = bAcc;
+        newMeta.buy_fee = bFee;
+      } else if (rateVal > 0) {
+        newMeta.rate = rateVal;
+      }
+      const finalAmt = parseFloat(document.getElementById("etxAmt").value) || (tp === "bond" ? sh * bondQuoteFactor(pr) + (newMeta.buy_accrued || 0) + (newMeta.buy_fee || 0) : sh * pr);
 
       const row = {
         id: isNew ? CV.uuid() : o.id,
@@ -2694,9 +3294,9 @@
         symbol: sym, name: document.getElementById("etxName").value.trim() || sym,
         broker: document.getElementById("etxBroker").value.trim(),
         currency: document.getElementById("etxCcy").value,
-        shares: sh, price: pr,
-        sell_price: parseFloat(document.getElementById("etxSellPx").value) || 0,
-        amount: amt,
+        shares: sh, price: tp === "bond" ? bondDisplayQuote(pr) : pr,
+        sell_price: tp === "bond" && parseFloat(document.getElementById("etxSellPx").value) > 0 ? bondDisplayQuote(parseFloat(document.getElementById("etxSellPx").value)) : (parseFloat(document.getElementById("etxSellPx").value) || 0),
+        amount: finalAmt,
         realized_pnl: parseFloat(document.getElementById("etxPnl").value) || 0,
         dividend: parseFloat(document.getElementById("etxDiv").value) || 0,
         dedup_key: isNew ? `${tp}|${dt}|${sym}|${amt}|${Date.now()}` : o.dedup_key,
@@ -2704,9 +3304,20 @@
         meta: newMeta
       };
       await upsertRow("fin_transactions", "transactions", row);
+
+      // 2-Way Sync: When a TWD/FX CD is closed (sell_date set), auto-remove matching active CD from fin_accounts!
+      let cdRemovedMsg = "";
+      if ((tp === "twd_cd" || tp === "fx_cd") && sd) {
+        const matchAcct = findMatchingCdAccountForTx(row);
+        if (matchAcct) {
+          await deleteRow("fin_accounts", "accounts", matchAcct.id);
+          cdRemovedMsg = "，並已自動從「現金房貸」移除該筆定存";
+        }
+      }
+
       wAddModal.classList.remove("open");
       CV.renderAll();
-      CV.toast(isNew ? "已新增明細 ✓" : "已更新明細與 IRR ✓");
+      CV.toast((isNew ? "已新增明細" : "已更新明細與 IRR") + cdRemovedMsg + " ✓");
     });
 
     const delBtn = document.getElementById("etxDelBtn");
@@ -3114,6 +3725,15 @@
       prevDet.inc = Object.assign({}, prevDet.inc || {});
       prevDet.inc.rsu = Math.round(prevDet.cf.rsu_usd * fx);
     }
+    // Auto-fill mortgage & loan principal/interest from amortization schedule if not yet filled for this month!
+    const loanSched = getLoanScheduleForMonth(ym);
+    if (loanSched.items.length) {
+      prevDet.exp = Object.assign({}, prevDet.exp || {});
+      if (!Number(prevDet.exp.mortgage_prin) && loanSched.mortgage_prin > 0) prevDet.exp.mortgage_prin = loanSched.mortgage_prin;
+      if (!Number(prevDet.exp.mortgage_int) && loanSched.mortgage_int > 0) prevDet.exp.mortgage_int = loanSched.mortgage_int;
+      if (!Number(prevDet.exp.loan_prin) && loanSched.loan_prin > 0) prevDet.exp.loan_prin = loanSched.loan_prin;
+      if (!Number(prevDet.exp.loan_int) && loanSched.loan_int > 0) prevDet.exp.loan_int = loanSched.loan_int;
+    }
 
     const googPos = W.positions.find(p => p.symbol === "GOOG");
     const rsuSh = W.transactions.filter(x => x.tx_type === "rsu" && !x.sell_date).reduce((s, x) => s + (Number(x.shares) || 0), 0);
@@ -3263,7 +3883,7 @@
     document.getElementById("waBody").innerHTML = `
       <div class="form-2">
         <div><label class="lbl">銀行 *</label><input id="nbillBank" class="inp" type="text" placeholder="例：台新" /></div>
-        <div><label class="lbl">卡片／項目 *</label><input id="nbillCard" class="inp" type="text" placeholder="例：昇恆昌無限" /></div>
+        <div><label class="lbl">卡片／項目 *</label><input id="nbillCard" class="inp" type="text" placeholder="例：主力信用卡" /></div>
       </div>
       <div class="form-2">
         <div><label class="lbl">應繳金額 NT$</label><input id="nbillAmt" class="inp" type="number" value="0" /></div>
@@ -3376,19 +3996,21 @@
     const bUsd = Number((pref.bonus && pref.bonus.USD) ?? 0.031);
     const bAud = Number((pref.bonus && pref.bonus.AUD) ?? 0.05);
     const bJpy = Number((pref.bonus && pref.bonus.JPY) ?? 0);
-    const srcText = pref.source === "esun"
-      ? "🟢 玉山銀行官網即期買入"
-      : (pref.source === "bot" ? (pref.fallback ? "🟡 台灣銀行即期買入（玉山備援）" : "🟢 台灣銀行官方 CSV 即期買入") : "⚪ 尚未更新／手動匯率");
+    const srcText = pref.source === "esun_sheet"
+      ? "🟢 玉山銀行（Google 試算表 IMPORTHTML 即時同步）"
+      : (pref.source === "esun"
+        ? "🟢 玉山銀行官網即期買入"
+        : (pref.source === "bot" ? (pref.fallback ? "🟡 台灣銀行即期買入（玉山備援）" : "🟢 台灣銀行官方 CSV 即期買入") : "⚪ 尚未更新／手動匯率"));
     mount.innerHTML = `
       <div style="background:var(--surface2);border:1px solid var(--border);border-radius:10px;padding:9px 11px;margin-bottom:10px;font-size:11.5px;line-height:1.6;">
         <div><b>目前匯率來源：</b>${srcText}${pref.updated_at ? ` <span class="small-muted">(${String(pref.updated_at).slice(0, 16).replace("T", " ")})</span>` : ""}</div>
-        ${rawUsd > 0 ? `<div class="small-muted">原始牌告即期買入：USD ${rawUsd} ${bUsd ? `(${bUsd >= 0 ? "+" : ""}${bUsd} → <b>${fxRate("USD")}</b>)` : ""}・AUD ${rawAud || "—"} ${rawAud && bAud ? `(${bAud >= 0 ? "+" : ""}${bAud} → <b>${fxRate("AUD")}</b>)` : ""}</div>` : `<div class="small-muted">點下方「立即重抓最新匯率」即可抓玉山銀行即期買入並自動套用讓分。</div>`}
+        ${rawUsd > 0 ? `<div class="small-muted">原始牌告即期買入：USD ${rawUsd} ${bUsd ? `(${bUsd >= 0 ? "+" : ""}${bUsd} → <b>${fxRate("USD")}</b>)` : ""}・AUD ${rawAud || "—"} ${rawAud && bAud ? `(${bAud >= 0 ? "+" : ""}${bAud} → <b>${fxRate("AUD")}</b>)` : ""}</div>` : `<div class="small-muted">在 Google 試算表 Apps Script 啟用 <code>syncEsunFxFromSheet</code> 後，即可 100% 同步試算表 <code>=IMPORTHTML</code> 玉山即時匯率並自動加上讓分！</div>`}
         ${pref.note ? `<div style="color:var(--warn);margin-top:2px;">⚠️ ${CV.esc(pref.note)}</div>` : ""}
       </div>
       <div style="margin-bottom:8px;">
         <label class="lbl">🏦 匯率抓取銀行來源</label>
         <select id="sfxBankSel" class="inp">
-          <option value="esun" ${pref.bank !== "bot" ? "selected" : ""}>玉山銀行即期買入（優先，失敗自動備援台銀）</option>
+          <option value="esun" ${pref.bank !== "bot" ? "selected" : ""}>玉山銀行（優先用 Google 試算表 IMPORTHTML 同步，備援台銀）</option>
           <option value="bot" ${pref.bank === "bot" ? "selected" : ""}>台灣銀行官方 CSV 即期買入（flcsv/0/day）</option>
         </select>
       </div>
@@ -3460,7 +4082,15 @@
 
   window.__WEALTH = {
     cloudLoad,
+    clearMemory: () => {
+      W = emptyWealth();
+      ["ovWealthMount", "assetsMount", "pnlMount", "walletBillsPanel", "settingsFxMount"].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) el.innerHTML = "";
+      });
+    },
     renderAll: () => {
+      if (!CV.getUser()) return;
       renderOverviewWealth();
       renderAssets();
       renderPnl();
@@ -3468,6 +4098,8 @@
       renderSettingsFx();
     }
   };
-  window.__WEALTH.renderAll();
-  if (CV.isCloud()) window.__WEALTH.cloudLoad().then(() => window.__WEALTH.renderAll());
+  if (CV.getUser()) {
+    window.__WEALTH.renderAll();
+    if (CV.isCloud()) window.__WEALTH.cloudLoad().then(() => window.__WEALTH.renderAll());
+  }
 })();
