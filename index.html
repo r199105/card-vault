@@ -719,7 +719,11 @@
               <input id="spAmount" class="inp" type="number" inputmode="decimal" placeholder="例：2500" />
               <div id="spTwdPreview" class="small-muted" style="margin-top:3px;display:none;"></div>
             </div>
-            <div><label class="lbl">通路／項目 *</label><input id="spTitle" class="inp" type="text" placeholder="例：Apple Pay、餐廳、機票" /></div>
+            <div>
+              <label class="lbl">通路／項目 *</label>
+              <select id="spTitleSel" class="sel"></select>
+              <input id="spTitleCustom" class="inp" type="text" placeholder="請輸入自訂項目名稱" style="display:none;margin-top:6px;" />
+            </div>
           </div>
           <div style="margin-bottom:8px;">
             <input id="spNote" class="inp" type="text" placeholder="備註（選填 例：CUBE 切樂饗購）" />
@@ -2046,8 +2050,7 @@
           switchTab("spending");
           setLogEntryMode("spend");
           document.getElementById("spCard").value = btn.dataset.quickSwipe;
-          const titleEl = document.getElementById("spTitle");
-          if (!titleEl.value.trim()) titleEl.value = btn.dataset.quickTitle || "";
+          populateSpTitleOptions(btn.dataset.quickSwipe, btn.dataset.quickTitle || "");
           document.getElementById("spDate").value = localToday();
           document.getElementById("spAmount").focus();
           toast(`已帶入「${cardById(btn.dataset.quickSwipe).name}」，輸入金額即可記帳`);
@@ -2554,6 +2557,51 @@
       renderSpending();
     });
 
+    function populateSpTitleOptions(cardId, preferredVal) {
+      const sel = document.getElementById("spTitleSel");
+      const cust = document.getElementById("spTitleCustom");
+      if (!sel) return;
+      const curVal = preferredVal !== undefined ? String(preferredVal || "").trim() : sel.value;
+      const card = store.cards.find(c => c.id === cardId);
+      const cardTags = card ? expandTags(card.best_for || []) : [];
+      const cardSubs = [...new Set(cardTags.map(t => t.includes("/") ? t.split("/")[1] : t).filter(Boolean))];
+
+      const groups = [];
+      if (cardSubs.length) {
+        groups.push(`<optgroup label="⭐ 此卡適用通路">${cardSubs.map(s => `<option value="${esc(s)}">${esc(s)}</option>`).join("")}</optgroup>`);
+      }
+      SCENE_TREE.forEach(g => {
+        groups.push(`<optgroup label="${esc(g.label)}">${g.subs.map(s => `<option value="${esc(s)}">${esc(s)}</option>`).join("")}</optgroup>`);
+      });
+      groups.push(`<optgroup label="其他"><option value="__custom__">✏️ 自訂其他項目...</option></optgroup>`);
+      sel.innerHTML = groups.join("");
+
+      if (curVal && curVal !== "__custom__") {
+        const cleanVal = curVal.includes("/") ? curVal.split("/")[1] : curVal;
+        const matched = Array.from(sel.options).find(o => o.value === curVal || o.value === cleanVal);
+        if (matched) {
+          sel.value = matched.value;
+          if (cust) { cust.style.display = "none"; cust.value = ""; }
+        } else {
+          sel.value = "__custom__";
+          if (cust) { cust.style.display = "block"; cust.value = curVal; }
+        }
+      } else if (curVal === "__custom__") {
+        sel.value = "__custom__";
+        if (cust) cust.style.display = "block";
+      } else {
+        if (cust) { cust.style.display = "none"; cust.value = ""; }
+      }
+    }
+    document.getElementById("spCard").addEventListener("change", e => populateSpTitleOptions(e.target.value));
+    document.getElementById("spTitleSel").addEventListener("change", e => {
+      const cust = document.getElementById("spTitleCustom");
+      if (!cust) return;
+      const isCust = e.target.value === "__custom__";
+      cust.style.display = isCust ? "block" : "none";
+      if (isCust) cust.focus();
+    });
+
     function renderSpending() {
       renderBillingTimeline();
       document.getElementById("spMonthTag").textContent = `檢視 ${ui.ym}`;
@@ -2561,6 +2609,7 @@
       const prev = spCard.value;
       spCard.innerHTML = store.cards.map(c => `<option value="${c.id}">${esc(c.name)}</option>`).join("");
       if (prev) spCard.value = prev;
+      populateSpTitleOptions(spCard.value);
       const spDate = document.getElementById("spDate");
       if (!spDate.value || !spDate.value.startsWith(ui.ym)) {
         const today = localToday();
@@ -2675,8 +2724,9 @@
 
     document.getElementById("spAddBtn").addEventListener("click", async () => {
       const rawAmt = parseFloat(document.getElementById("spAmount").value);
-      const title = document.getElementById("spTitle").value.trim();
-      if (!title || isNaN(rawAmt) || rawAmt <= 0) { toast("請輸入項目名稱與金額"); return; }
+      const selVal = document.getElementById("spTitleSel").value;
+      const title = selVal === "__custom__" ? document.getElementById("spTitleCustom").value.trim() : selVal.trim();
+      if (!title || isNaN(rawAmt) || rawAmt <= 0) { toast("請選擇通路項目並輸入金額"); return; }
       const curr = document.getElementById("spCurr").value;
       let twdAmt = rawAmt;
       let userNote = document.getElementById("spNote").value.trim();
@@ -2693,7 +2743,7 @@
         log_type: "spend", period_ym: dt.slice(0, 7), log_date: dt,
         amount: twdAmt, saved_value: 0, title, note: userNote
       });
-      document.getElementById("spAmount").value = ""; document.getElementById("spTitle").value = ""; document.getElementById("spNote").value = "";
+      document.getElementById("spAmount").value = ""; document.getElementById("spTitleCustom").value = ""; document.getElementById("spNote").value = "";
       updateSpFxPreview();
       renderAll(); toast(`已記錄 NT$ ${fmt(twdAmt)} 並更新額度 ✓`);
     });
@@ -2838,6 +2888,7 @@
         switchTab("spending");
         setLogEntryMode("spend");
         document.getElementById("spCard").value = c.id;
+        populateSpTitleOptions(c.id);
         document.getElementById("spDate").value = localToday();
         document.getElementById("spAmount").focus();
       });

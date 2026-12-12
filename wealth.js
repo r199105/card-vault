@@ -87,7 +87,6 @@
     { id: "twd_cd", icon: "🏦", title: "台幣定存（未到期）", types: ["twd_cd"], isDebt: false, txLink: "twd_cd" },
     { id: "fx_cd", icon: "💱", title: "外幣定存（未到期）", types: ["fx_cd"], isDebt: false, txLink: "fx_cd" },
     { id: "insurance", icon: "🛡️", title: "儲蓄險（台幣＆外幣）", types: ["insurance"], isDebt: false, txLink: "insurance" },
-    { id: "pension_other", icon: "🏢", title: "福儲・期貨保證金・其他資產", types: ["pension", "other_asset"], isDebt: false },
     { id: "property", icon: "🏠", title: "不動產", types: ["property"], isDebt: false },
     { id: "debt", icon: "📉", title: "負債（房貸・信貸・分期・近兩月帳單）", types: ["mortgage", "loan", "tax_installment", "other_debt"], isDebt: true }
   ];
@@ -544,6 +543,16 @@
         CV.setFx(fxPatch);
       }
       if (accounts.length || positions.length || snapshots.length || bills.length || transactions.length) {
+        // Also apply live WMT& futures price from fin_quotes_cache (e.g. synced by Google Sheets IMPORTXML!)
+        const wmtQuote = quotes.find(q => String(q.symbol || "").toUpperCase() === "WMT&" && Number(q.price) > 5000);
+        if (wmtQuote) {
+          positions.forEach(p => {
+            if (!p.manual_price && p.market === "FUTURES" && String(p.quote_symbol || p.symbol || "").toUpperCase().includes("WMT")) {
+              p.last_price = Number(wmtQuote.price);
+              p.meta = Object.assign({}, p.meta, { quote_source: wmtQuote.source || "yahoo_tw_sheet" });
+            }
+          });
+        }
         W.accounts = accounts;
         W.positions = positions;
         W.transactions = transactions;
@@ -633,9 +642,24 @@
     return Number((n <= 2 ? n * 100 : n).toFixed(4));
   }
 
+  function calcFuturesFloatBreakdown(p) {
+    const mult = Number(p.multiplier) || 50;
+    const curPx = Number(p.last_price) || 0;
+    const ns = normSym(p.symbol);
+    const openLots = W.transactions.filter(tx => tx.tx_type === "tw_futures" && isTxOpen(tx) && normSym(tx.symbol) === ns);
+    const lotShares = openLots.reduce((s, x) => s + (Number(x.shares) || 0), 0);
+    // 若未平倉逐筆明細口數與倉位口數一致，直接逐筆計算 Σ (現價 − 買入價) × 口數 × 50！
+    if (openLots.length > 0 && Math.abs(lotShares - Number(p.shares || 0)) < 0.01) {
+      const floatTwd = openLots.reduce((s, x) => s + (curPx - Number(x.price || 0)) * Number(x.shares || 0) * mult, 0);
+      return { floatTwd, mode: "lots", lots: openLots, lotShares, mult };
+    }
+    const floatTwd = (curPx - Number(p.avg_cost || 0)) * Number(p.shares || 0) * mult;
+    return { floatTwd, mode: "avg", lots: openLots, lotShares, mult };
+  }
+
   function posValueNative(p) {
     if (p.market === "FUTURES") {
-      return (Number(p.last_price) - Number(p.avg_cost)) * Number(p.shares) * (Number(p.multiplier) || 50);
+      return calcFuturesFloatBreakdown(p).floatTwd;
     }
     if (p.market === "BOND") {
       const cleanVal = Number(p.shares) * bondQuoteFactor(p.last_price) * (Number(p.multiplier) || 1);
@@ -1046,9 +1070,10 @@
     const activeSyms = [...new Set([...posSyms, "VOO", "QQQM", "SOXQ", "0050.TW"])];
     CV.toast(`正在透過雲端抓 ${activeSyms.length} 檔報價與${bankLabel}即期買入匯率...`);
     try {
-      // Step 1: If preferred bank is E.SUN & Apps Script Web App URL is set, trigger live Google Sheets IMPORTHTML sync first!
+      // Step 1: If preferred bank is E.SUN & Apps Script Web App URL is set, trigger live Google Sheets IMPORTHTML + WMT& IMPORTXML sync first!
       let sheetFxMap = null;
       let sheetFxTime = "";
+      let sheetWmtPrice = 0;
       if (pref.bank !== "bot" && backupCfg && backupCfg.url) {
         try {
           const sRes = await fetch(backupCfg.url, {
@@ -1057,28 +1082,33 @@
             body: JSON.stringify({ action: "sync_esun_fx", pin: backupCfg.pin || "" })
           });
           const sJson = await sRes.json();
-          if (sJson && sJson.ok && sJson.fx && sJson.fx.USD) {
-            sheetFxMap = sJson.fx;
-            sheetFxTime = new Date().toISOString();
+          if (sJson && sJson.ok) {
+            if (sJson.fx && sJson.fx.USD) {
+              sheetFxMap = sJson.fx;
+              sheetFxTime = new Date().toISOString();
+            }
+            if (Number(sJson.wmt_price) > 5000) sheetWmtPrice = Number(sJson.wmt_price);
           }
         } catch (e) { console.warn("Apps Script E.SUN sync skipped:", e); }
       }
 
-      // Step 2: Also check fin_quotes_cache for fresh FX:ESUN:* synced by hourly Apps Script trigger
-      if (pref.bank !== "bot" && !sheetFxMap) {
+      // Step 2: Also check fin_quotes_cache for fresh FX:ESUN:* & WMT& synced by hourly Apps Script trigger
+      if (pref.bank !== "bot" && (!sheetFxMap || !sheetWmtPrice)) {
         try {
-          const { data: esunRows } = await sb.from("fin_quotes_cache").select("*").like("symbol", "FX:ESUN:%");
-          if (Array.isArray(esunRows) && esunRows.length) {
+          const { data: sheetRows } = await sb.from("fin_quotes_cache").select("*").or("symbol.like.FX:ESUN:%,symbol.eq.WMT&");
+          if (Array.isArray(sheetRows) && sheetRows.length) {
             const tmp = {};
             let maxTs = "";
-            esunRows.forEach(r => {
-              const c = String(r.symbol).slice(8);
-              if (Number(r.price) > 0) {
-                tmp[c] = { spot_buy: Number(r.price), source: "esun_sheet" };
+            sheetRows.forEach(r => {
+              const sym = String(r.symbol || "");
+              if (sym.startsWith("FX:ESUN:") && Number(r.price) > 0) {
+                tmp[sym.slice(8)] = { spot_buy: Number(r.price), source: "esun_sheet" };
                 if (r.updated_at && (!maxTs || r.updated_at > maxTs)) maxTs = r.updated_at;
+              } else if (sym.toUpperCase() === "WMT&" && Number(r.price) > 5000 && !sheetWmtPrice) {
+                sheetWmtPrice = Number(r.price);
               }
             });
-            if (tmp.USD) { sheetFxMap = tmp; sheetFxTime = maxTs || new Date().toISOString(); }
+            if (!sheetFxMap && tmp.USD) { sheetFxMap = tmp; sheetFxTime = maxTs || new Date().toISOString(); }
           }
         } catch (e) {}
       }
@@ -1114,6 +1144,9 @@
       }
 
       const quotes = data.quotes || {};
+      if (sheetWmtPrice > 5000 && (!quotes["WMT&"] || Number(quotes["WMT&"].price) <= 0)) {
+        quotes["WMT&"] = { symbol: "WMT&", price: sheetWmtPrice, prev_close: sheetWmtPrice, change_pct: 0, currency: "TWD", source: "yahoo_tw_sheet" };
+      }
       const updatedPos = [];
       const cacheRows = [];
       W.positions.forEach(p => {
@@ -1379,25 +1412,70 @@
 
     let bodyHtml = "";
     if (assetsSub === "positions") {
+      // Investment & Pension Breakdown Card (債券 / 福儲 / 台股 / 期貨 / 美股 / 3家ETF — 同試算表綜覽!)
+      const pensionAcct = W.accounts.find(a => a.acct_type === "pension");
+      const marginAcct = W.accounts.find(a => a.meta && a.meta.is_futures_margin);
+      const invBuckets = [
+        { icon: "🇺🇸", label: "債券(嘉信)",     twd: t.usBondTwd,                    sub: `USD ${CV.fmt(t.usBondUsd)}（含即時內含息）`, filter: "BOND" },
+        { icon: "🏢", label: "Google福儲帳戶", twd: t.pensionTwd,                   sub: "公司福儲提撥帳戶", acctEditId: pensionAcct ? pensionAcct.id : "" },
+        { icon: "🇹🇼", label: "股票(TPE)",      twd: t.twStockTwd,                   sub: "台股現股市值", filter: "TW" },
+        { icon: "📉", label: "期貨(TPE)",      twd: t.futuresMargin + t.futFloatTwd, sub: `保證金 NT$${CV.fmt(t.futuresMargin)} ${t.futFloatTwd >= 0 ? "+" : "−"} 浮動 NT$${CV.fmt(Math.abs(t.futFloatTwd))}`, filter: "FUTURES", acctEditId: marginAcct ? marginAcct.id : "" },
+        { icon: "🇺🇸", label: "股票(嘉信)",     twd: t.usSchwabStockTwd,             sub: "美股個股（嘉信）", filter: "US" },
+        { icon: "📈", label: "ETF(嘉信)",      twd: t.usSchwabEtfTwd,               sub: "美股 ETF（嘉信）", filter: "US" },
+        { icon: "🌍", label: "ETF(盈透)",      twd: t.ibkrEtfTwd,                   sub: "愛爾蘭 ETF（IBKR）", filter: "UK_ETF" },
+        { icon: "🏛️", label: "ETF(HSBC)",      twd: t.hsbcEtfTwd,                   sub: "美股 ETF（匯豐）", filter: "US" }
+      ];
+      const invWithPensionTot = t.investTotalTwd + t.pensionTwd;
+      const invSummaryHtml = `
+        <div class="card">
+          <div class="sec-title">
+            <span>📊 投資＆福儲分項總覽（同試算表綜覽）</span>
+            <span class="badge badge-emerald">NT$ ${CV.fmt(invWithPensionTot)}</span>
+          </div>
+          ${invBuckets.map(b => {
+            const pct = invWithPensionTot > 0 ? ((b.twd / invWithPensionTot) * 100).toFixed(1) : "0.0";
+            return `
+              <div class="tl-row" style="padding:5px 0;font-size:12.5px;align-items:center;">
+                <div style="min-width:0;flex:1;cursor:${b.filter ? "pointer" : "default"};" ${b.filter ? `data-pm="${b.filter}"` : ""}>
+                  <div><b>${b.icon} ${b.label}</b></div>
+                  <div class="small-muted" style="font-size:10.5px;">${b.sub}</div>
+                </div>
+                <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
+                  <div style="text-align:right;">
+                    <b class="w-amt" style="color:${b.twd < 0 ? "var(--rose)" : "var(--ink)"};">NT$ ${CV.fmt(b.twd)}</b>
+                    <div class="small-muted" style="font-size:10px;">${pct}%</div>
+                  </div>
+                  ${b.acctEditId ? `<button type="button" class="mini-btn" data-quick-acct-bal="${b.acctEditId}" style="padding:2px 6px;font-size:10.5px;" title="修改餘額">✏️</button>` : ""}
+                </div>
+              </div>`;
+          }).join("")}
+        </div>`;
+
       const openFuts = W.positions.filter(p => p.market === "FUTURES" && Number(p.shares) !== 0);
       let futHtml = "";
       if (openFuts.length) {
+        const f0 = openFuts[0];
+        const fb = calcFuturesFloatBreakdown(f0);
         const totalLots = openFuts.reduce((s, p) => s + Number(p.shares || 0), 0);
-        const maintPerLot = (openFuts[0].meta && Number(openFuts[0].meta.maint_per_lot)) || 134500;
+        const maintPerLot = (f0.meta && Number(f0.meta.maint_per_lot)) || 134500;
         const totalMaint = Math.abs(totalLots) * maintPerLot;
         const marginEq = t.futuresMargin + t.futFloatTwd;
-        const curPrice = Number(openFuts[0].last_price) || Number(openFuts[0].avg_cost);
-        const liqPrice = totalLots !== 0 ? Math.round(curPrice - ((marginEq - totalMaint) / (totalLots * 50))) : 0;
+        const curPrice = Number(f0.last_price) || Number(f0.avg_cost);
+        const liqPrice = totalLots !== 0 ? Math.round(curPrice - ((marginEq - totalMaint) / (totalLots * fb.mult))) : 0;
         const maintRatio = totalMaint > 0 ? Math.round((marginEq / totalMaint) * 100) : 0;
+        const qSrc = (f0.meta && f0.meta.quote_source === "yahoo_tw_sheet") ? "試算表 IMPORTXML" : ((f0.meta && f0.meta.quote_source) || "手動/快取");
         futHtml = `
           <div class="card" style="border-left:4px solid ${maintRatio < 150 ? "var(--rose)" : "var(--gold)"};">
             <div class="sec-title" style="margin-bottom:4px;">
-              <span>📉 台指期貨風險監控（共 ${totalLots} 口）</span>
-              <span class="badge ${maintRatio < 150 ? "badge-rose" : "badge-emerald"}">權益維持率 ${maintRatio}%</span>
+              <span>📉 期貨風險＆未沖銷浮動損益（${CV.esc(f0.symbol)}・${totalLots} 口）</span>
+              <span class="badge ${maintRatio < 150 ? "badge-rose" : "badge-emerald"}">維持率 ${maintRatio}%</span>
+            </div>
+            <div class="small-muted" style="margin-bottom:6px;">
+              現價 <b>${CV.fmt(curPrice)}</b>（${CV.esc(qSrc)}）｜未沖銷損益：<b style="color:${t.futFloatTwd >= 0 ? "var(--emerald)" : "var(--rose)"};">${t.futFloatTwd >= 0 ? "+" : ""}NT$ ${CV.fmt(t.futFloatTwd)}</b>（${fb.mode === "lots" ? `逐筆 ${fb.lots.length} 筆合計 ×${fb.mult}` : `均價 ${CV.fmt(f0.avg_cost)} × ${totalLots}口 × ${fb.mult}`}）
             </div>
             <div class="roi-grid" style="margin:6px 0 0;">
-              <div class="roi-box"><small>保證金＋浮動</small><b>NT$ ${CV.fmt(marginEq)}</b></div>
-              <div class="roi-box"><small>維持保證金</small><b>NT$ ${CV.fmt(totalMaint)}</b></div>
+              <div class="roi-box"><small>期貨權益<br>(保證金＋浮動)</small><b class="w-amt">NT$ ${CV.fmt(marginEq)}</b></div>
+              <div class="roi-box"><small>維持保證金<br>(${totalLots}口)</small><b>NT$ ${CV.fmt(totalMaint)}</b></div>
               <div class="roi-box"><small>預估強平價</small><b style="color:var(--rose);">${CV.fmt(liqPrice)}</b></div>
             </div>
           </div>`;
@@ -1412,6 +1490,7 @@
       const thirdPartyCnt = W.positions.filter(p => isThirdPartyPos(p) && Number(p.shares) !== 0).length;
 
       bodyHtml = `
+        ${invSummaryHtml}
         ${futHtml}
         <div class="card" style="padding:11px 13px;">
           <div style="display:flex;gap:6px;margin-bottom:8px;">
@@ -1985,6 +2064,17 @@
     }));
 
     mount.querySelectorAll("[data-ea-edit]").forEach(b => b.addEventListener("click", () => { editingAcctId = b.dataset.eaEdit; renderAssets(); }));
+    mount.querySelectorAll("[data-quick-acct-bal]").forEach(b => b.addEventListener("click", async () => {
+      const a = W.accounts.find(x => x.id === b.dataset.quickAcctBal);
+      if (!a) return;
+      const ans = prompt(`修改「${a.name}」最新餘額 (${a.currency})：`, String(a.balance || 0));
+      if (ans === null) return;
+      const val = parseFloat(ans.replace(/,/g, ""));
+      if (!Number.isFinite(val)) { CV.toast("請輸入有效數字"); return; }
+      await upsertRow("fin_accounts", "accounts", Object.assign({}, a, { balance: val }));
+      CV.renderAll();
+      CV.toast(`已更新「${a.name}」餘額為 ${a.currency} ${CV.fmt(val)} ✓`);
+    }));
     mount.querySelectorAll("[data-ea-cancel]").forEach(b => b.addEventListener("click", () => { editingAcctId = null; renderAssets(); }));
     mount.querySelectorAll("[data-ea-save]").forEach(b => b.addEventListener("click", async () => {
       const a = W.accounts.find(x => x.id === b.dataset.eaSave);
