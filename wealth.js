@@ -957,6 +957,45 @@
     return out;
   }
 
+  // ---- Smart Effective Loan Balance (Prevents double-counting next-month principal already included in 2-month bills!) ----
+  function hasUnpaidLoanBillInMonth(ym, acctType) {
+    const kw = acctType === "mortgage" ? /房貸/ : /信貸/;
+    return W.bills.some(b => b.ym === ym && Number(b.unpaid_amount) > 0 && kw.test(`${b.bank || ""} ${b.card_name || ""}`));
+  }
+
+  function getEffectiveLoanInfo(acct, ym, nextYm) {
+    const rawBal = Number(acct.balance || 0);
+    if (acct.acct_type !== "mortgage" && acct.acct_type !== "loan") {
+      return { effectiveBal: rawBal, deductedPrin: 0, targetYm: ym, note: "" };
+    }
+    const sched = Array.isArray(acct.meta && acct.meta.amortization_schedule) ? acct.meta.amortization_schedule : [];
+    const curRow = sched.find(r => r.ym === ym);
+    const nextRow = sched.find(r => r.ym === nextYm);
+    const nextBilled = hasUnpaidLoanBillInMonth(nextYm, acct.acct_type);
+
+    if (nextBilled && nextRow) {
+      const nextRem = Number(nextRow.remaining) || 0;
+      const nextPrin = Number(nextRow.principal) || 0;
+      // 若帳面餘額仍停在「本月(ym)還完後」而尚未扣除已計入帳單的「次月(nextYm)本金」，自動扣除次月本金防重複計負債！
+      if (rawBal > nextRem + Math.max(50, nextPrin * 0.5)) {
+        const ded = Math.min(nextPrin, Math.max(0, rawBal - nextRem));
+        return {
+          effectiveBal: Math.max(0, rawBal - ded),
+          deductedPrin: Math.round(ded),
+          targetYm: nextYm,
+          note: `已自動扣除已計入 ${nextYm} 帳單之本金 NT$${CV.fmt(ded)}（防重複計負債）`
+        };
+      }
+      return {
+        effectiveBal: rawBal,
+        deductedPrin: 0,
+        targetYm: nextYm,
+        note: `已反映扣除 ${nextYm} 帳單本金後餘額`
+      };
+    }
+    return { effectiveBal: rawBal, deductedPrin: 0, targetYm: ym, note: "" };
+  }
+
   // ---- Balance Sheet Totals (Matches 綜覽: Current + Next Month Bills & Standalone 信貸!) ----
   function computeTotals() {
     const ym = CV.getUi().ym;
@@ -967,12 +1006,16 @@
     let fixedDebt = 0, loanDebt = 0, otherDebt = 0;
     W.accounts.forEach(a => {
       if (staleCdIds.has(a.id)) return; // Auto-exclude CDs already closed in 交易配息!
-      const twd = Number(a.balance || 0) * fxRate(a.currency);
       if (DEBT_TYPES.has(a.acct_type)) {
+        const effBal = (a.acct_type === "mortgage" || a.acct_type === "loan")
+          ? getEffectiveLoanInfo(a, ym, nextYm).effectiveBal
+          : Number(a.balance || 0);
+        const twd = effBal * fxRate(a.currency);
         if (a.acct_type === "mortgage") fixedDebt += twd;
         else if (a.acct_type === "loan") loanDebt += twd;
         else otherDebt += twd;
       } else {
+        const twd = Number(a.balance || 0) * fxRate(a.currency);
         if (a.acct_type === "property") fixedAssets += twd;
         else if (a.acct_type === "pension") pensionTwd += twd;
         else if (a.meta && a.meta.is_futures_margin) futuresMargin += twd;
@@ -1667,7 +1710,11 @@
         </div>`;
     } else if (assetsSub === "accounts") {
       const renderAcctRow = a => {
-        const twd = Number(a.balance || 0) * fxRate(a.currency);
+        const effLoan = (a.acct_type === "mortgage" || a.acct_type === "loan")
+          ? getEffectiveLoanInfo(a, t.ym, t.nextYm)
+          : null;
+        const displayBal = effLoan ? effLoan.effectiveBal : Number(a.balance || 0);
+        const twd = displayBal * fxRate(a.currency);
         const m = a.meta || {};
         if (editingAcctId === a.id) {
           return `
@@ -1751,6 +1798,7 @@
             const previewRows = upcoming.slice(0, 12);
             const curRow = sched.find(r => r.ym === curYm);
             extraHtml = `
+              ${effLoan && effLoan.note ? `<div style="font-size:11px;margin-top:2px;color:${effLoan.deductedPrin > 0 ? "var(--emerald)" : "var(--muted)"};font-weight:700;">🛡️ ${effLoan.note}</div>` : ""}
               ${curRow ? `<div style="font-size:11px;margin-top:2px;color:var(--primary);font-weight:700;">📅 ${curYm}（第 ${curRow.period} 期）：還本 NT$${CV.fmt(curRow.principal)} ＋ 利息 NT$${CV.fmt(curRow.interest)} ＝ NT$${CV.fmt(curRow.payment)}</div>` : ""}
               <details style="margin-top:6px;background:var(--surface-soft);padding:6px 8px;border-radius:9px;">
                 <summary style="font-size:11.5px;color:var(--primary);">📋 本息攤還明細表（剩餘 ${upcoming.length} 期／共 ${sched.length} 期・顯示未來 12 期）</summary>
@@ -1797,7 +1845,12 @@
           if (g.id === "cash" && acctHideZeroCash && Number(a.balance || 0) === 0) { hiddenZeroCnt++; return false; }
           return true;
         });
-        let grpSum = allItems.reduce((s, a) => s + Number(a.balance || 0) * fxRate(a.currency), 0);
+        let grpSum = allItems.reduce((s, a) => {
+          const bal = (a.acct_type === "mortgage" || a.acct_type === "loan")
+            ? getEffectiveLoanInfo(a, t.ym, t.nextYm).effectiveBal
+            : Number(a.balance || 0);
+          return s + bal * fxRate(a.currency);
+        }, 0);
         if (g.id === "debt") grpSum += t.unpaidBills;
         const isOpen = !!acctGroupOpen[g.id];
         const totalTxOfType = g.txLink ? W.transactions.filter(x => x.tx_type === g.txLink).length : 0;
@@ -2630,9 +2683,14 @@
 
       const syncBal = document.getElementById("loanSyncBalChk") && document.getElementById("loanSyncBalChk").checked;
       if (syncBal) {
+        const nextYm = nextYmOf(ym);
         for (const { acct, entry } of sched.items) {
-          if (Number(entry.remaining) > 0) {
-            await upsertRow("fin_accounts", "accounts", Object.assign({}, acct, { balance: Number(entry.remaining) }));
+          // 若次月帳單已把該筆房／信貸計入近兩期卡費，剩餘本金應同步至「扣完次月本金後」的餘額，避免重複計負債！
+          const fullSched = Array.isArray(acct.meta && acct.meta.amortization_schedule) ? acct.meta.amortization_schedule : [];
+          const nextEntry = hasUnpaidLoanBillInMonth(nextYm, acct.acct_type) ? fullSched.find(r => r.ym === nextYm) : null;
+          const targetRem = nextEntry && Number(nextEntry.remaining) > 0 ? Number(nextEntry.remaining) : Number(entry.remaining);
+          if (targetRem > 0) {
+            await upsertRow("fin_accounts", "accounts", Object.assign({}, acct, { balance: targetRem }));
           }
         }
       }
