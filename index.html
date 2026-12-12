@@ -434,16 +434,41 @@
       background: color-mix(in srgb, var(--surface) 95%, transparent);
       backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
       border-top: 1px solid var(--border);
-      display: grid; grid-template-columns: repeat(5, 1fr);
-      padding: 6px 4px calc(8px + env(safe-area-inset-bottom)); gap: 2px; z-index: 40;
+      display: grid; grid-template-columns: repeat(6, 1fr);
+      padding: 6px 3px calc(8px + env(safe-area-inset-bottom)); gap: 2px; z-index: 40;
     }
     .nav-btn {
       border: none; background: transparent; color: var(--muted);
       display: flex; flex-direction: column; align-items: center; gap: 2px;
-      padding: 6px 2px; border-radius: 12px; cursor: pointer; font-family: inherit; font-size: 11px; font-weight: 700;
+      padding: 5px 1px; border-radius: 11px; cursor: pointer; font-family: inherit; font-size: 10.5px; font-weight: 700;
     }
-    .nav-btn .ic { font-size: 18px; line-height: 1.1; }
+    .nav-btn .ic { font-size: 17px; line-height: 1.1; }
     .nav-btn.active { color: var(--primary); background: var(--primary-soft); }
+
+    /* Bookkeeping Tab: 4-Col Category Grid + Calculator Keypad */
+    .bk-cat-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 7px; }
+    .bk-cat-btn {
+      border: 1px solid var(--border); background: var(--surface-soft); color: var(--ink);
+      border-radius: 12px; padding: 8px 4px; display: flex; flex-direction: column; align-items: center; gap: 3px;
+      cursor: pointer; font-family: inherit; font-size: 11px; font-weight: 700; transition: all 0.14s;
+    }
+    .bk-cat-btn .bk-ic { font-size: 20px; line-height: 1.15; }
+    .bk-cat-btn.active { background: var(--primary-soft); border-color: var(--primary); color: var(--primary); box-shadow: 0 0 0 1.5px var(--primary) inset; }
+    .bk-calc-display {
+      background: var(--surface-soft); border: 1.5px solid var(--border); border-radius: 13px;
+      padding: 9px 12px; display: flex; justify-content: space-between; align-items: center; gap: 8px;
+      cursor: pointer; margin-bottom: 8px;
+    }
+    .bk-calc-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin-bottom: 10px; }
+    .bk-key {
+      border: 1px solid var(--border); background: var(--surface-soft); color: var(--ink);
+      border-radius: 11px; padding: 11px 0; font-family: inherit; font-size: 16px; font-weight: 800;
+      cursor: pointer; text-align: center; user-select: none;
+    }
+    .bk-key:active { transform: scale(0.96); }
+    .bk-key.op { background: var(--primary-soft); color: var(--primary); }
+    .bk-key.eq { background: var(--primary); color: #fff; border-color: var(--primary); }
+    .bk-key.clr { background: var(--rose-soft); color: var(--rose); }
 
     /* Modal & Toast */
     .modal-bg {
@@ -587,6 +612,11 @@
     <!-- View 1: Overview Dashboard (Assets/Liabilities Summary + Bill Reminders, powered by wealth.js) -->
     <main id="view-overview" class="view active">
       <div id="ovWealthMount"></div>
+    </main>
+
+    <!-- View 2: Bookkeeping Ledger (Powered by wealth.js, linked to Monthly PnL & Credit Card Caps!) -->
+    <main id="view-bookkeeping" class="view">
+      <div id="bookkeepingMount"></div>
     </main>
 
     <!-- View: Assets & Investments (Powered by wealth.js) -->
@@ -952,9 +982,10 @@
       </div>
     </main>
 
-    <!-- Bottom Nav (5 Tabs) -->
+    <!-- Bottom Nav (6 Tabs) -->
     <nav class="bottom-nav" aria-label="主導覽列">
       <button type="button" class="nav-btn active" data-tab="overview"><span class="ic">📊</span>總覽</button>
+      <button type="button" class="nav-btn" data-tab="bookkeeping"><span class="ic">📒</span>記帳</button>
       <button type="button" class="nav-btn" data-tab="assets"><span class="ic">💰</span>資產</button>
       <button type="button" class="nav-btn" data-tab="pnl"><span class="ic">📅</span>月損益</button>
       <button type="button" class="nav-btn" data-tab="cards"><span class="ic">💳</span>信用卡</button>
@@ -1704,8 +1735,10 @@
           anniversary_md: c.anniversary_md !== undefined ? c.anniversary_md : (loc.anniversary_md || "")
         });
       });
-      store = { cards: mergedCards, benefits: bRes.data || [], logs: lRes.data || [] };
-      saveStore();
+      if (mergedCards.length || !store.cards.length) {
+        store = { cards: mergedCards, benefits: bRes.data || [], logs: lRes.data || [] };
+        saveStore();
+      }
     }
 
     async function cloudPushAll() {
@@ -3558,6 +3591,7 @@
       getFx: () => fxRates,
       setFx: (map) => { Object.assign(fxRates, map); saveFx(); },
       getTravelUrl: () => travelHubUrl,
+      upsertLog, deleteLog, SCENE_TREE, expandTags,
       esc, fmt, uuid, localToday, localYm, toast, renderAll, switchTab, setWalletSub
     };
 
