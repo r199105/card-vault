@@ -179,6 +179,7 @@
   let pnlYearFilter = "all";
   let annualViewYear = "2026";
   let cfBucketFilter = "all";
+  let cfMonthFilter = "all";
   let cfDirFilter = "all"; // all | in | out
   let cfSearchQ = "";
   let cfMode = "transfer"; // transfer | single
@@ -492,6 +493,29 @@
     out.tw_futures_twd = Math.round(out.tw_futures_twd);
     out.pension_twd = Math.round(out.pension_twd);
     return out;
+  }
+
+  function sumMonthBookkeeping(ym) {
+    const inc = { salary: 0, pension_match: 0, rsu: 0, int_cash: 0, int_twd_cd: 0, int_fx_cd: 0, int_twd_ins: 0, int_fx_ins: 0, int_card: 0 };
+    const exp = { withholding: 0, living: 0, travel: 0, tax: 0, insurance: 0, mortgage_int: 0, mortgage_prin: 0, loan_int: 0, loan_prin: 0 };
+    let incCnt = 0, expCnt = 0;
+    W.transactions.forEach(tx => {
+      if ((tx.tx_type !== "income" && tx.tx_type !== "expense") || !(tx.tx_date || "").startsWith(ym)) return;
+      const amt = Number(tx.amount) || 0;
+      if (tx.tx_type === "income") {
+        incCnt++;
+        const k = INC_CATS.some(c => c.key === tx.symbol) ? tx.symbol : "int_card";
+        inc[k] = Math.round((inc[k] || 0) + amt);
+      } else {
+        expCnt++;
+        const k = EXP_CATS.some(c => c.key === tx.symbol) ? tx.symbol : "living";
+        exp[k] = Math.round((exp[k] || 0) + amt);
+      }
+    });
+    const intSum = inc.int_cash + inc.int_twd_cd + inc.int_fx_cd + inc.int_twd_ins + inc.int_fx_ins;
+    const incTot = inc.salary + inc.pension_match + inc.rsu + intSum + inc.int_card;
+    const expTot = Object.values(exp).reduce((a, b) => a + b, 0);
+    return { inc, exp, intSum, incTot, expTot, incCnt, expCnt, count: incCnt + expCnt };
   }
 
   async function applyCashflowToSnapshot(ym, bucket, deltaAmt, deltaTwd) {
@@ -2746,6 +2770,50 @@
             ${sorted.some(s => s.is_forecast) ? `<button type="button" class="pill sub ${pnlYearFilter === "forecast" ? "active" : ""}" data-pyf="forecast">✨ 預估</button>` : ""}
             ${years.map(y => `<button type="button" class="pill sub ${pnlYearFilter === y ? "active" : ""}" data-pyf="${y}">${y}</button>`).join("")}
           </div>
+          ${list.length ? (() => {
+            let sumPnl = 0, sumInc = 0, sumExp = 0, sumSettle = 0;
+            list.forEach(s => {
+              const d = ensureSnapDetails(s);
+              const pnl = Number(s.invest_pnl_twd) || 0;
+              const salSum = (Number(d.inc.salary) || 0) + (Number(d.inc.pension_match) || 0) + (Number(d.inc.rsu) || 0);
+              const intSum = (Number(d.inc.int_cash) || 0) + (Number(d.inc.int_twd_cd) || 0) + (Number(d.inc.int_fx_cd) || 0) +
+                             (Number(d.inc.int_twd_ins) || 0) + (Number(d.inc.int_fx_ins) || 0) + (Number(d.inc.int_card) || 0);
+              const incDetailSum = salSum + intSum;
+              const mInc = incDetailSum > 0 ? incDetailSum : Math.round((Number(s.income_twd) || 0) - pnl);
+              const mExp = Number(s.expense_twd) || 0;
+              const lPrin = (Number(d.exp.mortgage_prin) || 0) + (Number(d.exp.loan_prin) || 0);
+              sumPnl += pnl;
+              sumInc += mInc;
+              sumExp += mExp;
+              sumSettle += Math.round(mInc - (mExp - lPrin) + pnl);
+            });
+            const fltLbl = pnlYearFilter === "all" ? "歷年合計" : (pnlYearFilter === "forecast" ? "✨ 預估合計" : `${pnlYearFilter} 年總損益`);
+            return `
+              <div style="background:var(--surface-soft);border:1px solid var(--border);border-radius:11px;padding:9px 10px;margin:4px 0 8px;">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:6px;">
+                  <span style="font-size:12px;font-weight:800;">📊 ${CV.esc(fltLbl)}（共 ${list.length} 個月）</span>
+                  <b class="w-amt" style="font-size:13.5px;color:${sumPnl >= 0 ? "var(--emerald)" : "var(--rose)"};">${sumPnl >= 0 ? "+" : ""}NT$ ${CV.fmt(sumPnl)}</b>
+                </div>
+                <div class="pnl-expand-stats" style="margin-bottom:0;">
+                  <div class="pnl-expand-stat">
+                    <small>💰 合計總收入</small>
+                    <b style="color:var(--emerald);">+NT$ ${CV.fmt(sumInc)}</b>
+                  </div>
+                  <div class="pnl-expand-stat">
+                    <small>💸 合計總支出</small>
+                    <b style="color:var(--rose);">-NT$ ${CV.fmt(sumExp)}</b>
+                  </div>
+                  <div class="pnl-expand-stat">
+                    <small>📈 合計投資損益</small>
+                    <b style="color:${sumPnl >= 0 ? "var(--emerald)" : "var(--rose)"};">${sumPnl >= 0 ? "+" : ""}NT$ ${CV.fmt(sumPnl)}</b>
+                  </div>
+                  <div class="pnl-expand-stat">
+                    <small>🏦 合計結算（含還本）</small>
+                    <b style="color:${sumSettle >= 0 ? "var(--primary)" : "var(--rose)"};">${sumSettle >= 0 ? "+" : ""}NT$ ${CV.fmt(sumSettle)}</b>
+                  </div>
+                </div>
+              </div>`;
+          })() : ""}
           ${list.length ? list.map(s => {
             const d = ensureSnapDetails(s);
             const invTwd = snapInvestTwd(s);
@@ -2775,7 +2843,7 @@
                     </div>
                   </div>
                   <div style="font-weight:800;margin-bottom:4px;">📊 各項投資當月損益 (NT$)</div>
-                  <div class="form-2" style="margin-bottom:6px;gap:3px 8px;">
+                  <div class="form-2" style="margin-bottom:8px;gap:3px 8px;">
                     <div>🇺🇸 美股：<b class="w-amt" style="color:${d.pnl.us_stock_twd >= 0 ? "var(--emerald)" : "var(--rose)"};">${d.pnl.us_stock_twd >= 0 ? "+" : ""}${CV.fmt(d.pnl.us_stock_twd)}</b></div>
                     <div>🏦 美債：<b class="w-amt" style="color:${d.pnl.us_bond_twd >= 0 ? "var(--emerald)" : "var(--rose)"};">${d.pnl.us_bond_twd >= 0 ? "+" : ""}${CV.fmt(d.pnl.us_bond_twd)}</b></div>
                     <div>🎁 RSU：<b class="w-amt" style="color:${d.pnl.rsu_twd >= 0 ? "var(--emerald)" : "var(--rose)"};">${d.pnl.rsu_twd >= 0 ? "+" : ""}${CV.fmt(d.pnl.rsu_twd)}</b></div>
@@ -2783,12 +2851,40 @@
                     <div>📉 期貨：<b class="w-amt" style="color:${d.pnl.tw_futures_twd >= 0 ? "var(--emerald)" : "var(--rose)"};">${d.pnl.tw_futures_twd >= 0 ? "+" : ""}${CV.fmt(d.pnl.tw_futures_twd)}</b></div>
                     <div>🏢 福儲：<b class="w-amt" style="color:${d.pnl.pension_twd >= 0 ? "var(--emerald)" : "var(--rose)"};">${d.pnl.pension_twd >= 0 ? "+" : ""}${CV.fmt(d.pnl.pension_twd)}</b></div>
                   </div>
-                  <div style="padding-top:5px;border-top:1px dashed var(--border);" class="form-2">
-                    <div>💰 月總收入：NT$${CV.fmt(s.income_twd)}</div>
-                    <div>💸 月總支出：NT$${CV.fmt(s.expense_twd)}</div>
-                    <div>🏦 月儲蓄(含本金)：NT$${CV.fmt(s.savings_twd)}</div>
-                    <div>💱 匯率：USD ${s.fx_usd}</div>
-                  </div>
+                  ${(() => {
+                    const salSum = (Number(d.inc.salary) || 0) + (Number(d.inc.pension_match) || 0) + (Number(d.inc.rsu) || 0);
+                    const intSum = (Number(d.inc.int_cash) || 0) + (Number(d.inc.int_twd_cd) || 0) + (Number(d.inc.int_fx_cd) || 0) +
+                                   (Number(d.inc.int_twd_ins) || 0) + (Number(d.inc.int_fx_ins) || 0) + (Number(d.inc.int_card) || 0);
+                    const incDetailSum = salSum + intSum;
+                    const monthIncOnly = incDetailSum > 0 ? incDetailSum : Math.round((Number(s.income_twd) || 0) - pnl);
+                    const monthExpTot = Number(s.expense_twd) || 0;
+                    const loanPrinSum = (Number(d.exp.mortgage_prin) || 0) + (Number(d.exp.loan_prin) || 0);
+                    const monthSettle = Math.round(monthIncOnly - (monthExpTot - loanPrinSum) + pnl);
+                    return `
+                    <div style="padding-top:7px;border-top:1px dashed var(--border);">
+                      <div class="pnl-expand-stats" style="margin-bottom:5px;">
+                        <div class="pnl-expand-stat">
+                          <small>💰 月總收入（所有收入）</small>
+                          <b style="color:var(--emerald);">+NT$ ${CV.fmt(monthIncOnly)}</b>
+                        </div>
+                        <div class="pnl-expand-stat">
+                          <small>💸 月總支出（所有支出）</small>
+                          <b style="color:var(--rose);">-NT$ ${CV.fmt(monthExpTot)}</b>
+                          ${loanPrinSum > 0 ? `<div class="small-muted" style="font-size:9.5px;margin-top:1px;">含房信貸還本 NT$${CV.fmt(loanPrinSum)}</div>` : ""}
+                        </div>
+                        <div class="pnl-expand-stat">
+                          <small>📈 投資損益（當月投資）</small>
+                          <b style="color:${pnl >= 0 ? "var(--emerald)" : "var(--rose)"};">${pnl >= 0 ? "+" : ""}NT$ ${CV.fmt(pnl)}</b>
+                        </div>
+                        <div class="pnl-expand-stat">
+                          <small>🏦 當月結算（還本計入儲蓄）</small>
+                          <b style="color:${monthSettle >= 0 ? "var(--primary)" : "var(--rose)"};">${monthSettle >= 0 ? "+" : ""}NT$ ${CV.fmt(monthSettle)}</b>
+                          <div class="small-muted" style="font-size:9.5px;margin-top:1px;">收 − (支−還本) ＋ 投資</div>
+                        </div>
+                      </div>
+                      <div class="small-muted" style="font-size:11px;">💱 結算匯率：USD ${s.fx_usd}</div>
+                    </div>`;
+                  })()}
                   <div style="display:flex;justify-content:flex-end;gap:6px;margin-top:7px;">
                     <button type="button" class="mini-btn" style="color:var(--primary);" data-snap-edit="${s.id}">✏️ 編輯此月（自動連動重算）</button>
                     <button type="button" class="mini-btn" style="color:var(--rose);" data-snap-del="${s.id}">✕ 刪除</button>
@@ -2953,7 +3049,15 @@
       const cfAll = W.transactions
         .filter(tx => tx.tx_type === "cashflow")
         .sort((a, b) => (b.tx_date || "").localeCompare(a.tx_date || ""));
+      const cfMonthMap = new Map();
+      cfAll.forEach(tx => {
+        const ymKey = (tx.tx_date || "").slice(0, 7);
+        if (ymKey) cfMonthMap.set(ymKey, (cfMonthMap.get(ymKey) || 0) + 1);
+      });
+      const cfMonths = Array.from(cfMonthMap.entries()).sort((a, b) => b[0].localeCompare(a[0]));
+      if (cfMonthFilter !== "all" && !cfMonthMap.has(cfMonthFilter)) cfMonthFilter = "all";
       const cfList = cfAll.filter(tx => {
+        if (cfMonthFilter !== "all" && !(tx.tx_date || "").startsWith(cfMonthFilter)) return false;
         if (cfBucketFilter !== "all" && tx.symbol !== cfBucketFilter && !(tx.meta && tx.meta.bucket === cfBucketFilter)) return false;
         const amt = Number(tx.amount) || 0;
         if (cfDirFilter === "in" && amt < 0) return false;
@@ -3018,9 +3122,13 @@
           </button>
           ${foldPref.cfList ? `
             <div style="margin-top:9px;padding-top:9px;border-top:1px solid var(--border);">
-              <div style="display:flex;gap:5px;margin-bottom:6px;align-items:center;">
-                <input id="cfSearchInp" class="inp" type="search" value="${CV.esc(cfSearchQ)}" placeholder="🔍 搜尋項目 / 備註 / 日期 / 金額..." style="flex:1;padding:6px 9px;font-size:12px;" />
-                ${(cfSearchQ || cfBucketFilter !== "all" || cfDirFilter !== "all") ? `<button type="button" id="cfClearFiltBtn" class="mini-btn" style="color:var(--rose);">清除</button>` : ""}
+              <div style="display:flex;gap:5px;margin-bottom:6px;align-items:center;flex-wrap:wrap;">
+                <select id="cfMonthSel" class="sel" style="width:auto;min-width:126px;padding:6px 8px;font-size:12px;">
+                  <option value="all" ${cfMonthFilter === "all" ? "selected" : ""}>📅 全部月份 (${cfAll.length})</option>
+                  ${cfMonths.map(([mKey, cnt]) => `<option value="${CV.esc(mKey)}" ${cfMonthFilter === mKey ? "selected" : ""}>${CV.esc(mKey)} (${cnt}筆)</option>`).join("")}
+                </select>
+                <input id="cfSearchInp" class="inp" type="search" value="${CV.esc(cfSearchQ)}" placeholder="🔍 搜尋項目 / 備註 / 金額..." style="flex:1;min-width:130px;padding:6px 9px;font-size:12px;" />
+                ${(cfSearchQ || cfMonthFilter !== "all" || cfBucketFilter !== "all" || cfDirFilter !== "all") ? `<button type="button" id="cfClearFiltBtn" class="mini-btn" style="color:var(--rose);">清除</button>` : ""}
               </div>
               <div class="pill-bar" style="padding-bottom:5px;">
                 <button type="button" class="pill sub ${cfDirFilter === "all" ? "active" : ""}" data-cfdir="all">全部流向</button>
@@ -3389,6 +3497,8 @@
     }));
 
     mount.querySelectorAll("[data-cfdir]").forEach(b => b.addEventListener("click", () => { cfDirFilter = b.dataset.cfdir; renderPnl(); }));
+    const cfMonthSel = document.getElementById("cfMonthSel");
+    if (cfMonthSel) cfMonthSel.addEventListener("change", e => { cfMonthFilter = e.target.value; renderPnl(); });
     const cfS = document.getElementById("cfSearchInp");
     if (cfS) cfS.addEventListener("input", e => {
       cfSearchQ = e.target.value;
@@ -3398,7 +3508,7 @@
       if (el2) { el2.focus(); try { el2.setSelectionRange(pos, pos); } catch {} }
     });
     const cfClr = document.getElementById("cfClearFiltBtn");
-    if (cfClr) cfClr.addEventListener("click", () => { cfSearchQ = ""; cfBucketFilter = "all"; cfDirFilter = "all"; renderPnl(); });
+    if (cfClr) cfClr.addEventListener("click", () => { cfSearchQ = ""; cfMonthFilter = "all"; cfBucketFilter = "all"; cfDirFilter = "all"; renderPnl(); });
 
     mount.querySelectorAll("[data-cf-clone]").forEach(b => b.addEventListener("click", () => {
       const tx = W.transactions.find(x => x.id === b.dataset.cfClone);
@@ -4657,6 +4767,7 @@
     const initFx = Number(s.fx_usd) || fxRate("USD");
     const rsuUsdInit = Number(d.cf.rsu_usd) || (initFx > 0 && d.inc.rsu ? Number((d.inc.rsu / initFx).toFixed(2)) : 0);
     const monthCfPreview = sumMonthCashflows(s.ym);
+    const monthBkPreview = sumMonthBookkeeping(s.ym);
     document.getElementById("waTitle").textContent = `✏️ 編輯 ${s.ym} 月損益資料（支援美金＆手動改匯率）`;
     document.getElementById("waBody").innerHTML = `
       <div class="small-muted" style="margin-bottom:8px;">美股／美債／RSU 皆可直接填 <b>美金 (USD)</b>，調整匯率時自動連動換算台幣並重算 <b>${s.ym}</b> 與 <b>${nextYmOf(s.ym)}</b>！</div>
@@ -4704,15 +4815,24 @@
       </div>
       <details style="margin:6px 0 10px;background:var(--surface-soft);padding:8px;border-radius:10px;">
         <summary style="font-size:12px;">💵 展開編輯本月收入＆支出細項</summary>
-        <div class="form-2" style="margin-top:8px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-top:8px;margin-bottom:6px;flex-wrap:wrap;">
+          <span class="small-muted" style="font-size:11px;">可一鍵從「記帳中心」同步該月收支細項</span>
+          <button type="button" id="esPullBkBtn" class="mini-btn" style="background:var(--primary-soft);color:var(--primary);font-size:11px;padding:2px 8px;">📒 從記帳同步收支 (${monthBkPreview.count}筆)</button>
+        </div>
+        <div class="form-2" style="margin-top:4px;">
           <div><label class="lbl">稅前薪資 (TWD)</label><input id="esIncSal" class="inp" type="number" value="${d.inc.salary || 0}" /></div>
           <div><label class="lbl">RSU 收入 (TWD・連動上方USD)</label><input id="esIncRsu" class="inp" type="number" value="${d.inc.rsu || Math.round(rsuUsdInit * initFx)}" /></div>
           <div><label class="lbl">活存/定存/儲蓄險息</label><input id="esIncInt" class="inp" type="number" value="${(d.inc.int_cash || 0) + (d.inc.int_twd_cd || 0) + (d.inc.int_fx_cd || 0) + (d.inc.int_twd_ins || 0) + (d.inc.int_fx_ins || 0)}" /></div>
           <div><label class="lbl">信用卡/發票回饋</label><input id="esIncCard" class="inp" type="number" value="${d.inc.int_card || 0}" /></div>
           <div><label class="lbl">月花費（生活）</label><input id="esExpLiv" class="inp" type="number" value="${d.exp.living || 0}" /></div>
-          <div><label class="lbl">旅遊／稅費／保險</label><input id="esExpTax" class="inp" type="number" value="${(d.exp.travel || 0) + (d.exp.tax || 0) + (d.exp.insurance || 0)}" /></div>
-          <div><label class="lbl">房貸本金</label><input id="esExpMp" class="inp" type="number" value="${d.exp.mortgage_prin || 0}" /></div>
-          <div><label class="lbl">信貸本金</label><input id="esExpLp" class="inp" type="number" value="${d.exp.loan_prin || 0}" /></div>
+          <div><label class="lbl">旅遊支出</label><input id="esExpTrv" class="inp" type="number" value="${d.exp.travel || 0}" /></div>
+          <div><label class="lbl">稅費</label><input id="esExpTax" class="inp" type="number" value="${d.exp.tax || 0}" /></div>
+          <div><label class="lbl">保險費</label><input id="esExpIns" class="inp" type="number" value="${d.exp.insurance || 0}" /></div>
+          <div><label class="lbl">薪資預扣</label><input id="esExpWh" class="inp" type="number" value="${d.exp.withholding || 0}" /></div>
+          <div><label class="lbl">房貸利息</label><input id="esExpMi" class="inp" type="number" value="${d.exp.mortgage_int || 0}" /></div>
+          <div><label class="lbl">房貸本金（計入儲蓄）</label><input id="esExpMp" class="inp" type="number" value="${d.exp.mortgage_prin || 0}" /></div>
+          <div><label class="lbl">信貸利息</label><input id="esExpLi" class="inp" type="number" value="${d.exp.loan_int || 0}" /></div>
+          <div><label class="lbl">信貸本金（計入儲蓄）</label><input id="esExpLp" class="inp" type="number" value="${d.exp.loan_prin || 0}" /></div>
         </div>
       </details>
       <button id="esSaveBtn" type="button" class="primary-btn">💾 儲存並連鎖重算本月＆隔月損益</button>`;
@@ -4779,6 +4899,31 @@
       if (esRsuHint) esRsuHint.textContent = `≈ NT$ ${CV.fmt(rsuTwdVal)}（來自資金調度）`;
       CV.toast(`已同步 ${s.ym} 資金調度共 ${led.count} 筆（美股 $${CV.fmt(led.us_stock_usd)}・RSU $${CV.fmt(led.rsu_usd)}・期貨 NT$${CV.fmt(led.tw_futures_twd)}）✓`);
     });
+    const esPullBkBtn = document.getElementById("esPullBkBtn");
+    if (esPullBkBtn) esPullBkBtn.addEventListener("click", () => {
+      const bk = sumMonthBookkeeping(s.ym);
+      if (!bk.count) {
+        CV.toast(`「記帳中心」尚無 ${s.ym} 的收支紀錄`);
+        return;
+      }
+      if (bk.inc.salary > 0) document.getElementById("esIncSal").value = bk.inc.salary;
+      if (bk.inc.rsu > 0) document.getElementById("esIncRsu").value = bk.inc.rsu;
+      if (bk.inc.pension_match > 0) document.getElementById("esCfPen").value = bk.inc.pension_match;
+      if (bk.intSum > 0) document.getElementById("esIncInt").value = bk.intSum;
+      if (bk.inc.int_card > 0) document.getElementById("esIncCard").value = bk.inc.int_card;
+      if (bk.expCnt > 0) {
+        document.getElementById("esExpLiv").value = bk.exp.living;
+        document.getElementById("esExpTrv").value = bk.exp.travel;
+        document.getElementById("esExpTax").value = bk.exp.tax;
+        document.getElementById("esExpIns").value = bk.exp.insurance;
+        if (bk.exp.withholding > 0) document.getElementById("esExpWh").value = bk.exp.withholding;
+        if (bk.exp.mortgage_int > 0) document.getElementById("esExpMi").value = bk.exp.mortgage_int;
+        if (bk.exp.mortgage_prin > 0) document.getElementById("esExpMp").value = bk.exp.mortgage_prin;
+        if (bk.exp.loan_int > 0) document.getElementById("esExpLi").value = bk.exp.loan_int;
+        if (bk.exp.loan_prin > 0) document.getElementById("esExpLp").value = bk.exp.loan_prin;
+      }
+      CV.toast(`已同步 ${s.ym} 記帳共 ${bk.count} 筆（收入 NT$${CV.fmt(bk.incTot)}・支出 NT$${CV.fmt(bk.expTot)}）✓`);
+    });
 
     document.getElementById("esSaveBtn").addEventListener("click", async () => {
       s.us_stock_usd = parseFloat(document.getElementById("esUs").value) || 0;
@@ -4804,9 +4949,13 @@
       d.inc.int_twd_cd = 0; d.inc.int_fx_cd = 0; d.inc.int_twd_ins = 0; d.inc.int_fx_ins = 0;
       d.inc.int_card = parseFloat(document.getElementById("esIncCard").value) || 0;
       d.exp.living = parseFloat(document.getElementById("esExpLiv").value) || 0;
+      d.exp.travel = parseFloat(document.getElementById("esExpTrv").value) || 0;
       d.exp.tax = parseFloat(document.getElementById("esExpTax").value) || 0;
-      d.exp.travel = 0; d.exp.insurance = 0;
+      d.exp.insurance = parseFloat(document.getElementById("esExpIns").value) || 0;
+      d.exp.withholding = parseFloat(document.getElementById("esExpWh").value) || 0;
+      d.exp.mortgage_int = parseFloat(document.getElementById("esExpMi").value) || 0;
       d.exp.mortgage_prin = parseFloat(document.getElementById("esExpMp").value) || 0;
+      d.exp.loan_int = parseFloat(document.getElementById("esExpLi").value) || 0;
       d.exp.loan_prin = parseFloat(document.getElementById("esExpLp").value) || 0;
 
       await recalcAllSnapshots(true, new Set([s.ym, nextYmOf(s.ym)]));
