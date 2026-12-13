@@ -1,4 +1,4 @@
-const CACHE_NAME = "card-vault-v28";
+const CACHE_NAME = "card-vault-v29";
 const APP_SHELL = [
   "./",
   "./index.html",

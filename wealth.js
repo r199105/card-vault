@@ -759,7 +759,7 @@
   }
 
   function isTxOpen(tx) {
-    if (["dividend", "ipo", "cashflow", "income", "expense", "transfer", "bk_recurring"].includes(tx.tx_type)) return false;
+    if (["dividend", "ipo", "cashflow", "income", "expense", "transfer", "bk_recurring", "rsu_grant"].includes(tx.tx_type)) return false;
     return !tx.sell_date;
   }
 
@@ -897,7 +897,7 @@
         irr = computeXirr([{ date: tx.tx_date, amount: -costNative }, { date: endDate, amount: valNative }]);
       }
       cfsTwd = (costNative > 0 && valNative > 0) ? [{ date: tx.tx_date, amount: -costTwd }, { date: endDate, amount: costTwd + pnlTwd }] : [];
-    } else if (["dividend", "ipo", "cashflow", "income", "expense", "transfer", "bk_recurring"].includes(tx.tx_type)) {
+    } else if (["dividend", "ipo", "cashflow", "income", "expense", "transfer", "bk_recurring", "rsu_grant"].includes(tx.tx_type)) {
       pnlNative = tx.tx_type === "dividend" ? (div || costNative) : (tx.tx_type === "ipo" ? (Number(tx.realized_pnl) || 0) : 0);
       pnlTwd = pnlNative * fx;
       valNative = costNative;
@@ -929,7 +929,7 @@
   function getPositionLots(pos) {
     const ns = normSym(pos.symbol);
     const matching = W.transactions.filter(tx => {
-      if (["dividend", "ipo", "cashflow", "income", "expense", "transfer", "bk_recurring"].includes(tx.tx_type)) return false;
+      if (["dividend", "ipo", "cashflow", "income", "expense", "transfer", "bk_recurring", "rsu_grant"].includes(tx.tx_type)) return false;
       if (pos.market === "BOND") {
         if (tx.tx_type !== "bond") return false;
         if (tx.name !== pos.name || tx.broker !== pos.broker) return false;
@@ -2050,7 +2050,7 @@
     } else {
       // Transactions + Open/Closed Filter + Full Edit + Bond Coupon + XIRR
       const q = txSearchQ.trim().toLowerCase();
-      const nonLedgerTxs = W.transactions.filter(tx => !["income", "expense", "transfer", "bk_recurring"].includes(tx.tx_type));
+      const nonLedgerTxs = W.transactions.filter(tx => !["income", "expense", "transfer", "bk_recurring", "rsu_grant"].includes(tx.tx_type));
       const openAllCnt = nonLedgerTxs.filter(isTxOpen).length;
       const closedAllCnt = nonLedgerTxs.length - openAllCnt;
 
@@ -3811,26 +3811,27 @@
       </div>
     </div>
 
-    <!-- 3. RSU Forecast Generator Modal -->
+    <!-- 3. RSU Forecast Generator Modal (Grant Schedule Based, 100% Tax-Free!) -->
     <div id="wRsuModal" class="modal-bg" role="dialog" aria-modal="true">
-      <div class="modal-box">
+      <div class="modal-box" style="max-width:480px;">
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
-          <span style="font-size:15.5px;font-weight:800;">✨ 一鍵產生未來 RSU 預估排程</span>
+          <span style="font-size:15.5px;font-weight:800;">✨ RSU 獎勵排程＆未來預估（免預扣稅）</span>
           <button id="wrCloseBtn" type="button" class="icon-btn">✕</button>
         </div>
+        <div class="small-muted" style="margin-bottom:8px;">依各獎勵 ID 歸屬時間表計算：<b>歸屬現金流 = 各筆股數 × 獎勵成本 (USD)</b>，<b>預估市值 = 總股數 × 預估股價 (100% 實拿)</b>。</div>
         <div class="form-2">
-          <div><label class="lbl">起始月份</label><input id="wrStartYm" class="inp" type="month" /></div>
-          <div><label class="lbl">產生月數</label><input id="wrMonths" class="inp" type="number" min="1" max="24" value="12" /></div>
+          <div><label class="lbl">預估起始月份</label><input id="wrStartYm" class="inp" type="month" /></div>
+          <div><label class="lbl">預估結束月份</label><input id="wrEndYm" class="inp" type="month" /></div>
         </div>
         <div class="form-2">
-          <div><label class="lbl">每月預估歸屬股數 (GOOG)</label><input id="wrShares" class="inp" type="number" step="0.5" value="24" /></div>
-          <div><label class="lbl">預估股價 (USD)</label><input id="wrPrice" class="inp" type="number" step="0.1" value="261" /></div>
+          <div><label class="lbl">預估 GOOG 股價 (USD)</label><input id="wrPrice" class="inp" type="number" step="0.01" value="264.8" /></div>
+          <div><label class="lbl">預估匯率 (USD → TWD)</label><input id="wrFx" class="inp" type="number" step="0.001" value="33.071" /></div>
         </div>
-        <div class="form-2">
-          <div><label class="lbl">稅後實拿比例 (%)</label><input id="wrNetPct" class="inp" type="number" min="10" max="100" value="70" /></div>
-          <div><label class="lbl">預估匯率 (USD)</label><input id="wrFx" class="inp" type="number" step="0.1" value="31.5" /></div>
+        <div id="wrBodyMount"></div>
+        <div class="row-btns" style="margin-top:10px;">
+          <button id="wrCommitBtn" type="button" class="primary-btn" style="flex:1;">✨ 產生／更新未來預估月表</button>
+          <button id="wrClearFcBtn" type="button" class="mini-btn" style="color:var(--rose);padding:8px 10px;">🗑️ 清除預估</button>
         </div>
-        <button id="wrCommitBtn" type="button" class="primary-btn">✨ 產生未來預估列</button>
       </div>
     </div>
 
@@ -5205,53 +5206,344 @@
     CV.toast(`已以 USD ${fx} 建立 ${ym} 快照並自動重算損益 ✓`);
   });
 
-  // ---- RSU Forecast Modal ----
+  // ---- RSU Grant Schedule & Forecast Modal (100% Tax-Free, Grant Cost Basis Cashflow!) ----
   const wRsuModal = document.getElementById("wRsuModal");
+  function getRsuGrants() {
+    return W.transactions
+      .filter(tx => tx.tx_type === "rsu_grant")
+      .map(tx => {
+        const m = tx.meta || {};
+        const sched = Array.isArray(m.schedule) ? m.schedule.slice().sort((a, b) => String(a.date).localeCompare(String(b.date))) : [];
+        return {
+          id: tx.id,
+          raw: tx,
+          grantId: String(m.grant_id || tx.symbol || tx.name || "").trim(),
+          costUsd: Number(m.cost_usd || tx.price) || 0,
+          schedule: sched
+        };
+      })
+      .sort((a, b) => a.grantId.localeCompare(b.grantId));
+  }
+
+  function parseRsuScheduleText(raw) {
+    const tokens = String(raw || "").split(/[\r\n\t]+/).map(s => s.trim()).filter(Boolean);
+    const rows = [];
+    for (let i = 0; i < tokens.length; i++) {
+      const line = tokens[i];
+      // Case 1: "MM/DD/YYYY  5" or "YYYY-MM-DD  5" on the same line
+      const sameLine = /^(\d{1,2}\/\d{1,2}\/\d{4}|\d{4}[-/]\d{1,2}[-/]\d{1,2})[\s,]+(\d+(?:\.\d+)?)$/.exec(line);
+      if (sameLine) {
+        const dt = parseDateLoose(sameLine[1]);
+        const sh = parseFloat(sameLine[2]);
+        if (dt && sh > 0) rows.push({ date: dt, shares: sh });
+        continue;
+      }
+      // Case 2: Date on this line, shares on the next line (Morgan Stanley / Shareworks copy-paste!)
+      const dtOnly = parseDateLoose(line);
+      if (dtOnly && i + 1 < tokens.length) {
+        const nextNum = parseFloat(tokens[i + 1].replace(/,/g, ""));
+        if (/^\d+(?:,\d+)*(?:\.\d+)?$/.test(tokens[i + 1]) && nextNum > 0) {
+          rows.push({ date: dtOnly, shares: nextNum });
+          i++;
+        }
+      }
+    }
+    rows.sort((a, b) => a.date.localeCompare(b.date));
+    return rows;
+  }
+
+  function buildRsuMonthlyForecast(startYm, endYm, estPrice, estFx) {
+    const grants = getRsuGrants();
+    const byYm = new Map();
+    grants.forEach(g => {
+      g.schedule.forEach(ev => {
+        const ym = String(ev.date || "").slice(0, 7);
+        if (!ym || (startYm && ym < startYm) || (endYm && ym > endYm)) return;
+        const sh = Number(ev.shares) || 0;
+        if (sh <= 0) return;
+        const cur = byYm.get(ym) || { ym, vestDate: ev.date, shares: 0, costUsd: 0, items: [] };
+        if (ev.date > cur.vestDate) cur.vestDate = ev.date;
+        cur.shares += sh;
+        cur.costUsd += sh * g.costUsd;
+        cur.items.push({ grantId: g.grantId, shares: sh, costUsd: g.costUsd, date: ev.date });
+        byYm.set(ym, cur);
+      });
+    });
+
+    // Build continuous month timeline from startYm to endYm (so months with 0 vests like 2027-02 stay clear!)
+    const months = [];
+    if (startYm && endYm && startYm <= endYm) {
+      let curYm = startYm;
+      let guard = 0;
+      while (curYm <= endYm && guard < 72) {
+        const hit = byYm.get(curYm);
+        const sh = hit ? hit.shares : 0;
+        const costUsd = hit ? Number(hit.costUsd.toFixed(2)) : 0;
+        const costTwd = Math.round(costUsd * estFx);
+        const mktUsd = Number((sh * estPrice).toFixed(2));
+        const mktTwd = Math.round(mktUsd * estFx);
+        const gainUsd = Number((mktUsd - costUsd).toFixed(2));
+        const gainTwd = Math.round(gainUsd * estFx);
+        months.push({
+          ym: curYm,
+          vestDate: hit ? hit.vestDate : `${curYm}-25`,
+          shares: sh,
+          costUsd,
+          costTwd,
+          mktUsd,
+          mktTwd,
+          gainUsd,
+          gainTwd,
+          items: hit ? hit.items : []
+        });
+        curYm = nextYmOf(curYm);
+        guard++;
+      }
+    }
+    return { grants, months };
+  }
+
+  function renderRsuModalBody() {
+    const mount = document.getElementById("wrBodyMount");
+    if (!mount) return;
+    const today = CV.localToday();
+    const startYm = document.getElementById("wrStartYm").value;
+    const endYm = document.getElementById("wrEndYm").value;
+    const pr = parseFloat(document.getElementById("wrPrice").value) || 0;
+    const fx = parseFloat(document.getElementById("wrFx").value) || fxRate("USD");
+    const { grants, months } = buildRsuMonthlyForecast(startYm, endYm, pr, fx);
+
+    const vestMonths = months.filter(m => m.shares > 0);
+    const totSh = months.reduce((s, m) => s + m.shares, 0);
+    const totCostUsd = months.reduce((s, m) => s + m.costUsd, 0);
+    const totCostTwd = Math.round(totCostUsd * fx);
+    const totMktUsd = totSh * pr;
+    const totMktTwd = Math.round(totMktUsd * fx);
+    const totGainTwd = totMktTwd - totCostTwd;
+
+    mount.innerHTML = `
+      <div class="kpi-strip" style="margin:6px 0 8px;">
+        <div class="kpi-tile">
+          <small>🎁 區間預估歸屬股數</small>
+          <b class="w-amt" style="color:var(--primary);">${CV.fmt(totSh)} 股</b>
+          <small>${vestMonths.length} 個歸屬月（免預扣稅 100%）</small>
+        </div>
+        <div class="kpi-tile">
+          <small>💸 歸屬現金流（成本合計）</small>
+          <b class="w-amt">NT$ ${CV.fmt(totCostTwd)}</b>
+          <small>USD ${CV.fmt(totCostUsd)}</small>
+        </div>
+        <div class="kpi-tile">
+          <small>📈 預估歸屬市值</small>
+          <b class="w-amt" style="color:var(--emerald);">NT$ ${CV.fmt(totMktTwd)}</b>
+          <small>USD ${CV.fmt(totMktUsd)}</small>
+        </div>
+        <div class="kpi-tile">
+          <small>✨ 預估歸屬價差損益</small>
+          <b class="w-amt" style="color:${totGainTwd >= 0 ? "var(--emerald)" : "var(--rose)"};">${totGainTwd >= 0 ? "+" : ""}NT$ ${CV.fmt(totGainTwd)}</b>
+          <small>市值 − 獎勵成本</small>
+        </div>
+      </div>
+
+      <details style="background:var(--surface-soft);border:1px solid var(--border);border-radius:11px;padding:8px 10px;margin-bottom:8px;">
+        <summary style="font-size:12.5px;">🗂️ RSU 獎勵清單與新增（共 ${grants.length} 筆）</summary>
+        <div style="margin-top:7px;">
+          ${grants.length ? grants.map(g => {
+            const vestedSh = g.schedule.filter(e => e.date < today).reduce((s, e) => s + (Number(e.shares) || 0), 0);
+            const unvestSh = g.schedule.filter(e => e.date >= today).reduce((s, e) => s + (Number(e.shares) || 0), 0);
+            const unvestCost = unvestSh * g.costUsd;
+            return `
+              <div class="pos-row" style="padding:6px 0;">
+                <div style="min-width:0;flex:1;">
+                  <div style="font-weight:800;font-size:12.5px;">🎁 ${CV.esc(g.grantId)} <span class="badge badge-primary" style="font-size:10px;padding:1px 5px;">成本 $${g.costUsd}</span></div>
+                  <div class="small-muted">已歸屬 ${CV.fmt(vestedSh)} 股・未歸屬 <b>${CV.fmt(unvestSh)} 股</b>（成本 $${CV.fmt(unvestCost)}）</div>
+                </div>
+                <button type="button" class="del-btn" data-wr-delgrant="${g.id}" title="刪除此獎勵">🗑️</button>
+              </div>`;
+          }).join("") : `<div class="small-muted" style="padding:6px 0;">尚未建立 RSU 獎勵排程，可在下方貼上新增。</div>`}
+
+          <div style="margin-top:8px;padding-top:8px;border-top:1px dashed var(--border);">
+            <div style="font-size:11.5px;font-weight:800;margin-bottom:5px;">➕ 新增／貼上新獎勵排程</div>
+            <div class="form-2" style="margin-bottom:6px;">
+              <div><label class="lbl">獎勵 ID *</label><input id="wrNewGrantId" class="inp" type="text" placeholder="例：C1812345" style="padding:6px 8px;font-size:12px;" /></div>
+              <div><label class="lbl">獎勵成本 (USD) *</label><input id="wrNewGrantCost" class="inp" type="number" step="0.01" placeholder="例：280.5" style="padding:6px 8px;font-size:12px;" /></div>
+            </div>
+            <label class="lbl">貼上歸屬時間表（支援 MM/DD/YYYY 與股數同行或換行）</label>
+            <textarea id="wrNewGrantSched" class="ta" style="min-height:68px;font-size:11.5px;margin-bottom:6px;" placeholder="03/25/2027&#10;5&#10;04/25/2027&#10;5"></textarea>
+            <button type="button" id="wrSaveGrantBtn" class="ghost-btn" style="width:100%;padding:7px;font-size:12px;">💾 儲存此獎勵排程至雲端</button>
+          </div>
+        </div>
+      </details>
+
+      <details open style="background:var(--surface-soft);border:1px solid var(--border);border-radius:11px;padding:8px 10px;">
+        <summary style="font-size:12.5px;">📅 逐月歸屬現金流＆估值明細（${vestMonths.length} 個歸屬月）</summary>
+        <div style="max-height:220px;overflow-y:auto;margin-top:6px;">
+          ${months.length ? months.map(m => `
+            <div class="pos-row" style="padding:5px 0;opacity:${m.shares > 0 ? 1 : 0.5};">
+              <div style="min-width:0;flex:1;">
+                <div style="font-weight:800;font-size:12.5px;">
+                  <span style="font-variant-numeric:tabular-nums;">${m.ym}</span>
+                  <span class="badge ${m.shares > 0 ? "badge-gold" : ""}" style="font-size:10px;padding:1px 5px;margin-left:4px;">${m.shares} 股</span>
+                </div>
+                <div class="small-muted" style="font-size:10.5px;">
+                  ${m.items.length ? m.items.map(it => `${it.grantId}×${it.shares}`).join(" + ") : "本月無歸屬"}
+                </div>
+              </div>
+              <div style="text-align:right;flex-shrink:0;">
+                <div class="w-amt" style="font-size:12px;font-weight:800;">現金流 $${CV.fmt(m.costUsd)}</div>
+                <div class="small-muted w-amt" style="font-size:10.5px;">市值 $${CV.fmt(m.mktUsd)}（<span style="color:${m.gainTwd >= 0 ? "var(--emerald)" : "var(--rose)"};">${m.gainTwd >= 0 ? "+" : ""}NT$${CV.fmt(m.gainTwd)}</span>）</div>
+              </div>
+            </div>`).join("") : `<div class="small-muted" style="text-align:center;padding:10px;">所選區間內無排程。</div>`}
+        </div>
+      </details>
+    `;
+
+    mount.querySelectorAll("[data-wr-delgrant]").forEach(b => b.addEventListener("click", async () => {
+      const g = W.transactions.find(x => x.id === b.dataset.wrDelgrant);
+      if (!g || !confirm(`確定刪除 RSU 獎勵排程「${g.symbol}」？`)) return;
+      await deleteRow("fin_transactions", "transactions", g.id);
+      renderRsuModalBody();
+      CV.toast(`已刪除獎勵 ${g.symbol}`);
+    }));
+    const saveGBtn = document.getElementById("wrSaveGrantBtn");
+    if (saveGBtn) saveGBtn.addEventListener("click", async () => {
+      const gid = document.getElementById("wrNewGrantId").value.trim();
+      const cost = parseFloat(document.getElementById("wrNewGrantCost").value) || 0;
+      const sched = parseRsuScheduleText(document.getElementById("wrNewGrantSched").value);
+      if (!gid || cost <= 0 || !sched.length) {
+        CV.toast("請填入獎勵 ID、美金成本，並貼上有效的歸屬日期與股數");
+        return;
+      }
+      const totShares = sched.reduce((s, e) => s + e.shares, 0);
+      const exist = W.transactions.find(x => x.tx_type === "rsu_grant" && x.symbol === gid);
+      await upsertRow("fin_transactions", "transactions", Object.assign(exist || {}, {
+        tx_type: "rsu_grant",
+        tx_date: sched[0].date,
+        sell_date: sched[sched.length - 1].date,
+        symbol: gid,
+        name: `GOOG RSU ${gid}`,
+        broker: "Google RSU",
+        currency: "USD",
+        shares: totShares,
+        price: cost,
+        sell_price: 0,
+        amount: Number((totShares * cost).toFixed(2)),
+        realized_pnl: 0,
+        dividend: 0,
+        dedup_key: `rsu_grant|${gid}`,
+        note: `成本 USD ${cost}`,
+        meta: { grant_id: gid, ticker: "GOOG", cost_usd: cost, schedule: sched }
+      }));
+      // Extend endYm if new grant vests further out
+      const lastYm = sched[sched.length - 1].date.slice(0, 7);
+      const endEl = document.getElementById("wrEndYm");
+      if (endEl && lastYm > endEl.value) endEl.value = lastYm;
+      renderRsuModalBody();
+      CV.toast(`已儲存 RSU 獎勵 ${gid}（${sched.length} 期・共 ${totShares} 股）✓`);
+    });
+  }
+
   function openRsuModal() {
     const goog = W.positions.find(p => p.symbol === "GOOG");
     const [y, m] = CV.localYm().split("-").map(Number);
     const nextM = new Date(y, m, 1);
-    document.getElementById("wrStartYm").value = `${nextM.getFullYear()}-${String(nextM.getMonth() + 1).padStart(2, "0")}`;
+    const defStart = `${nextM.getFullYear()}-${String(nextM.getMonth() + 1).padStart(2, "0")}`;
+    const grants = getRsuGrants();
+    let maxYm = defStart;
+    grants.forEach(g => g.schedule.forEach(e => { const ym = String(e.date || "").slice(0, 7); if (ym > maxYm) maxYm = ym; }));
+    if (maxYm === defStart) {
+      const endD = new Date(y, m + 11, 1);
+      maxYm = `${endD.getFullYear()}-${String(endD.getMonth() + 1).padStart(2, "0")}`;
+    }
+    document.getElementById("wrStartYm").value = defStart;
+    document.getElementById("wrEndYm").value = maxYm;
     if (goog && goog.last_price > 0) document.getElementById("wrPrice").value = goog.last_price;
     document.getElementById("wrFx").value = fxRate("USD");
+    renderRsuModalBody();
     wRsuModal.classList.add("open");
   }
+  ["wrStartYm", "wrEndYm", "wrPrice", "wrFx"].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) {
+      el.addEventListener("input", renderRsuModalBody);
+      el.addEventListener("change", renderRsuModalBody);
+    }
+  });
   document.getElementById("wrCloseBtn").addEventListener("click", () => wRsuModal.classList.remove("open"));
   wRsuModal.addEventListener("click", e => { if (e.target === wRsuModal) wRsuModal.classList.remove("open"); });
+  document.getElementById("wrClearFcBtn").addEventListener("click", async () => {
+    const fcs = W.snapshots.filter(s => s.is_forecast);
+    if (!fcs.length) { CV.toast("目前沒有預估月份可清除"); return; }
+    if (!confirm(`確定清除全部 ${fcs.length} 筆 RSU 預估月份？`)) return;
+    for (const fc of fcs) await deleteRow("fin_monthly_snapshots", "snapshots", fc.id);
+    CV.renderAll();
+    CV.toast(`已清除 ${fcs.length} 筆預估月份 ✓`);
+  });
   document.getElementById("wrCommitBtn").addEventListener("click", async () => {
     const startYm = document.getElementById("wrStartYm").value;
-    const months = Math.max(1, Math.min(24, Number(document.getElementById("wrMonths").value) || 12));
-    const sh = parseFloat(document.getElementById("wrShares").value) || 0;
+    const endYm = document.getElementById("wrEndYm").value;
     const pr = parseFloat(document.getElementById("wrPrice").value) || 0;
-    const netPct = (parseFloat(document.getElementById("wrNetPct").value) || 70) / 100;
     const fx = parseFloat(document.getElementById("wrFx").value) || fxRate("USD");
-    if (!startYm || sh <= 0 || pr <= 0) { CV.toast("請輸入有效股數與股價"); return; }
+    if (!startYm || !endYm || startYm > endYm || pr <= 0) { CV.toast("請確認起訖月份與預估股價"); return; }
+
+    const { grants, months } = buildRsuMonthlyForecast(startYm, endYm, pr, fx);
+    if (!grants.length) { CV.toast("請先在上方新增至少一筆 RSU 獎勵排程"); return; }
 
     const t = computeTotals();
-    const [sy, sm] = startYm.split("-").map(Number);
-    const monthlyAddUsd = sh * pr * netPct;
+    const realSnaps = W.snapshots.filter(s => !s.is_forecast).sort((a, b) => a.ym.localeCompare(b.ym));
+    const latestReal = realSnaps[realSnaps.length - 1];
+    const baseUsUsd = latestReal ? Number(latestReal.us_stock_usd || 0) : (t.usStockUsd + t.usBondUsd);
+    const baseBondUsd = latestReal ? Number(latestReal.us_bond_usd || 0) : t.usBondUsd;
+    const baseRsuUsd = latestReal ? Number(latestReal.rsu_usd || 0) : 0;
+    const baseTwTwd = latestReal ? Number(latestReal.tw_stock_twd || 0) : Math.round(t.twStockTwd);
+    const baseFutTwd = latestReal ? Number(latestReal.tw_futures_twd || 0) : Math.round(t.futuresMargin + t.futFloatTwd);
+    const basePenTwd = latestReal ? Number(latestReal.pension_twd || 0) : Math.round(t.pensionTwd);
+
     const u = CV.getUser();
     const created = [];
-    for (let i = 0; i < months; i++) {
-      const d = new Date(sy, sm - 1 + i, 25);
-      const ym = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
-      const exist = W.snapshots.find(s => s.ym === ym);
-      if (exist && !exist.is_forecast) continue;
-      const cumAddUsd = monthlyAddUsd * (i + 1);
-      const cumAddTwd = cumAddUsd * fx;
+    let cumMktUsd = 0;
+    for (const mo of months) {
+      const exist = W.snapshots.find(s => s.ym === mo.ym);
+      if (exist && !exist.is_forecast) continue; // Never overwrite real monthly snapshots!
+      cumMktUsd += mo.mktUsd;
+      const cumMktTwd = Math.round(cumMktUsd * fx);
       const row = {
-        id: exist ? exist.id : CV.uuid(), owner_id: u ? u.id : "local",
-        ym, snap_date: `${ym}-25`, is_forecast: true, fx_usd: fx,
-        net_worth: Math.round(t.netWorth + cumAddTwd), total_assets: Math.round(t.totalAssets + cumAddTwd),
-        liquid_assets: Math.round(t.liquidAssets + cumAddTwd), fixed_assets: Math.round(t.fixedAssets),
-        total_debt: Math.round(t.totalDebt), liquid_debt: Math.round(t.liquidDebt), fixed_debt: Math.round(t.fixedDebt),
-        us_stock_usd: Math.round(t.usStockUsd + t.usBondUsd + cumAddUsd), us_bond_usd: Math.round(t.usBondUsd),
-        rsu_usd: Math.round(cumAddUsd), tw_stock_twd: Math.round(t.twStockTwd),
-        tw_futures_twd: Math.round(t.futuresMargin + t.futFloatTwd), pension_twd: Math.round(t.pensionTwd),
-        invest_pnl_twd: 0, income_twd: Math.round(monthlyAddUsd * fx), expense_twd: 0, savings_twd: Math.round(monthlyAddUsd * fx),
-        details: { us_includes_bond_rsu: true, rsu_shares_mo: sh, rsu_price: pr, net_pct: netPct }
+        id: exist ? exist.id : CV.uuid(),
+        owner_id: u ? u.id : "local",
+        ym: mo.ym,
+        snap_date: mo.vestDate,
+        is_forecast: true,
+        fx_usd: fx,
+        net_worth: Math.round(t.netWorth + cumMktTwd),
+        total_assets: Math.round(t.totalAssets + cumMktTwd),
+        liquid_assets: Math.round(t.liquidAssets + cumMktTwd),
+        fixed_assets: Math.round(t.fixedAssets),
+        total_debt: Math.round(t.totalDebt),
+        liquid_debt: Math.round(t.liquidDebt),
+        fixed_debt: Math.round(t.fixedDebt),
+        us_stock_usd: Number((baseUsUsd + cumMktUsd).toFixed(2)),
+        us_bond_usd: Number(baseBondUsd.toFixed(2)),
+        rsu_usd: Number((baseRsuUsd + cumMktUsd).toFixed(2)),
+        tw_stock_twd: Math.round(baseTwTwd),
+        tw_futures_twd: Math.round(baseFutTwd),
+        pension_twd: Math.round(basePenTwd),
+        invest_pnl_twd: mo.gainTwd,
+        income_twd: mo.costTwd + mo.gainTwd,
+        expense_twd: 0,
+        savings_twd: mo.mktTwd,
+        details: {
+          us_includes_bond_rsu: true,
+          rsu_shares_mo: mo.shares,
+          rsu_price: pr,
+          rsu_items: mo.items,
+          cf: { us_stock_usd: mo.costUsd, us_stock_twd: mo.costTwd, us_bond_usd: 0, rsu_usd: mo.costUsd, tw_stock_twd: 0, tw_futures_twd: 0, pension_twd: 0 },
+          pnl: { us_stock_twd: 0, us_bond_usd: 0, us_bond_twd: 0, rsu_usd: mo.gainUsd, rsu_twd: mo.gainTwd, tw_stock_twd: 0, tw_futures_twd: 0, pension_twd: 0 },
+          inc: { salary: 0, pension_match: 0, rsu: mo.costTwd, int_cash: 0, int_twd_cd: 0, int_fx_cd: 0, int_twd_ins: 0, int_fx_ins: 0, int_card: 0 },
+          exp: { withholding: 0, living: 0, travel: 0, tax: 0, insurance: 0, mortgage_int: 0, mortgage_prin: 0, loan_int: 0, loan_prin: 0 },
+          bench: {}
+        }
       };
-      const idx = W.snapshots.findIndex(x => x.ym === ym);
+      const idx = W.snapshots.findIndex(x => x.ym === mo.ym);
       if (idx >= 0) W.snapshots[idx] = row; else W.snapshots.push(row);
       created.push(row);
     }
@@ -5259,7 +5551,7 @@
     if (CV.isCloud() && created.length) await batchUpsert("fin_monthly_snapshots", created, "owner_id,ym");
     wRsuModal.classList.remove("open");
     CV.renderAll();
-    CV.toast(`已產生 ${created.length} 個月 RSU 預估排程 ✓`);
+    CV.toast(`已依獎勵排程產生 ${created.length} 個月 RSU 預估（100% 免稅）✓`);
   });
 
   // ---- Add Position / Account / Bill Modals ----
@@ -5386,7 +5678,7 @@
           const snapshots = stamp(p.monthly_snapshots);
           const bills = stamp(p.monthly_bills);
 
-          const ledgerTypes = new Set(["income", "expense", "transfer", "bk_recurring"]);
+          const ledgerTypes = new Set(["income", "expense", "transfer", "bk_recurring", "rsu_grant"]);
           const hasLedgerInJson = transactions.some(x => ledgerTypes.has(x.tx_type));
           const preservedLedger = hasLedgerInJson ? [] : W.transactions.filter(x => ledgerTypes.has(x.tx_type));
           W.accounts = accounts; W.positions = positions; W.transactions = transactions.concat(preservedLedger);
@@ -5403,8 +5695,8 @@
               const { error } = await sb.from("fin_transactions").delete().eq("owner_id", uid);
               if (error) throw error;
             } else {
-              // Preserve existing daily bookkeeping (income/expense/transfer/bk_recurring) records!
-              const { error } = await sb.from("fin_transactions").delete().eq("owner_id", uid).not("tx_type", "in", "(income,expense,transfer,bk_recurring)");
+              // Preserve existing daily bookkeeping & RSU grant schedules!
+              const { error } = await sb.from("fin_transactions").delete().eq("owner_id", uid).not("tx_type", "in", "(income,expense,transfer,bk_recurring,rsu_grant)");
               if (error) throw error;
             }
             await batchUpsert("fin_accounts", accounts);
