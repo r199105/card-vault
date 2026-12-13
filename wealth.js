@@ -158,7 +158,7 @@
   function loadFoldPref() {
     const def = {
       ovBills: false, ovBreakdown: false,
-      posInv: false, posFut: false, posHoldings: false, txList: true,
+      posInv: false, posFut: false, posHoldings: false, posOptions: true, txList: true,
       pnlAnnual: true, pnlMonthly: false, ieCatList: true, ieLogList: false, cfList: true,
       bkRecent: false, bkRankList: true, bkHistoryList: false, bkRecList: true,
       billsList: true
@@ -171,14 +171,20 @@
   let txStatusFilter = "open"; // open | closed | all
   let txTypeFilter = "all";
   let txSymbolFilter = "all";
+  let txYearFilter = "all";
+  let txSortOrder = "date_desc"; // date_desc | date_asc | sell_desc | amt_desc | pnl_desc | pnl_asc | irr_desc
   let txSearchQ = "";
   let txShowLimit = 80;
 
   let pnlSub = "summary"; // summary | incexp | cashflow
   let pnlChartMode = "invest"; // invest | pnl | networth
-  let pnlYearFilter = "all";
+  let pnlChartRange = "3y"; // 1y | 3y | real | all | forecast
+  let pnlChartZoom = null; // null or { startIdx, endIdx } relative to active preset points
+  let pnlChartHoverIdx = null;
+  let pnlYearFilter = "real"; // real | all | forecast | YYYY
   let annualViewYear = "2026";
   let cfBucketFilter = "all";
+  let cfYearFilter = "all";
   let cfMonthFilter = "all";
   let cfDirFilter = "all"; // all | in | out
   let cfSearchQ = "";
@@ -273,6 +279,71 @@
     const accruedDays = Math.max(0, daysBetween(lastCpn, asOf));
     const accruedUsd = Number((face * cpn * (accruedDays / 365)).toFixed(2));
     return { lastCouponDate: lastCpn, accruedDays, accruedUsd };
+  }
+
+  function generateBondCouponSchedule(face, couponRate, maturityDate, buyDate, endDate) {
+    const f = Number(face) || 0;
+    const cpn = Number(couponRate) || 0;
+    if (f <= 0 || cpn <= 0 || !maturityDate || maturityDate.length < 10) return { logs: [], total: 0 };
+    const [my, mm, md] = maturityDate.slice(0, 10).split("-").map(Number);
+    if (!my || !mm || !md) return { logs: [], total: 0 };
+    const stickEnd = isLastDayOfMonth(my, mm, md);
+    const buyDt = String(buyDate || "1900-01-01").slice(0, 10);
+    const endDt = String(endDate || CV.localToday()).slice(0, 10);
+    const perPay = Number(((f * cpn) / 2).toFixed(2));
+    const logs = [];
+    for (let step = 0; step < 120; step++) {
+      const dt = shiftMonthsYmd(my, mm, md, -6 * step, stickEnd);
+      if (dt <= buyDt) break;
+      if (dt <= endDt) logs.push({ date: dt, amount: perPay });
+    }
+    logs.sort((a, b) => a.date.localeCompare(b.date));
+    const total = Number(logs.reduce((s, x) => s + x.amount, 0).toFixed(2));
+    return { logs, total, perPay };
+  }
+
+  function calcOptionMetrics(params) {
+    const side = String(params.side || "sell").toLowerCase() === "buy" ? "buy" : "sell";
+    const optType = String(params.optType || params.opt_type || "call").toLowerCase() === "put" ? "put" : "call";
+    const contracts = Math.max(0, Number(params.contracts ?? params.shares) || 0);
+    const buyPrice = Number(params.buyPrice ?? params.buy_price ?? params.price) || 0;
+    const sellPrice = Number(params.sellPrice ?? params.sell_price) || 0;
+    const feeDisc = Number(params.feeDiscount ?? params.fee_discount) || 0;
+    const isOpen = !!params.isOpen;
+    const expired = !isOpen && !!params.expired;
+    // Schwab standard: $0.65 commission + $0.01 industry/regulatory fee per contract (minus discount)
+    const feePer = Math.max(0, 0.65 + 0.01 - feeDisc);
+
+    // 開倉權利金 (sell = positive cash inflow, buy = negative cash outflow)
+    const calcPremium = side === "sell"
+      ? Number(((100 * sellPrice - feePer) * contracts).toFixed(2))
+      : Number(((-100 * buyPrice - feePer) * contracts).toFixed(2));
+    const premium = (params.premiumOverride !== null && params.premiumOverride !== undefined && params.premiumOverride !== "")
+      ? Number(Number(params.premiumOverride).toFixed(2))
+      : calcPremium;
+
+    let openVal = 0;
+    let closeVal = 0;
+    if (isOpen) {
+      // 未平倉價值是反向 (sell → 買回平倉成本為負; buy → 賣出平倉價值為正)
+      if (side === "sell") {
+        openVal = buyPrice > 0 ? Number(((-100 * buyPrice - feePer) * contracts).toFixed(2)) : 0;
+      } else {
+        openVal = sellPrice > 0 ? Number(((100 * sellPrice - feePer) * contracts).toFixed(2)) : 0;
+      }
+    } else if (expired) {
+      // 到期自動結算：無 $0.65 commission 與 $0.01 industry fee
+      closeVal = 0;
+    } else {
+      // 中途平倉：依平倉價計算並扣 $0.65 + $0.01 手續費
+      if (side === "sell") {
+        closeVal = Number(((-100 * buyPrice - feePer) * contracts).toFixed(2));
+      } else {
+        closeVal = Number(((100 * sellPrice - feePer) * contracts).toFixed(2));
+      }
+    }
+    const pnl = Number((premium + (isOpen ? openVal : closeVal)).toFixed(2));
+    return { side, optType, contracts, buyPrice, sellPrice, feePer, calcPremium, premium, openVal, closeVal, pnl, isOpen, expired };
   }
 
   function computeXirr(cashflows) {
@@ -763,6 +834,81 @@
     return !tx.sell_date;
   }
 
+  function divSymKey(sym) {
+    const s = normSym(sym);
+    if (s === "2330" || s === "2330.TW" || s === "台積電") return "2330";
+    return s;
+  }
+
+  function getDivTaxFactor(tx) {
+    if (!tx) return 1;
+    if (tx.tx_type === "tw_stock" || tx.currency === "TWD") return 1.0;
+    const ns = normSym(tx.symbol);
+    if (["CSPX", "VWRA", "VWCE", "IWDA", "SWRD"].includes(ns)) return 0.85;
+    if (["us_stock", "us_etf", "rsu"].includes(tx.tx_type) || tx.currency === "USD") return 0.7;
+    return 1.0;
+  }
+
+  function getLotDividendEvents(tx, endDate) {
+    const storedDiv = Number(tx.dividend) || 0;
+    const shares = Number(tx.shares) || 0;
+    const open = isTxOpen(tx);
+    if (!tx || !tx.tx_date || shares <= 0 || !["us_stock", "us_etf", "rsu", "tw_stock"].includes(tx.tx_type)) {
+      return { total: storedDiv, events: [], rem: storedDiv, schedCount: 0, netPct: 1 };
+    }
+    const key = divSymKey(tx.symbol);
+    if (!key) return { total: storedDiv, events: [], rem: storedDiv, schedCount: 0, netPct: 1 };
+    const netPct = getDivTaxFactor(tx);
+    const buyDt = String(tx.tx_date).slice(0, 10);
+    const endDt = String(endDate || CV.localToday()).slice(0, 10);
+
+    // Match per-share ex-dividend schedule rows (buy_date < ex_date <= end_date)
+    const schedRows = W.transactions
+      .filter(d =>
+        d.tx_type === "dividend" &&
+        divSymKey(d.symbol) === key &&
+        d.symbol !== "US-BOND" &&
+        (Number(d.shares) || 1) === 1 &&
+        d.tx_date && d.tx_date > buyDt && d.tx_date <= endDt
+      )
+      .sort((a, b) => String(a.tx_date).localeCompare(String(b.tx_date)));
+
+    const rawEvents = schedRows.map(d => {
+      const dps = Number(d.price) || Number(d.dividend) || Number(d.amount) || 0;
+      const amt = Number((dps * shares * netPct).toFixed(2));
+      return { date: String(d.tx_date).slice(0, 10), dps, netPct, amount: amt };
+    }).filter(e => e.amount > 0);
+    const schedSum = Number(rawEvents.reduce((s, e) => s + e.amount, 0).toFixed(2));
+
+    if (open) {
+      if (rawEvents.length > 0) {
+        if (storedDiv > schedSum + 0.05) {
+          return { total: storedDiv, events: rawEvents, rem: Number((storedDiv - schedSum).toFixed(2)), schedCount: rawEvents.length, netPct };
+        }
+        return { total: schedSum, events: rawEvents, rem: 0, schedCount: rawEvents.length, netPct };
+      }
+      return { total: storedDiv, events: [], rem: storedDiv, schedCount: 0, netPct };
+    } else {
+      // Closed lot: preserve recorded closed dividend from sheet if present; otherwise apply schedule!
+      if (storedDiv > 0) {
+        if (rawEvents.length > 0 && schedSum > 0) {
+          if (schedSum <= storedDiv + 0.02) {
+            return { total: storedDiv, events: rawEvents, rem: Math.max(0, Number((storedDiv - schedSum).toFixed(2))), schedCount: rawEvents.length, netPct };
+          }
+          const scale = storedDiv / schedSum;
+          const scaled = rawEvents.map(e => Object.assign({}, e, { amount: Number((e.amount * scale).toFixed(2)) }));
+          const scaledSum = scaled.reduce((s, e) => s + e.amount, 0);
+          return { total: storedDiv, events: scaled, rem: Number((storedDiv - scaledSum).toFixed(2)), schedCount: scaled.length, netPct };
+        }
+        return { total: storedDiv, events: [], rem: storedDiv, schedCount: 0, netPct };
+      }
+      if (rawEvents.length > 0) {
+        return { total: schedSum, events: rawEvents, rem: 0, schedCount: rawEvents.length, netPct };
+      }
+      return { total: 0, events: [], rem: 0, schedCount: 0, netPct };
+    }
+  }
+
   function calcTxMetrics(tx) {
     const today = CV.localToday();
     const open = isTxOpen(tx);
@@ -783,6 +929,8 @@
     let irrLabel = "XIRR";
     let simpleRet = null;
     let cfsTwd = [];
+    let effDiv = div;
+    let divEvents = [];
 
     if (tx.tx_type === "twd_cd") {
       const matDate = meta.maturity_date || tx.sell_date || endDate;
@@ -839,7 +987,11 @@
       simpleRet = costTwd > 0 ? pnlTwd / costTwd : null;
       cfsTwd = cfsT;
     } else if (tx.tx_type === "bond") {
-      const couponLogs = Array.isArray(meta.coupon_logs) ? meta.coupon_logs : [];
+      const rawCouponLogs = Array.isArray(meta.coupon_logs) ? meta.coupon_logs.filter(cl => cl && cl.date && Number(cl.amount) > 0) : [];
+      const autoSched = (!rawCouponLogs.length && div > 0 && meta.maturity_date && Number(meta.coupon) > 0)
+        ? generateBondCouponSchedule(shares, meta.coupon, meta.maturity_date, tx.tx_date, endDate)
+        : { logs: [], total: 0 };
+      const couponLogs = rawCouponLogs.length ? rawCouponLogs : autoSched.logs;
       const buyAccrued = Number(meta.buy_accrued) || 0;
       const buyFee = Number(meta.buy_fee) || 0;
       const cleanCost = shares > 0 && price > 0 ? shares * bondQuoteFactor(price) : 0;
@@ -856,13 +1008,14 @@
         valNative = cleanVal + accruedUsd + div;
         pnlNative = valNative - costNative;
         pnlTwd = pnlNative * fx;
-        // Build exact multi-cashflow XIRR with live clean price + accrued interest + received coupons!
+        // Build exact multi-cashflow XIRR with live clean price + accrued interest + dated received coupons!
         const bCfs = [{ date: tx.tx_date, amount: -costNative }];
         let loggedSum = 0;
         couponLogs.forEach(cl => {
-          if (cl.date && Number(cl.amount) > 0) {
-            bCfs.push({ date: cl.date, amount: Number(cl.amount) });
-            loggedSum += Number(cl.amount);
+          const amt = Number(cl.amount) || 0;
+          if (cl.date && amt > 0) {
+            bCfs.push({ date: cl.date, amount: amt });
+            loggedSum += amt;
           }
         });
         const remDiv = Math.max(0, div - loggedSum);
@@ -871,16 +1024,50 @@
         irr = realIrr !== null ? realIrr : (Number(meta.ytm) > 0 ? Number(meta.ytm) : null);
         irrLabel = realIrr !== null ? "含息XIRR" : (Number(meta.ytm) > 0 ? "YTM" : "XIRR");
         cfsTwd = bCfs.map(x => ({ date: x.date, amount: x.amount * fx }));
-        return { open, endDate, days, ccy, fx, costNative, valNative, pnlNative, costTwd, pnlTwd, irr, irrLabel, simpleRet: costNative > 0 ? pnlNative / costNative : null, cfsTwd, accruedInfo: acc };
+        return { open, endDate, days, ccy, fx, costNative, valNative, pnlNative, costTwd, pnlTwd, irr, irrLabel, simpleRet: costNative > 0 ? pnlNative / costNative : null, cfsTwd, accruedInfo: acc, effDiv: div, divEvents: couponLogs };
       } else {
         valNative = costNative + pnlNative;
         pnlTwd = pnlNative * fx;
-        if (days >= 7 && valNative > 0 && costNative > 0) {
-          irr = computeXirr([{ date: tx.tx_date, amount: -costNative }, { date: endDate, amount: valNative }]);
+        if (valNative > 0 && costNative > 0) {
+          const bCfs = [{ date: tx.tx_date, amount: -costNative }];
+          let loggedSum = 0;
+          couponLogs.forEach(cl => {
+            const amt = Number(cl.amount) || 0;
+            if (cl.date && cl.date <= endDate && amt > 0) {
+              bCfs.push({ date: cl.date, amount: amt });
+              loggedSum += amt;
+            }
+          });
+          const endExLogged = Math.max(0, valNative - loggedSum);
+          if (endExLogged > 0) bCfs.push({ date: endDate, amount: endExLogged });
+          if (days >= 7) {
+            irr = computeXirr(bCfs);
+            irrLabel = div > 0 ? "含息XIRR" : "XIRR";
+          }
+          cfsTwd = bCfs.map(x => ({ date: x.date, amount: x.amount * fx }));
         }
-        cfsTwd = valNative > 0 ? [{ date: tx.tx_date, amount: -costTwd }, { date: endDate, amount: valNative * fx }] : [];
+        return { open, endDate, days, ccy, fx, costNative, valNative, pnlNative, costTwd, pnlTwd, irr, irrLabel, simpleRet: costNative > 0 ? pnlNative / costNative : null, cfsTwd, effDiv: div, divEvents: couponLogs };
       }
+    } else if (tx.tx_type === "option") {
+      const side = meta.side || (/\bbuy\b/i.test(tx.name || "") ? "buy" : "sell");
+      const optType = meta.opt_type || (/\bput\b/i.test(tx.name || "") ? "put" : "call");
+      const strike = Number(meta.strike) || 0;
+      const expDate = meta.exp_date || "";
+      const buyPx = meta.buy_price !== undefined ? Number(meta.buy_price) : price;
+      const sellPx = meta.sell_price !== undefined ? Number(meta.sell_price) : (Number(tx.sell_price) || 0);
+      const feeDisc = Number(meta.fee_discount) || 0;
+      const expired = !open && (meta.expired !== undefined ? !!meta.expired : ((side === "sell" && buyPx === 0) || (side === "buy" && sellPx === 0)));
+      const premOv = (meta.premium !== undefined && meta.premium !== null) ? Number(meta.premium) : (Number(tx.amount) || null);
+      const om = calcOptionMetrics({ side, optType, contracts: shares, buyPrice: buyPx, sellPrice: sellPx, isOpen: open, expired, feeDiscount: feeDisc, premiumOverride: premOv });
+      const storedClosedPnl = (!open && tx.realized_pnl !== undefined && tx.realized_pnl !== null && Number(tx.realized_pnl) !== 0) ? Number(tx.realized_pnl) : null;
+      pnlNative = open ? om.pnl : (storedClosedPnl !== null ? storedClosedPnl : om.pnl);
+      costNative = Math.abs(om.premium);
+      valNative = open ? om.openVal : (om.premium + om.closeVal);
+      costTwd = costNative * fx;
+      pnlTwd = pnlNative * fx;
       simpleRet = costNative > 0 ? pnlNative / costNative : null;
+      const optInfo = Object.assign({}, om, { strike, expDate });
+      return { open, endDate, days, ccy, fx, costNative, valNative, pnlNative, costTwd, pnlTwd, irr: null, irrLabel: "選擇權", simpleRet, cfsTwd: [], effDiv: 0, divEvents: [], optInfo };
     } else if (tx.tx_type === "tw_futures") {
       const pos = findMatchingPosition(tx);
       const mult = (pos && Number(pos.multiplier)) || 50;
@@ -904,32 +1091,51 @@
       simpleRet = null; irr = null;
     } else {
       const pos = findMatchingPosition(tx);
+      const divInfo = getLotDividendEvents(tx, endDate);
+      effDiv = divInfo.total;
+      divEvents = divInfo.events;
+      let endProceedsExDiv = 0;
       if (open) {
         const curPx = pos && Number(pos.last_price) > 0 ? Number(pos.last_price) : price;
-        valNative = shares * curPx + div;
+        endProceedsExDiv = shares * curPx;
+        valNative = endProceedsExDiv + effDiv;
         pnlNative = valNative - costNative;
         pnlTwd = pnlNative * fx;
       } else {
-        pnlNative = Number(tx.realized_pnl) || ((shares * (Number(tx.sell_price) || 0) + div) - costNative);
+        const sellPx = Number(tx.sell_price) || 0;
+        const storedRp = Number(tx.realized_pnl) || 0;
+        const extraDynDiv = (div <= 0 && effDiv > 0) ? effDiv : 0;
+        pnlNative = storedRp !== 0
+          ? (storedRp + extraDynDiv)
+          : ((shares * sellPx + effDiv) - costNative);
         valNative = costNative + pnlNative;
+        endProceedsExDiv = Math.max(0, valNative - effDiv);
         pnlTwd = pnlNative * fx;
       }
       simpleRet = costNative > 0 ? pnlNative / costNative : null;
-      if (days >= 7 && costNative > 0 && valNative > 0) {
-        irr = computeXirr([{ date: tx.tx_date, amount: -costNative }, { date: endDate, amount: valNative }]);
-      }
-      if (costTwd > 0 && (costTwd + pnlTwd) > 0) {
-        cfsTwd = [{ date: tx.tx_date, amount: -costTwd }, { date: endDate, amount: costTwd + pnlTwd }];
+      // Multi-cashflow XIRR: -cost on buy date, +dividend on each ex-date, +sell/market value on end date
+      if (costNative > 0 && valNative > 0) {
+        const xCfs = [{ date: tx.tx_date, amount: -costNative }];
+        divEvents.forEach(ev => {
+          if (ev.date && ev.amount > 0) xCfs.push({ date: ev.date, amount: ev.amount });
+        });
+        const finalAmt = endProceedsExDiv + divInfo.rem;
+        if (finalAmt > 0) xCfs.push({ date: endDate, amount: finalAmt });
+        if (days >= 7) {
+          irr = computeXirr(xCfs);
+          irrLabel = effDiv > 0 ? "含息XIRR" : "XIRR";
+        }
+        cfsTwd = xCfs.map(x => ({ date: x.date, amount: x.amount * fx }));
       }
     }
 
-    return { open, endDate, days, ccy, fx, costNative, valNative, pnlNative, costTwd, pnlTwd, irr, irrLabel, simpleRet, cfsTwd };
+    return { open, endDate, days, ccy, fx, costNative, valNative, pnlNative, costTwd, pnlTwd, irr, irrLabel, simpleRet, cfsTwd, effDiv, divEvents };
   }
 
   function getPositionLots(pos) {
     const ns = normSym(pos.symbol);
     const matching = W.transactions.filter(tx => {
-      if (["dividend", "ipo", "cashflow", "income", "expense", "transfer", "bk_recurring", "rsu_grant"].includes(tx.tx_type)) return false;
+      if (["dividend", "ipo", "cashflow", "income", "expense", "transfer", "bk_recurring", "rsu_grant", "option"].includes(tx.tx_type)) return false;
       if (pos.market === "BOND") {
         if (tx.tx_type !== "bond") return false;
         if (tx.name !== pos.name || tx.broker !== pos.broker) return false;
@@ -1752,7 +1958,7 @@
                       <div class="lot-item" style="opacity:0.86;">
                         <div style="min-width:0;flex:1;">
                           <div><b>${CV.esc(lot.tx_date)} → ${CV.esc(lot.sell_date || "")}</b> <span class="small-muted">(${m.days}天)</span></div>
-                          <div class="small-muted">${lot.shares} × ${lot.price} → ${lot.sell_price || "—"}・${CV.esc(lot.broker)}</div>
+                          <div class="small-muted">${lot.shares} × ${lot.price} → ${lot.sell_price || "—"}・${CV.esc(lot.broker)}${m.effDiv > 0 ? `・<span style="color:var(--gold);font-weight:700;">💰息 ${lot.currency} ${CV.fmt(m.effDiv)}${m.divEvents && m.divEvents.length ? ` (${m.divEvents.length}次)` : ""}</span>` : ""}</div>
                         </div>
                         <div style="text-align:right;flex-shrink:0;">
                           <div style="font-weight:800;color:${m.pnlNative >= 0 ? "var(--emerald)" : "var(--rose)"};">${m.pnlNative >= 0 ? "+" : ""}${lot.currency} ${CV.fmt(m.pnlNative)}</div>
@@ -1783,7 +1989,7 @@
                           <div class="small-muted">
                             ${p.market === "BOND"
                               ? `${CV.esc(lot.name)}・已配息 $${CV.fmt(lot.dividend)}${cLogs.length ? ` (${cLogs.length}次)` : ""}${m.accruedInfo ? `・內含息 +$${CV.fmt(m.accruedInfo.accruedUsd)} (${m.accruedInfo.accruedDays}天)` : ""}`
-                              : `${lot.shares} ${p.market === "FUTURES" ? "口" : "股"} @ ${lot.currency} ${lot.price}（成本 ${CV.fmt(m.costNative)}）`}
+                              : `${lot.shares} ${p.market === "FUTURES" ? "口" : "股"} @ ${lot.currency} ${lot.price}（成本 ${CV.fmt(m.costNative)}）${m.effDiv > 0 ? `・<span style="color:var(--gold);font-weight:700;">💰已配息 ${lot.currency} ${CV.fmt(m.effDiv)}${m.divEvents && m.divEvents.length ? ` (${m.divEvents.length}次)` : ""}</span>` : ""}`}
                           </div>
                         </div>
                         <div style="text-align:right;flex-shrink:0;">
@@ -1839,7 +2045,63 @@
               </div>`;
           }).join("") : `<div class="small-muted" style="text-align:center;padding:16px;">尚無持股資料。請至底部「⚙️ 設定」匯入歷史總表！</div>`}
           </div>` : ""}
-        </div>`;
+        </div>
+        ${(() => {
+          const openOpts = W.transactions
+            .filter(tx => tx.tx_type === "option" && isTxOpen(tx))
+            .sort((a, b) => String((a.meta && a.meta.exp_date) || a.tx_date || "").localeCompare(String((b.meta && b.meta.exp_date) || b.tx_date || "")));
+          if (!openOpts.length) return "";
+          const optPacks = openOpts.map(tx => ({ tx, m: calcTxMetrics(tx) }));
+          const sumPrem = optPacks.reduce((s, x) => s + (x.m.optInfo ? x.m.optInfo.premium : 0), 0);
+          const sumOpenVal = optPacks.reduce((s, x) => s + (x.m.optInfo ? x.m.optInfo.openVal : 0), 0);
+          const sumOptPnl = optPacks.reduce((s, x) => s + (x.m.pnlNative || 0), 0);
+          const optFx = fxRate("USD");
+          return `
+            <div class="card" style="padding:11px 13px;">
+              <button type="button" class="fold-hdr-btn" data-pos-fold="posOptions">
+                <span style="font-size:13.5px;font-weight:800;">⚡ 未平倉選擇權（${openOpts.length} 筆）</span>
+                <span style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
+                  <span style="font-size:12px;font-weight:800;color:${sumOptPnl >= 0 ? "var(--emerald)" : "var(--rose)"};">${sumOptPnl >= 0 ? "+" : ""}USD ${CV.fmt(sumOptPnl)}</span>
+                  <span style="color:var(--muted);font-size:12px;">${foldPref.posOptions ? "▴" : "▾"}</span>
+                </span>
+              </button>
+              ${foldPref.posOptions ? `
+                <div style="margin-top:8px;padding-top:8px;border-top:1px solid var(--border);">
+                  <div class="roi-grid" style="margin-bottom:8px;">
+                    <div class="roi-box"><small>💰 權利金合計</small><b style="color:${sumPrem >= 0 ? "var(--emerald)" : "var(--rose)"};">${sumPrem >= 0 ? "+" : ""}$${CV.fmt(sumPrem)}</b></div>
+                    <div class="roi-box"><small>📉 未平倉價值(反向)</small><b style="color:${sumOpenVal >= 0 ? "var(--emerald)" : "var(--rose)"};">${sumOpenVal >= 0 ? "+" : ""}$${CV.fmt(sumOpenVal)}</b></div>
+                    <div class="roi-box"><small>📊 未實現損益</small><b style="color:${sumOptPnl >= 0 ? "var(--emerald)" : "var(--rose)"};">${sumOptPnl >= 0 ? "+" : ""}$${CV.fmt(sumOptPnl)}</b><small>≈ NT$${CV.fmt(sumOptPnl * optFx)}</small></div>
+                  </div>
+                  ${optPacks.map(({ tx, m }) => {
+                    const oi = m.optInfo || {};
+                    const posMatch = W.positions.find(p => normSym(p.symbol) === normSym(tx.symbol));
+                    const underPx = posMatch && Number(posMatch.last_price) > 0 ? Number(posMatch.last_price) : 0;
+                    return `
+                      <div class="pos-row">
+                        <div style="min-width:0;flex:1;">
+                          <div style="font-weight:800;font-size:13px;display:flex;align-items:center;gap:4px;flex-wrap:wrap;">
+                            <span>${CV.esc(tx.symbol)}</span>
+                            <span class="badge ${oi.side === "sell" ? "badge-gold" : "badge-primary"}" style="font-size:10px;padding:1px 6px;">${oi.side} ${oi.optType}${oi.strike ? ` $${oi.strike}` : ""}</span>
+                            <span class="badge badge-emerald" style="font-size:9.5px;padding:1px 5px;">${tx.shares} 口</span>
+                          </div>
+                          <div class="small-muted">開倉 ${CV.esc(tx.tx_date)}${oi.expDate ? `・到期 ${CV.esc(oi.expDate)}` : ""}${underPx > 0 ? `・標的現價 $${CV.fmt(underPx)}` : ""}・${CV.esc(tx.broker || "嘉信")}</div>
+                          <div style="font-size:11px;color:var(--muted);margin-top:1px;">
+                            賣價 $${oi.sellPrice}／買價 $${oi.buyPrice}・權利金 <b style="color:var(--ink);">${oi.premium >= 0 ? "+" : ""}$${CV.fmt(oi.premium)}</b>・未平倉 <b style="color:${oi.openVal >= 0 ? "var(--emerald)" : "var(--rose)"};">${oi.openVal >= 0 ? "+" : ""}$${CV.fmt(oi.openVal)}</b>
+                          </div>
+                        </div>
+                        <div style="text-align:right;flex-shrink:0;">
+                          <div style="font-weight:800;font-size:13px;color:${m.pnlNative >= 0 ? "var(--emerald)" : "var(--rose)"};">${m.pnlNative >= 0 ? "+" : ""}USD ${CV.fmt(m.pnlNative)}</div>
+                          <div class="small-muted">≈ NT$ ${CV.fmt(m.pnlTwd)}</div>
+                        </div>
+                        <div style="display:flex;align-items:center;gap:2px;flex-shrink:0;">
+                          <button type="button" class="del-btn" data-tx-clone="${tx.id}" title="一鍵複製新增">📋</button>
+                          <button type="button" class="del-btn" data-tx-edit="${tx.id}" title="編輯／平倉">✏️</button>
+                        </div>
+                      </div>`;
+                  }).join("")}
+                </div>` : ""}
+            </div>`;
+        })()}`;
     } else if (assetsSub === "accounts") {
       const renderAcctRow = a => {
         const effLoan = (a.acct_type === "mortgage" || a.acct_type === "loan")
@@ -2060,8 +2322,20 @@
         if (txTypeFilter !== "all" && tx.tx_type !== txTypeFilter) return false;
         return true;
       });
-      const symMap = new Map();
+      const txYearMap = new Map();
       baseScopedTx.forEach(tx => {
+        const yr = String(tx.tx_date || "").slice(0, 4);
+        if (/^\d{4}$/.test(yr)) txYearMap.set(yr, (txYearMap.get(yr) || 0) + 1);
+      });
+      const txYears = Array.from(txYearMap.entries()).sort((a, b) => b[0].localeCompare(a[0]));
+      if (txYearFilter !== "all" && !txYearMap.has(txYearFilter)) txYearFilter = "all";
+
+      const yearScopedTx = txYearFilter === "all"
+        ? baseScopedTx
+        : baseScopedTx.filter(tx => String(tx.tx_date || "").startsWith(txYearFilter));
+
+      const symMap = new Map();
+      yearScopedTx.forEach(tx => {
         const ns = normSym(tx.symbol);
         if (!ns) return;
         const cur = symMap.get(ns) || { key: ns, sym: String(tx.symbol || ns).trim(), name: "", cnt: 0 };
@@ -2071,10 +2345,10 @@
       });
       const symOptions = Array.from(symMap.values())
         .sort((a, b) => b.cnt - a.cnt || a.sym.localeCompare(b.sym))
-        .map(o => ({ key: o.key, label: o.name && o.name !== o.sym ? `${o.sym}・${o.name}` : o.sym, cnt: o.cnt }));
+        .map(o => ({ key: o.key, sym: o.sym, label: o.name && o.name !== o.sym ? `${o.sym}・${o.name}` : o.sym, cnt: o.cnt }));
       if (txSymbolFilter !== "all" && !symMap.has(txSymbolFilter)) txSymbolFilter = "all";
 
-      const filteredTx = baseScopedTx.filter(tx => {
+      const filteredTx = yearScopedTx.filter(tx => {
         if (txSymbolFilter !== "all" && normSym(tx.symbol) !== txSymbolFilter) return false;
         if (q && !`${tx.symbol} ${tx.name} ${tx.broker} ${tx.tx_date} ${tx.sell_date || ""} ${tx.note || ""}`.toLowerCase().includes(q)) return false;
         return true;
@@ -2097,9 +2371,14 @@
           } else if (tx.tx_type === "cashflow") {
             rowValNat = Number(tx.amount) || 0;
             rowValTwd = (tx.meta && Number(tx.meta.twd_amount)) || (rowValNat * m.fx);
+          } else if (tx.tx_type === "option") {
+            const oi = m.optInfo || {};
+            rowValNat = m.open ? (oi.openVal || 0) : (oi.premium || 0);
+            rowValTwd = rowValNat * m.fx;
+            aggCostTwd += m.costTwd;
           } else {
             if (tx.tx_type !== "ipo") aggCostTwd += m.costTwd;
-            const divNat = Number(tx.dividend) || 0;
+            const divNat = Number(m.effDiv ?? tx.dividend) || 0;
             const isHoldingExDiv = ["us_stock", "us_etf", "rsu", "tw_stock", "bond"].includes(tx.tx_type) && m.open;
             if (isHoldingExDiv && divNat > 0) {
               // Pure market value (matches 月損益表 RSU/美股/美債市值); show cumulative dividends separately!
@@ -2110,6 +2389,10 @@
             } else {
               rowValTwd = m.costTwd + m.pnlTwd;
               rowValNat = m.valNative;
+              if (divNat > 0) {
+                rowDivNat = divNat;
+                rowDivTwd = divNat * m.fx;
+              }
             }
           }
           aggValTwd += rowValTwd;
@@ -2122,37 +2405,78 @@
         }
         return { tx, m };
       });
+      // Sort transaction rows according to txSortOrder
+      rowPack.sort((a, b) => {
+        if (txSortOrder === "date_asc") {
+          return String(a.tx.tx_date || "").localeCompare(String(b.tx.tx_date || "")) || String(a.tx.symbol || "").localeCompare(String(b.tx.symbol || ""));
+        }
+        if (txSortOrder === "sell_desc") {
+          return String(b.tx.sell_date || b.tx.tx_date || "").localeCompare(String(a.tx.sell_date || a.tx.tx_date || ""));
+        }
+        if (txSortOrder === "amt_desc") return (b.m.costTwd || 0) - (a.m.costTwd || 0);
+        if (txSortOrder === "pnl_desc") return (b.m.pnlTwd || 0) - (a.m.pnlTwd || 0);
+        if (txSortOrder === "pnl_asc") return (a.m.pnlTwd || 0) - (b.m.pnlTwd || 0);
+        if (txSortOrder === "irr_desc") {
+          const ia = a.m.irr ?? a.m.simpleRet ?? -9999;
+          const ib = b.m.irr ?? b.m.simpleRet ?? -9999;
+          return ib - ia;
+        }
+        // default: date_desc (newest buy date first)
+        return String(b.tx.tx_date || "").localeCompare(String(a.tx.tx_date || "")) || String(a.tx.symbol || "").localeCompare(String(b.tx.symbol || ""));
+      });
       const aggXirr = aggCfs.length >= 2 ? computeXirr(aggCfs) : null;
       const ccyKeys = Object.keys(aggNativeByCcy);
       const singleFxCcy = (ccyKeys.length === 1 && ccyKeys[0] !== "TWD") ? ccyKeys[0] : "";
-      const activeTypeLbl = txTypeFilter !== "all" ? (TX_LABELS[txTypeFilter] || txTypeFilter).replace(/^\S+\s+/, "") : "篩選資產";
+      const activeTypeLbl = txSymbolFilter !== "all"
+        ? ((symOptions.find(o => o.key === txSymbolFilter) || {}).sym || txSymbolFilter)
+        : (txTypeFilter !== "all" ? (TX_LABELS[txTypeFilter] || txTypeFilter).replace(/^\S+\s+/, "") : "篩選資產");
       const valSubTxt = singleFxCcy
         ? `${singleFxCcy} ${CV.fmt(aggNativeByCcy[singleFxCcy])}${aggDivByCcy[singleFxCcy] > 0 ? `（另含配息 ${singleFxCcy} ${CV.fmt(aggDivByCcy[singleFxCcy])}）` : ""}`
         : (aggDivTwd > 0 ? `純市值（另含配息 NT$${CV.fmt(aggDivTwd)}）` : `共 ${filteredTx.length} 筆現值／總額`);
+      const hasTxFilt = !!(txSearchQ || txSymbolFilter !== "all" || txYearFilter !== "all" || txTypeFilter !== "all");
+      const showQuickSyms = symOptions.length > 1 && (txTypeFilter !== "all" || symOptions.length <= 16);
 
       bodyHtml = `
         <div class="card" style="padding:11px 13px;">
           <div style="display:flex;gap:5px;margin-bottom:7px;flex-wrap:wrap;">
-            <input id="txSearchInp" class="inp" type="search" value="${CV.esc(txSearchQ)}" placeholder="🔍 搜尋代號/名稱/銀行/年份" style="flex:1;min-width:140px;" />
+            <input id="txSearchInp" class="inp" type="search" value="${CV.esc(txSearchQ)}" placeholder="🔍 搜尋代號/名稱/銀行/備註" style="flex:1;min-width:130px;" />
             <button id="openBatchDivBtn" type="button" class="ghost-btn" style="flex:0 0 auto;padding:8px 9px;font-size:12px;color:var(--gold);">💵 批次配息</button>
             <button id="openAddTxBtn" type="button" class="primary-btn" style="width:auto;padding:8px 9px;font-size:12px;">➕ 新增</button>
             <button id="openPasteModalBtn2" type="button" class="ghost-btn" style="flex:0 0 auto;padding:8px 9px;font-size:12px;">📋 貼上</button>
           </div>
-          <div style="display:flex;gap:5px;margin-bottom:8px;align-items:center;">
-            <select id="txSymSel" class="sel" style="flex:1;padding:6px 8px;font-size:12px;">
-              <option value="all" ${txSymbolFilter === "all" ? "selected" : ""}>🎯 篩選特定股票／標的（全部 ${symOptions.length} 檔）</option>
+          <div style="display:flex;gap:5px;margin-bottom:7px;align-items:center;flex-wrap:wrap;">
+            <select id="txSymSel" class="sel" style="flex:1;min-width:130px;padding:6px 8px;font-size:12px;">
+              <option value="all" ${txSymbolFilter === "all" ? "selected" : ""}>🎯 全部標的 (${symOptions.length} 檔)</option>
               ${symOptions.map(o => `<option value="${CV.esc(o.key)}" ${txSymbolFilter === o.key ? "selected" : ""}>${CV.esc(o.label)} (${o.cnt}筆)</option>`).join("")}
             </select>
-            ${txSymbolFilter !== "all" ? `<button type="button" id="txSymClearBtn" class="mini-btn" style="color:var(--rose);padding:5px 9px;">✕ 清除</button>` : ""}
+            <select id="txYearSel" class="sel" style="width:auto;min-width:96px;padding:6px 8px;font-size:12px;">
+              <option value="all" ${txYearFilter === "all" ? "selected" : ""}>📅 全部年份</option>
+              ${txYears.map(([yr, cnt]) => `<option value="${yr}" ${txYearFilter === yr ? "selected" : ""}>${yr}年 (${cnt})</option>`).join("")}
+            </select>
+            <select id="txSortSel" class="sel" style="width:auto;min-width:132px;padding:6px 8px;font-size:12px;">
+              <option value="date_desc" ${txSortOrder === "date_desc" ? "selected" : ""}>🕒 買入日 新→舊</option>
+              <option value="date_asc" ${txSortOrder === "date_asc" ? "selected" : ""}>🕒 買入日 舊→新</option>
+              <option value="sell_desc" ${txSortOrder === "sell_desc" ? "selected" : ""}>🏁 賣出日 新→舊</option>
+              <option value="amt_desc" ${txSortOrder === "amt_desc" ? "selected" : ""}>💰 投入金額 大→小</option>
+              <option value="pnl_desc" ${txSortOrder === "pnl_desc" ? "selected" : ""}>📈 損益 高→低</option>
+              <option value="pnl_asc" ${txSortOrder === "pnl_asc" ? "selected" : ""}>📉 損益 低→高</option>
+              <option value="irr_desc" ${txSortOrder === "irr_desc" ? "selected" : ""}>⚡ XIRR 高→低</option>
+            </select>
+            ${hasTxFilt ? `<button type="button" id="txSymClearBtn" class="mini-btn" style="color:var(--rose);padding:5px 8px;">✕ 清除</button>` : ""}
           </div>
           <div class="pill-bar" style="padding-bottom:6px;">
             <button type="button" class="pill ${txStatusFilter === "open" ? "active" : ""}" data-txst="open">🟢 持有中／未到期 (${openAllCnt})</button>
             <button type="button" class="pill ${txStatusFilter === "closed" ? "active" : ""}" data-txst="closed">⚪ 已平倉／已到期 (${closedAllCnt})</button>
             <button type="button" class="pill ${txStatusFilter === "all" ? "active" : ""}" data-txst="all">📋 全部 (${nonLedgerTxs.length})</button>
           </div>
-          <div class="pill-bar" style="padding-bottom:0;">
+          <div class="pill-bar" style="padding-bottom:${showQuickSyms ? "6px" : "0"};">
             ${[["all", "全部類型"], ...Object.entries(TX_LABELS).filter(([k]) => !["income", "expense"].includes(k) && (nonLedgerTxs.some(x => x.tx_type === k) || ["us_stock", "tw_stock", "bond", "twd_cd", "fx_cd", "dividend", "cashflow"].includes(k)))].map(([k, v]) => `<button type="button" class="pill sub ${txTypeFilter === k ? "active" : ""}" data-txf="${k}">${v}</button>`).join("")}
           </div>
+          ${showQuickSyms ? `
+          <div class="pill-bar" style="padding-bottom:0;border-top:1px dashed var(--border);padding-top:6px;">
+            <button type="button" class="pill sub ${txSymbolFilter === "all" ? "active" : ""}" data-txsym="all" style="font-size:11px;padding:3px 8px;">🎯 全部 (${yearScopedTx.length})</button>
+            ${symOptions.slice(0, 18).map(o => `<button type="button" class="pill sub ${txSymbolFilter === o.key ? "active" : ""}" data-txsym="${CV.esc(o.key)}" style="font-size:11px;padding:3px 8px;">${CV.esc(o.sym)} (${o.cnt})</button>`).join("")}
+          </div>` : ""}
         </div>
 
         <div class="card" style="padding:10px 13px;">
@@ -2207,13 +2531,17 @@
                     ${isThirdPartyTx(tx) ? `<span class="badge badge-gold" style="font-size:9.5px;padding:1px 5px;">🏷️ 代買不計入</span>` : ""}
                   </div>
                   <div class="small-muted">
-                    ${CV.esc(tx.tx_date)}${tx.sell_date && tx.tx_type !== "cashflow" ? " → " + CV.esc(tx.sell_date) : (m.open ? ` → 持有 ${m.days} 天` : "")}・${CV.esc(tx.broker)}${!["twd_cd", "fx_cd", "insurance", "cashflow"].includes(tx.tx_type) ? `・${tx.shares} × ${tx.currency} ${tx.price}` : ""}
+                    ${tx.tx_type === "option" && m.optInfo
+                      ? `${CV.esc(tx.tx_date)}${tx.sell_date ? ` → ${CV.esc(tx.sell_date)}${m.optInfo.expired ? " (到期結算)" : " (平倉)"}` : (m.optInfo.expDate ? `・到期 ${CV.esc(m.optInfo.expDate)}` : ` → 持有 ${m.days} 天`)}・${tx.shares}口・賣$${m.optInfo.sellPrice}／買$${m.optInfo.buyPrice}・${CV.esc(tx.broker)}`
+                      : `${CV.esc(tx.tx_date)}${tx.sell_date && tx.tx_type !== "cashflow" ? " → " + CV.esc(tx.sell_date) : (m.open ? ` → 持有 ${m.days} 天` : "")}・${CV.esc(tx.broker)}${!["twd_cd", "fx_cd", "insurance", "cashflow"].includes(tx.tx_type) ? `・${tx.shares} × ${tx.currency} ${tx.price}` : ""}`}
                   </div>
+                  ${tx.tx_type === "option" && m.optInfo ? `<div style="font-size:10.5px;color:var(--primary);font-weight:700;">💰 權利金 ${m.optInfo.premium >= 0 ? "+" : ""}$${CV.fmt(m.optInfo.premium)}・${m.open ? `未平倉價值 ${m.optInfo.openVal >= 0 ? "+" : ""}$${CV.fmt(m.optInfo.openVal)}` : `平倉價值 ${m.optInfo.closeVal >= 0 ? "+" : ""}$${CV.fmt(m.optInfo.closeVal)}`}</div>` : ""}
+                  ${m.effDiv > 0 && !["dividend", "cashflow", "ipo"].includes(tx.tx_type) ? `<div style="font-size:10.5px;color:var(--gold);font-weight:700;">💰 已配息 ${tx.currency} ${CV.fmt(m.effDiv)}${m.divEvents && m.divEvents.length ? `（${m.divEvents.length}次除息・計入XIRR）` : ""}</div>` : ""}
                   ${m.accruedInfo ? `<div style="font-size:10.5px;color:var(--primary);font-weight:700;">💧 內含利息 +USD ${CV.fmt(m.accruedInfo.accruedUsd)}（${m.accruedInfo.lastCouponDate.slice(5)}起 ${m.accruedInfo.accruedDays}天）</div>` : ""}
                   ${tx.note ? `<div class="small-muted" style="font-size:10.5px;">${CV.esc(tx.note)}</div>` : ""}
                 </div>
                 <div style="text-align:right;flex-shrink:0;">
-                  <div class="w-amt" style="font-weight:800;font-size:13px;">${tx.currency} ${CV.fmt(tx.amount)}</div>
+                  <div class="w-amt" style="font-weight:800;font-size:13px;">${tx.tx_type === "option" && m.optInfo ? `${m.open ? "未平倉 " : "權利金 "}${tx.currency} ${CV.fmt(m.open ? m.optInfo.openVal : m.optInfo.premium)}` : `${tx.currency} ${CV.fmt(tx.amount)}`}</div>
                   ${(!["dividend", "cashflow"].includes(tx.tx_type) && (m.pnlNative !== 0 || m.pnlTwd !== 0)) ? `<div style="font-size:11px;color:${pnlSign ? "var(--emerald)" : "var(--rose)"};">${m.open ? "未實現" : "損益"} ${pnlSign ? "+" : ""}${pnlDisp}</div>` : ""}
                   ${irrHtml}
                 </div>
@@ -2436,10 +2764,15 @@
     });
     const txSymSel = document.getElementById("txSymSel");
     if (txSymSel) txSymSel.addEventListener("change", e => { txSymbolFilter = e.target.value; txShowLimit = 80; renderAssets(); });
+    const txYearSel = document.getElementById("txYearSel");
+    if (txYearSel) txYearSel.addEventListener("change", e => { txYearFilter = e.target.value; txShowLimit = 80; renderAssets(); });
+    const txSortSel = document.getElementById("txSortSel");
+    if (txSortSel) txSortSel.addEventListener("change", e => { txSortOrder = e.target.value; txShowLimit = 80; renderAssets(); });
     const txSymClr = document.getElementById("txSymClearBtn");
-    if (txSymClr) txSymClr.addEventListener("click", () => { txSymbolFilter = "all"; txShowLimit = 80; renderAssets(); });
+    if (txSymClr) txSymClr.addEventListener("click", () => { txSearchQ = ""; txSymbolFilter = "all"; txYearFilter = "all"; txTypeFilter = "all"; txShowLimit = 80; renderAssets(); });
+    mount.querySelectorAll("[data-txsym]").forEach(b => b.addEventListener("click", () => { txSymbolFilter = b.dataset.txsym; txShowLimit = 80; renderAssets(); }));
     mount.querySelectorAll("[data-txst]").forEach(b => b.addEventListener("click", () => { txStatusFilter = b.dataset.txst; txShowLimit = 80; renderAssets(); }));
-    mount.querySelectorAll("[data-txf]").forEach(b => b.addEventListener("click", () => { txTypeFilter = b.dataset.txf; txShowLimit = 80; renderAssets(); }));
+    mount.querySelectorAll("[data-txf]").forEach(b => b.addEventListener("click", () => { txTypeFilter = b.dataset.txf; txSymbolFilter = "all"; txShowLimit = 80; renderAssets(); }));
     const moreBtn = document.getElementById("txLoadMoreBtn");
     if (moreBtn) moreBtn.addEventListener("click", () => { txShowLimit += 100; renderAssets(); });
   }
@@ -2485,34 +2818,72 @@
     return { niceMin, niceMax, ticks };
   }
 
-  function buildSvgChart(snaps, mode) {
-    if (!snaps.length) return `<div class="small-muted" style="text-align:center;padding:24px;">匯入歷史總表或建立第一筆月快照後，這裡會自動繪製成長曲線！</div>`;
-    let pts = [];
+  let pnlChartDragMode = "zoom"; // zoom | pan
+
+  function getChartBasePoints(snaps, mode, range) {
+    const realSnaps = snaps.filter(s => !s.is_forecast);
+    const fcSnaps = snaps.filter(s => !!s.is_forecast);
+    let pool = [];
+    if (range === "1y") pool = realSnaps.slice(-12);
+    else if (range === "3y") pool = realSnaps.slice(-36);
+    else if (range === "real") pool = realSnaps;
+    else if (range === "forecast") {
+      pool = fcSnaps.length ? (realSnaps.length ? [realSnaps[realSnaps.length - 1], ...fcSnaps] : fcSnaps) : realSnaps.slice(-12);
+    } else {
+      pool = snaps; // "all" (real + forecast)
+    }
+
     let nwFallbackSavings = false;
+    let pts = [];
     if (mode === "networth") {
-      // Strictly plot snapshots with recorded net_worth (> 0) so unrecorded months don't fall back to monthly savings!
-      const nwSnaps = snaps.filter(s => Number(s.net_worth) > 0);
-      if (nwSnaps.length) {
-        pts = nwSnaps.slice(-60).map(s => ({ ym: s.ym, val: Number(s.net_worth), fc: !!s.is_forecast }));
+      const nwPool = pool.filter(s => Number(s.net_worth) > 0);
+      if (nwPool.length) {
+        pts = nwPool.map(s => ({ ym: s.ym, val: Number(s.net_worth), fc: !!s.is_forecast }));
       } else {
-        nwFallbackSavings = true;
-        pts = snaps.slice(-36).map(s => ({ ym: s.ym, val: Number(s.savings_twd) || 0, fc: !!s.is_forecast }));
+        const anyNw = realSnaps.filter(s => Number(s.net_worth) > 0);
+        if (anyNw.length) {
+          pts = anyNw.map(s => ({ ym: s.ym, val: Number(s.net_worth), fc: !!s.is_forecast }));
+        } else {
+          nwFallbackSavings = true;
+          pts = pool.map(s => ({ ym: s.ym, val: Number(s.savings_twd) || 0, fc: !!s.is_forecast }));
+        }
       }
     } else {
-      pts = snaps.slice(-36).map(s => {
-        const val = mode === "invest" ? snapInvestTwd(s) : (Number(s.invest_pnl_twd) || 0);
-        return { ym: s.ym, val, fc: !!s.is_forecast };
-      });
+      pts = pool.map(s => ({
+        ym: s.ym,
+        val: mode === "invest" ? snapInvestTwd(s) : (Number(s.invest_pnl_twd) || 0),
+        fc: !!s.is_forecast
+      }));
     }
-    if (!pts.length) return `<div class="small-muted" style="text-align:center;padding:24px;">尚無足夠資料可繪製圖表。</div>`;
+    return { pts, nwFallbackSavings, hasForecast: fcSnaps.length > 0 };
+  }
 
-    const W_SVG = 480, H_SVG = 185, padL = 58, padR = 12, padT = 14, padB = 24;
+  function buildSvgChart(snaps, mode) {
+    if (!snaps.length) return `<div class="small-muted" style="text-align:center;padding:24px;">匯入歷史總表或建立第一筆月快照後，這裡會自動繪製成長曲線！</div>`;
+    const { pts: basePts, nwFallbackSavings, hasForecast } = getChartBasePoints(snaps, mode, pnlChartRange);
+    if (!basePts.length) return `<div class="small-muted" style="text-align:center;padding:24px;">尚無足夠資料可繪製圖表。</div>`;
+
+    let sIdx = 0, eIdx = basePts.length - 1;
+    if (pnlChartZoom && basePts.length >= 4) {
+      sIdx = Math.max(0, Math.min(basePts.length - 2, pnlChartZoom.startIdx));
+      eIdx = Math.max(sIdx + 1, Math.min(basePts.length - 1, pnlChartZoom.endIdx));
+      if (sIdx === 0 && eIdx === basePts.length - 1) pnlChartZoom = null;
+    } else {
+      pnlChartZoom = null;
+    }
+    const isZoomed = !!pnlChartZoom && (sIdx > 0 || eIdx < basePts.length - 1);
+    const pts = basePts.slice(sIdx, eIdx + 1);
+    const hoverIdx = (pnlChartHoverIdx !== null && pnlChartHoverIdx >= 0 && pnlChartHoverIdx < pts.length) ? pnlChartHoverIdx : null;
+
+    const W_SVG = 480, H_SVG = 192, padL = 58, padR = 14, padT = 16, padB = 26;
+    const plotW = W_SVG - padL - padR;
+    const plotH = H_SVG - padT - padB;
     const vals = pts.map(p => p.val);
     const rawMin = mode === "pnl" ? Math.min(0, ...vals) : Math.min(...vals);
     const rawMax = mode === "pnl" ? Math.max(0, ...vals) : Math.max(...vals);
     const { niceMin: minV, niceMax: maxV, ticks } = calcNiceTicks(rawMin, rawMax, 4);
-    const xAt = i => padL + (pts.length === 1 ? (W_SVG - padL - padR) / 2 : (i / (pts.length - 1)) * (W_SVG - padL - padR));
-    const yAt = v => padT + (1 - (v - minV) / (maxV - minV)) * (H_SVG - padT - padB);
+    const xAt = i => padL + (pts.length === 1 ? plotW / 2 : (i / (pts.length - 1)) * plotW);
+    const yAt = v => padT + (1 - (v - minV) / (maxV - minV)) * plotH;
 
     // Y-axis gridlines & formatted TWD amount labels
     let gridHtml = `<line x1="${padL}" y1="${padT}" x2="${padL}" y2="${H_SVG - padB}" stroke="var(--border)" stroke-width="1" />`;
@@ -2523,48 +2894,114 @@
       gridHtml += `<text x="${padL - 6}" y="${(y + 3.5).toFixed(1)}" text-anchor="end" font-size="9.5" font-weight="700" fill="var(--muted)">${fmtYAxisAmt(tv)}</text>`;
     });
 
+    // Forecast boundary divider when mixing real & forecast
+    const firstFcIdx = pts.findIndex(p => p.fc);
+    if (firstFcIdx > 0) {
+      const bx = xAt(firstFcIdx);
+      gridHtml += `<line x1="${bx.toFixed(1)}" y1="${padT}" x2="${bx.toFixed(1)}" y2="${H_SVG - padB}" stroke="#F59E0B" stroke-width="1.2" stroke-dasharray="3 3" opacity="0.85" />`;
+      gridHtml += `<text x="${Math.min(W_SVG - padR - 2, bx + 3).toFixed(1)}" y="${padT + 9}" font-size="8.5" font-weight="700" fill="#D97706">預估▶</text>`;
+    }
+
     let shapes = "";
     if (mode === "pnl") {
       const zeroY = yAt(0);
-      const bw = Math.max(4, Math.min(13, (W_SVG - padL - padR) / Math.max(1, pts.length) - 2));
+      const bw = Math.max(3, Math.min(18, plotW / Math.max(1, pts.length) - 1.5));
       pts.forEach((p, i) => {
         const x = xAt(i) - bw / 2;
         const y = p.val >= 0 ? yAt(p.val) : zeroY;
         const h = Math.max(1.5, Math.abs(yAt(p.val) - zeroY));
-        shapes += `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${bw.toFixed(1)}" height="${h.toFixed(1)}" rx="2" fill="${p.val >= 0 ? "#10B981" : "#EF4444"}" opacity="${p.fc ? "0.45" : "0.88"}"><title>${p.ym}: NT$${CV.fmt(p.val)}</title></rect>`;
+        const isH = hoverIdx === i;
+        shapes += `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${bw.toFixed(1)}" height="${h.toFixed(1)}" rx="2" fill="${p.val >= 0 ? "#10B981" : "#EF4444"}" opacity="${isH ? "1" : (p.fc ? "0.45" : "0.85")}" ${isH ? `stroke="var(--ink)" stroke-width="1.2"` : ""}><title>${p.ym}: NT$${CV.fmt(p.val)}</title></rect>`;
       });
     } else {
-      const realPts = pts.filter(p => !p.fc);
+      const realIdxList = pts.map((p, i) => (!p.fc ? i : -1)).filter(i => i >= 0);
       const allPath = pts.map((p, i) => `${i === 0 ? "M" : "L"}${xAt(i).toFixed(1)},${yAt(p.val).toFixed(1)}`).join(" ");
-      const realPath = realPts.map((p, i) => `${i === 0 ? "M" : "L"}${xAt(i).toFixed(1)},${yAt(p.val).toFixed(1)}`).join(" ");
+      const realPath = realIdxList.map((idx, k) => `${k === 0 ? "M" : "L"}${xAt(idx).toFixed(1)},${yAt(pts[idx].val).toFixed(1)}`).join(" ");
       if (pts.some(p => p.fc)) shapes += `<path d="${allPath}" fill="none" stroke="#F59E0B" stroke-width="2" stroke-dasharray="4 3" />`;
-      if (realPts.length > 1) {
-        const area = `${realPath} L${xAt(realPts.length - 1).toFixed(1)},${H_SVG - padB} L${xAt(0).toFixed(1)},${H_SVG - padB} Z`;
+      if (realIdxList.length > 1) {
+        const firstR = realIdxList[0], lastR = realIdxList[realIdxList.length - 1];
+        const area = `${realPath} L${xAt(lastR).toFixed(1)},${H_SVG - padB} L${xAt(firstR).toFixed(1)},${H_SVG - padB} Z`;
         shapes += `<path d="${area}" fill="var(--primary)" opacity="0.12" />`;
-        shapes += `<path d="${realPath}" fill="none" stroke="var(--primary)" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" />`;
+        shapes += `<path d="${realPath}" fill="none" stroke="var(--primary)" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" />`;
       }
-      // Show clear interactive dots (larger for sparse networth checkpoints)
-      const dotR = (mode === "networth" && pts.length <= 24) ? 3.5 : 2.3;
+      const dotR = pts.length <= 18 ? 3.4 : (pts.length <= 40 ? 2.2 : 1.4);
       pts.forEach((p, i) => {
         const isLast = i === pts.length - 1;
-        shapes += `<circle cx="${xAt(i).toFixed(1)}" cy="${yAt(p.val).toFixed(1)}" r="${isLast ? 4.2 : dotR}" fill="${p.fc ? "#F59E0B" : "var(--primary)"}" stroke="var(--surface)" stroke-width="${isLast ? 1.5 : 0.8}"><title>${p.ym}${p.fc ? " (預估)" : ""}: NT$${CV.fmt(p.val)}</title></circle>`;
+        const isH = hoverIdx === i;
+        const r = isH ? 5 : (isLast ? 4 : dotR);
+        shapes += `<circle cx="${xAt(i).toFixed(1)}" cy="${yAt(p.val).toFixed(1)}" r="${r}" fill="${isH ? "#F59E0B" : (p.fc ? "#F59E0B" : "var(--primary)")}" stroke="var(--surface)" stroke-width="${(isLast || isH) ? 1.6 : 0.7}"><title>${p.ym}${p.fc ? " (預估)" : ""}: NT$${CV.fmt(p.val)}</title></circle>`;
       });
     }
-    const first = pts[0], mid = pts[Math.floor(pts.length / 2)], last = pts[pts.length - 1];
+
+    // Active crosshair when user tapped/hovered a point
+    if (hoverIdx !== null) {
+      const hx = xAt(hoverIdx), hy = yAt(pts[hoverIdx].val);
+      shapes += `<line x1="${hx.toFixed(1)}" y1="${padT}" x2="${hx.toFixed(1)}" y2="${H_SVG - padB}" stroke="var(--primary)" stroke-width="1" stroke-dasharray="2 2" opacity="0.75" />`;
+      shapes += `<circle cx="${hx.toFixed(1)}" cy="${hy.toFixed(1)}" r="4.8" fill="none" stroke="var(--primary)" stroke-width="1.8" />`;
+    }
+
+    // Dynamic X-axis labels (up to 5 non-overlapping ticks)
+    const xTickCount = pts.length <= 2 ? pts.length : Math.min(5, pts.length);
+    const xTickIndices = [];
+    for (let k = 0; k < xTickCount; k++) {
+      const idx = xTickCount === 1 ? 0 : Math.round((k / (xTickCount - 1)) * (pts.length - 1));
+      if (!xTickIndices.includes(idx)) xTickIndices.push(idx);
+    }
+    const xLabelsHtml = xTickIndices.map((idx, k) => {
+      const anchor = k === 0 ? "start" : (k === xTickIndices.length - 1 ? "end" : "middle");
+      return `<text x="${xAt(idx).toFixed(1)}" y="${H_SVG - 6}" text-anchor="${anchor}" font-size="9.5" fill="var(--muted)">${pts[idx].ym}</text>`;
+    }).join("");
+
+    const activePt = hoverIdx !== null ? pts[hoverIdx] : pts[pts.length - 1];
     const peakV = Math.max(...vals);
     const lowV = Math.min(...vals);
+    const presets = [
+      ["1y", "近1年"],
+      ["3y", "近3年"],
+      ["real", "全部歷史"],
+      ...(hasForecast ? [["all", "含預估"], ["forecast", "✨預估"]] : [])
+    ];
+    const canZoomIn = pts.length > 4;
+    const canPanL = isZoomed && sIdx > 0;
+    const canPanR = isZoomed && eIdx < basePts.length - 1;
+    const minimapLeftPct = basePts.length > 1 ? (sIdx / (basePts.length - 1)) * 100 : 0;
+    const minimapWidthPct = basePts.length > 1 ? Math.max(6, ((eIdx - sIdx) / (basePts.length - 1)) * 100) : 100;
+
     return `
-      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:4px;font-size:11px;color:var(--muted);padding:0 4px 4px;">
-        <span>區間 ${fmtYAxisAmt(lowV)} ～ ${fmtYAxisAmt(peakV)}${mode === "networth" ? (nwFallbackSavings ? "（尚無淨資產快照・暫顯示月儲蓄）" : `（共 ${pts.length} 筆淨資產紀錄）`) : ""}</span>
-        <span>最新 (${last.ym}${last.fc ? " 預估" : ""})：<b style="color:var(--ink);">NT$ ${CV.fmt(last.val)}</b></span>
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:5px;flex-wrap:wrap;margin-bottom:6px;">
+        <div class="pill-bar" style="padding:0;gap:4px;">
+          ${presets.map(([k, lbl]) => `<button type="button" class="pill sub ${pnlChartRange === k ? "active" : ""}" data-pcr="${k}" style="padding:3px 8px;font-size:11px;">${lbl}</button>`).join("")}
+        </div>
+        <div style="display:flex;align-items:center;gap:3px;flex-wrap:wrap;">
+          ${isZoomed ? `<button type="button" class="mini-btn" data-pc-drag="${pnlChartDragMode === "pan" ? "zoom" : "pan"}" style="padding:2px 6px;font-size:10.5px;color:var(--primary);">${pnlChartDragMode === "pan" ? "✋ 拖曳平移" : "🔍 框選放大"}</button>` : ""}
+          <button type="button" class="mini-btn" data-pc-act="in" ${canZoomIn ? "" : "disabled"} style="padding:2px 6px;font-size:11px;${canZoomIn ? "" : "opacity:0.4;"}">🔍+</button>
+          <button type="button" class="mini-btn" data-pc-act="out" ${isZoomed ? "" : "disabled"} style="padding:2px 6px;font-size:11px;${isZoomed ? "" : "opacity:0.4;"}">🔍−</button>
+          ${isZoomed ? `<button type="button" class="mini-btn" data-pc-act="left" ${canPanL ? "" : "disabled"} style="padding:2px 5px;font-size:10.5px;${canPanL ? "" : "opacity:0.4;"}">◀</button>` : ""}
+          ${isZoomed ? `<button type="button" class="mini-btn" data-pc-act="right" ${canPanR ? "" : "disabled"} style="padding:2px 5px;font-size:10.5px;${canPanR ? "" : "opacity:0.4;"}">▶</button>` : ""}
+          ${isZoomed ? `<button type="button" class="mini-btn" data-pc-act="reset" style="padding:2px 6px;font-size:10.5px;color:var(--rose);">↺ 重置</button>` : ""}
+        </div>
       </div>
-      <svg viewBox="0 0 ${W_SVG} ${H_SVG}" style="width:100%;height:auto;display:block;">
+      <div id="pnlChartReadout" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:4px;font-size:11px;color:var(--muted);padding:0 4px 4px;">
+        <span>區間 ${fmtYAxisAmt(lowV)} ～ ${fmtYAxisAmt(peakV)}${mode === "networth" ? (nwFallbackSavings ? "（暫顯示月儲蓄）" : `（${pts.length} 筆）`) : `（${pts[0].ym}～${pts[pts.length - 1].ym}）`}</span>
+        <span>${hoverIdx !== null ? "📌 " : "最新 "}<b>${activePt.ym}${activePt.fc ? " 預估" : ""}</b>：<b style="color:${mode === "pnl" ? (activePt.val >= 0 ? "var(--emerald)" : "var(--rose)") : "var(--ink)"};">${mode === "pnl" && activePt.val > 0 ? "+" : ""}NT$ ${CV.fmt(activePt.val)}</b></span>
+      </div>
+      <svg id="pnlChartSvg" viewBox="0 0 ${W_SVG} ${H_SVG}" data-base-len="${basePts.length}" data-sidx="${sIdx}" data-eidx="${eIdx}" style="width:100%;height:auto;display:block;touch-action:none;cursor:${isZoomed && pnlChartDragMode === "pan" ? "grab" : "crosshair"};user-select:none;">
         ${gridHtml}
         ${shapes}
-        <text x="${padL}" y="${H_SVG - 6}" font-size="9.5" fill="var(--muted)">${first.ym}</text>
-        ${pts.length >= 3 ? `<text x="${((padL + W_SVG - padR) / 2).toFixed(1)}" y="${H_SVG - 6}" text-anchor="middle" font-size="9.5" fill="var(--muted)">${mid.ym}</text>` : ""}
-        ${pts.length >= 2 ? `<text x="${W_SVG - padR}" y="${H_SVG - 6}" text-anchor="end" font-size="9.5" fill="var(--muted)">${last.ym}</text>` : ""}
-      </svg>`;
+        <rect id="pnlChartBrush" x="0" y="${padT}" width="0" height="${plotH}" fill="var(--primary)" opacity="0.18" stroke="var(--primary)" stroke-width="1" style="display:none;pointer-events:none;" />
+        ${xLabelsHtml}
+      </svg>
+      ${isZoomed ? `
+        <div style="margin-top:4px;padding:0 4px;">
+          <div style="position:relative;height:6px;background:var(--surface-soft);border-radius:999px;overflow:hidden;border:1px solid var(--border);">
+            <div style="position:absolute;top:0;bottom:0;left:${minimapLeftPct.toFixed(1)}%;width:${minimapWidthPct.toFixed(1)}%;background:var(--primary);border-radius:999px;opacity:0.75;"></div>
+          </div>
+          <div style="display:flex;justify-content:space-between;font-size:10px;color:var(--muted);margin-top:2px;">
+            <span>${basePts[0].ym}</span>
+            <span>已縮放顯示 ${pts.length} / ${basePts.length} 個月（可拖曳平移或按 ↺ 重置）</span>
+            <span>${basePts[basePts.length - 1].ym}</span>
+          </div>
+        </div>` : `<div class="small-muted" style="text-align:center;font-size:10px;margin-top:3px;">💡 可在圖表上左右拖曳框選放大指定區間，或點選任一月份檢視精確金額</div>`}`;
   }
 
   function computeAnnualSummaries(sortedReal) {
@@ -2718,6 +3155,7 @@
       }
 
       const list = sorted.slice().reverse().filter(s => {
+        if (pnlYearFilter === "real") return !s.is_forecast;
         if (pnlYearFilter === "forecast") return !!s.is_forecast;
         if (pnlYearFilter !== "all" && !s.ym.startsWith(pnlYearFilter)) return false;
         return true;
@@ -2766,8 +3204,9 @@
           ${foldPref.pnlMonthly ? `
           <div style="margin-top:9px;padding-top:9px;border-top:1px solid var(--border);">
           <div class="pill-bar">
-            <button type="button" class="pill sub ${pnlYearFilter === "all" ? "active" : ""}" data-pyf="all">全部年份</button>
+            <button type="button" class="pill sub ${pnlYearFilter === "real" ? "active" : ""}" data-pyf="real">📋 實際歷史</button>
             ${sorted.some(s => s.is_forecast) ? `<button type="button" class="pill sub ${pnlYearFilter === "forecast" ? "active" : ""}" data-pyf="forecast">✨ 預估</button>` : ""}
+            ${sorted.some(s => s.is_forecast) ? `<button type="button" class="pill sub ${pnlYearFilter === "all" ? "active" : ""}" data-pyf="all">全部(含預估)</button>` : ""}
             ${years.map(y => `<button type="button" class="pill sub ${pnlYearFilter === y ? "active" : ""}" data-pyf="${y}">${y}</button>`).join("")}
           </div>
           ${list.length ? (() => {
@@ -2787,7 +3226,7 @@
               sumExp += mExp;
               sumSettle += Math.round(mInc - (mExp - lPrin) + pnl);
             });
-            const fltLbl = pnlYearFilter === "all" ? "歷年合計" : (pnlYearFilter === "forecast" ? "✨ 預估合計" : `${pnlYearFilter} 年總損益`);
+            const fltLbl = pnlYearFilter === "real" ? "實際歷年合計" : (pnlYearFilter === "all" ? "全部(含預估)合計" : (pnlYearFilter === "forecast" ? "✨ 預估合計" : `${pnlYearFilter} 年總損益`));
             return `
               <div style="background:var(--surface-soft);border:1px solid var(--border);border-radius:11px;padding:9px 10px;margin:4px 0 8px;">
                 <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:6px;">
@@ -3049,15 +3488,28 @@
       const cfAll = W.transactions
         .filter(tx => tx.tx_type === "cashflow")
         .sort((a, b) => (b.tx_date || "").localeCompare(a.tx_date || ""));
+      const cfYearMap = new Map();
+      cfAll.forEach(tx => {
+        const yr = String(tx.tx_date || "").slice(0, 4);
+        if (/^\d{4}$/.test(yr)) cfYearMap.set(yr, (cfYearMap.get(yr) || 0) + 1);
+      });
+      const cfYears = Array.from(cfYearMap.entries()).sort((a, b) => b[0].localeCompare(a[0]));
+      if (cfYearFilter !== "all" && !cfYearMap.has(cfYearFilter)) cfYearFilter = "all";
+
       const cfMonthMap = new Map();
       cfAll.forEach(tx => {
-        const ymKey = (tx.tx_date || "").slice(0, 7);
-        if (ymKey) cfMonthMap.set(ymKey, (cfMonthMap.get(ymKey) || 0) + 1);
+        const dt = String(tx.tx_date || "");
+        if (cfYearFilter !== "all" && !dt.startsWith(cfYearFilter)) return;
+        const mm = dt.slice(5, 7);
+        if (/^\d{2}$/.test(mm)) cfMonthMap.set(mm, (cfMonthMap.get(mm) || 0) + 1);
       });
-      const cfMonths = Array.from(cfMonthMap.entries()).sort((a, b) => b[0].localeCompare(a[0]));
+      const cfMonths = Array.from(cfMonthMap.entries()).sort((a, b) => a[0].localeCompare(b[0]));
       if (cfMonthFilter !== "all" && !cfMonthMap.has(cfMonthFilter)) cfMonthFilter = "all";
+
       const cfList = cfAll.filter(tx => {
-        if (cfMonthFilter !== "all" && !(tx.tx_date || "").startsWith(cfMonthFilter)) return false;
+        const dt = String(tx.tx_date || "");
+        if (cfYearFilter !== "all" && dt.slice(0, 4) !== cfYearFilter) return false;
+        if (cfMonthFilter !== "all" && dt.slice(5, 7) !== cfMonthFilter) return false;
         if (cfBucketFilter !== "all" && tx.symbol !== cfBucketFilter && !(tx.meta && tx.meta.bucket === cfBucketFilter)) return false;
         const amt = Number(tx.amount) || 0;
         if (cfDirFilter === "in" && amt < 0) return false;
@@ -3123,12 +3575,16 @@
           ${foldPref.cfList ? `
             <div style="margin-top:9px;padding-top:9px;border-top:1px solid var(--border);">
               <div style="display:flex;gap:5px;margin-bottom:6px;align-items:center;flex-wrap:wrap;">
-                <select id="cfMonthSel" class="sel" style="width:auto;min-width:126px;padding:6px 8px;font-size:12px;">
-                  <option value="all" ${cfMonthFilter === "all" ? "selected" : ""}>📅 全部月份 (${cfAll.length})</option>
-                  ${cfMonths.map(([mKey, cnt]) => `<option value="${CV.esc(mKey)}" ${cfMonthFilter === mKey ? "selected" : ""}>${CV.esc(mKey)} (${cnt}筆)</option>`).join("")}
+                <select id="cfYearSel" class="sel" style="width:auto;min-width:104px;padding:6px 8px;font-size:12px;">
+                  <option value="all" ${cfYearFilter === "all" ? "selected" : ""}>📅 全部年份 (${cfAll.length})</option>
+                  ${cfYears.map(([yr, cnt]) => `<option value="${yr}" ${cfYearFilter === yr ? "selected" : ""}>${yr}年 (${cnt}筆)</option>`).join("")}
+                </select>
+                <select id="cfMonthSel" class="sel" style="width:auto;min-width:100px;padding:6px 8px;font-size:12px;">
+                  <option value="all" ${cfMonthFilter === "all" ? "selected" : ""}>🗓️ 全部月份</option>
+                  ${cfMonths.map(([mm, cnt]) => `<option value="${mm}" ${cfMonthFilter === mm ? "selected" : ""}>${Number(mm)}月 (${cnt}筆)</option>`).join("")}
                 </select>
                 <input id="cfSearchInp" class="inp" type="search" value="${CV.esc(cfSearchQ)}" placeholder="🔍 搜尋項目 / 備註 / 金額..." style="flex:1;min-width:130px;padding:6px 9px;font-size:12px;" />
-                ${(cfSearchQ || cfMonthFilter !== "all" || cfBucketFilter !== "all" || cfDirFilter !== "all") ? `<button type="button" id="cfClearFiltBtn" class="mini-btn" style="color:var(--rose);">清除</button>` : ""}
+                ${(cfSearchQ || cfYearFilter !== "all" || cfMonthFilter !== "all" || cfBucketFilter !== "all" || cfDirFilter !== "all") ? `<button type="button" id="cfClearFiltBtn" class="mini-btn" style="color:var(--rose);">清除</button>` : ""}
               </div>
               <div class="pill-bar" style="padding-bottom:5px;">
                 <button type="button" class="pill sub ${cfDirFilter === "all" ? "active" : ""}" data-cfdir="all">全部流向</button>
@@ -3172,7 +3628,159 @@
     mount.querySelectorAll("[data-ann-yr]").forEach(b => b.addEventListener("click", () => { annualViewYear = b.dataset.annYr; renderPnl(); }));
     const osBtn = document.getElementById("openSnapModalBtn"); if (osBtn) osBtn.addEventListener("click", openSnapshotModal);
     const orBtn = document.getElementById("openRsuModalBtn"); if (orBtn) orBtn.addEventListener("click", openRsuModal);
-    mount.querySelectorAll("[data-pcm]").forEach(b => b.addEventListener("click", () => { pnlChartMode = b.dataset.pcm; renderPnl(); }));
+    mount.querySelectorAll("[data-pcm]").forEach(b => b.addEventListener("click", () => {
+      pnlChartMode = b.dataset.pcm;
+      pnlChartZoom = null;
+      pnlChartHoverIdx = null;
+      pnlChartDragMode = "zoom";
+      renderPnl();
+    }));
+    mount.querySelectorAll("[data-pcr]").forEach(b => b.addEventListener("click", () => {
+      pnlChartRange = b.dataset.pcr;
+      pnlChartZoom = null;
+      pnlChartHoverIdx = null;
+      pnlChartDragMode = "zoom";
+      renderPnl();
+    }));
+    mount.querySelectorAll("[data-pc-drag]").forEach(b => b.addEventListener("click", () => {
+      pnlChartDragMode = b.dataset.pcDrag;
+      renderPnl();
+    }));
+    mount.querySelectorAll("[data-pc-act]").forEach(b => b.addEventListener("click", () => {
+      const svg = document.getElementById("pnlChartSvg");
+      if (!svg) return;
+      const baseLen = Number(svg.dataset.baseLen) || 0;
+      let sIdx = Number(svg.dataset.sidx) || 0;
+      let eIdx = Number(svg.dataset.eidx) || Math.max(0, baseLen - 1);
+      const span = eIdx - sIdx;
+      const act = b.dataset.pcAct;
+      if (act === "reset") {
+        pnlChartZoom = null;
+        pnlChartDragMode = "zoom";
+      } else if (act === "in" && span >= 4) {
+        const trim = Math.max(1, Math.floor(span * 0.22));
+        sIdx = Math.min(eIdx - 3, sIdx + trim);
+        eIdx = Math.max(sIdx + 3, eIdx - trim);
+        pnlChartZoom = { startIdx: sIdx, endIdx: eIdx };
+        pnlChartDragMode = "pan";
+      } else if (act === "out") {
+        const expand = Math.max(2, Math.ceil(span * 0.35));
+        sIdx = Math.max(0, sIdx - expand);
+        eIdx = Math.min(baseLen - 1, eIdx + expand);
+        pnlChartZoom = (sIdx === 0 && eIdx === baseLen - 1) ? null : { startIdx: sIdx, endIdx: eIdx };
+        if (!pnlChartZoom) pnlChartDragMode = "zoom";
+      } else if (act === "left" && sIdx > 0) {
+        const shift = Math.max(1, Math.round(span * 0.35));
+        const d = Math.min(sIdx, shift);
+        pnlChartZoom = { startIdx: sIdx - d, endIdx: eIdx - d };
+      } else if (act === "right" && eIdx < baseLen - 1) {
+        const shift = Math.max(1, Math.round(span * 0.35));
+        const d = Math.min(baseLen - 1 - eIdx, shift);
+        pnlChartZoom = { startIdx: sIdx + d, endIdx: eIdx + d };
+      }
+      pnlChartHoverIdx = null;
+      renderPnl();
+    }));
+    const chartSvg = document.getElementById("pnlChartSvg");
+    if (chartSvg) {
+      const baseLen = Number(chartSvg.dataset.baseLen) || 0;
+      const sIdx = Number(chartSvg.dataset.sidx) || 0;
+      const eIdx = Number(chartSvg.dataset.eidx) || Math.max(0, baseLen - 1);
+      const visLen = eIdx - sIdx + 1;
+      const isZoomed = sIdx > 0 || eIdx < baseLen - 1;
+      const padL = 58, padR = 14, W_SVG = 480, plotW = W_SVG - padL - padR;
+      const brush = document.getElementById("pnlChartBrush");
+      const toSvgX = clientX => {
+        const rect = chartSvg.getBoundingClientRect();
+        return ((clientX - rect.left) / Math.max(1, rect.width)) * W_SVG;
+      };
+      const svgXToLocalIdx = sx => {
+        if (visLen <= 1) return 0;
+        const t = Math.max(0, Math.min(1, (sx - padL) / plotW));
+        return Math.round(t * (visLen - 1));
+      };
+      let dragStartSvgX = null;
+      let dragging = false;
+      chartSvg.addEventListener("pointerdown", e => {
+        if (e.button && e.button !== 0) return;
+        dragStartSvgX = toSvgX(e.clientX);
+        dragging = true;
+        try { chartSvg.setPointerCapture(e.pointerId); } catch {}
+      });
+      chartSvg.addEventListener("pointermove", e => {
+        if (!dragging || dragStartSvgX === null) return;
+        const curX = toSvgX(e.clientX);
+        if (Math.abs(curX - dragStartSvgX) < 5) return;
+        if ((!isZoomed || pnlChartDragMode === "zoom") && brush) {
+          const x1 = Math.max(padL, Math.min(W_SVG - padR, Math.min(dragStartSvgX, curX)));
+          const x2 = Math.max(padL, Math.min(W_SVG - padR, Math.max(dragStartSvgX, curX)));
+          brush.setAttribute("x", x1.toFixed(1));
+          brush.setAttribute("width", Math.max(2, x2 - x1).toFixed(1));
+          brush.style.display = "block";
+        }
+      });
+      const endDrag = e => {
+        if (!dragging || dragStartSvgX === null) return;
+        dragging = false;
+        const endX = toSvgX(e.clientX);
+        if (brush) brush.style.display = "none";
+        const deltaX = endX - dragStartSvgX;
+        dragStartSvgX = null;
+        if (Math.abs(deltaX) < 8) {
+          // Single tap / click -> inspect that month!
+          const idx = svgXToLocalIdx(endX);
+          pnlChartHoverIdx = (pnlChartHoverIdx === idx) ? null : idx;
+          renderPnl();
+          return;
+        }
+        if (isZoomed && pnlChartDragMode === "pan") {
+          // Drag left/right to pan across timeline
+          const shiftPts = Math.round((-deltaX / plotW) * Math.max(1, visLen - 1));
+          if (shiftPts !== 0) {
+            const span = eIdx - sIdx;
+            const ns = Math.max(0, Math.min(baseLen - 1 - span, sIdx + shiftPts));
+            pnlChartZoom = { startIdx: ns, endIdx: ns + span };
+            pnlChartHoverIdx = null;
+            renderPnl();
+          }
+        } else if (baseLen >= 4) {
+          // Drag box -> zoom directly into selected time range!
+          const i1 = svgXToLocalIdx(Math.min(endX - deltaX, endX));
+          const i2 = svgXToLocalIdx(Math.max(endX - deltaX, endX));
+          if (i2 - i1 >= 2) {
+            pnlChartZoom = { startIdx: sIdx + i1, endIdx: sIdx + i2 };
+            pnlChartDragMode = "pan";
+            pnlChartHoverIdx = null;
+            renderPnl();
+          }
+        }
+      };
+      chartSvg.addEventListener("pointerup", endDrag);
+      chartSvg.addEventListener("pointercancel", () => { dragging = false; dragStartSvgX = null; if (brush) brush.style.display = "none"; });
+      chartSvg.addEventListener("wheel", e => {
+        if (baseLen < 4) return;
+        e.preventDefault();
+        const span = eIdx - sIdx;
+        const anchorLocal = svgXToLocalIdx(toSvgX(e.clientX));
+        const anchorGlobal = sIdx + anchorLocal;
+        const ratio = visLen > 1 ? anchorLocal / (visLen - 1) : 0.5;
+        if (e.deltaY < 0 && span > 3) {
+          const newSpan = Math.max(3, Math.floor(span * 0.75));
+          const ns = Math.max(0, Math.min(baseLen - 1 - newSpan, Math.round(anchorGlobal - ratio * newSpan)));
+          pnlChartZoom = { startIdx: ns, endIdx: ns + newSpan };
+          pnlChartDragMode = "pan";
+          pnlChartHoverIdx = null;
+          renderPnl();
+        } else if (e.deltaY > 0 && isZoomed) {
+          const newSpan = Math.min(baseLen - 1, Math.ceil(span * 1.35) + 1);
+          const ns = Math.max(0, Math.min(baseLen - 1 - newSpan, Math.round(anchorGlobal - ratio * newSpan)));
+          pnlChartZoom = (ns === 0 && ns + newSpan >= baseLen - 1) ? null : { startIdx: ns, endIdx: ns + newSpan };
+          if (!pnlChartZoom) pnlChartDragMode = "zoom";
+          pnlChartHoverIdx = null;
+          renderPnl();
+        }
+      }, { passive: false });
+    }
     mount.querySelectorAll("[data-pnl-fold]").forEach(b => b.addEventListener("click", () => {
       const k = b.dataset.pnlFold;
       foldPref[k] = !foldPref[k];
@@ -3497,6 +4105,8 @@
     }));
 
     mount.querySelectorAll("[data-cfdir]").forEach(b => b.addEventListener("click", () => { cfDirFilter = b.dataset.cfdir; renderPnl(); }));
+    const cfYearSel = document.getElementById("cfYearSel");
+    if (cfYearSel) cfYearSel.addEventListener("change", e => { cfYearFilter = e.target.value; renderPnl(); });
     const cfMonthSel = document.getElementById("cfMonthSel");
     if (cfMonthSel) cfMonthSel.addEventListener("change", e => { cfMonthFilter = e.target.value; renderPnl(); });
     const cfS = document.getElementById("cfSearchInp");
@@ -3508,7 +4118,7 @@
       if (el2) { el2.focus(); try { el2.setSelectionRange(pos, pos); } catch {} }
     });
     const cfClr = document.getElementById("cfClearFiltBtn");
-    if (cfClr) cfClr.addEventListener("click", () => { cfSearchQ = ""; cfMonthFilter = "all"; cfBucketFilter = "all"; cfDirFilter = "all"; renderPnl(); });
+    if (cfClr) cfClr.addEventListener("click", () => { cfSearchQ = ""; cfYearFilter = "all"; cfMonthFilter = "all"; cfBucketFilter = "all"; cfDirFilter = "all"; renderPnl(); });
 
     mount.querySelectorAll("[data-cf-clone]").forEach(b => b.addEventListener("click", () => {
       const tx = W.transactions.find(x => x.id === b.dataset.cfClone);
@@ -4084,8 +4694,205 @@
     };
   }
 
+  // ---- Dedicated Option Editor Modal (Matches 選擇權(NYSE) exact formula!) ----
+  function openEditOptionModal(tx, isNewPrefill = false) {
+    const isNew = !tx || isNewPrefill;
+    const o = Object.assign({
+      tx_type: "option", tx_date: CV.localToday(), sell_date: "", symbol: "", name: "",
+      broker: "嘉信", currency: "USD", shares: 1, price: 0, sell_price: 0, amount: 0,
+      realized_pnl: 0, dividend: 0, note: "", meta: {}
+    }, tx || {});
+    const m = o.meta || {};
+    const initSide = m.side || (/\bbuy\b/i.test(o.name || "") ? "buy" : "sell");
+    const initOptType = m.opt_type || (/\bput\b/i.test(o.name || "") ? "put" : "call");
+    const initStrike = Number(m.strike) || 0;
+    const initExp = m.exp_date || "";
+    const initBuyPx = m.buy_price !== undefined ? Number(m.buy_price) : (Number(o.price) || 0);
+    const initSellPx = m.sell_price !== undefined ? Number(m.sell_price) : (Number(o.sell_price) || 0);
+    const initFeeDisc = Number(m.fee_discount) || 0;
+    const initPrem = (m.premium !== undefined && m.premium !== null) ? Number(m.premium) : (Number(o.amount) || 0);
+    const initExpired = !!(o.sell_date && (m.expired !== undefined ? m.expired : ((initSide === "sell" && initBuyPx === 0) || (initSide === "buy" && initSellPx === 0))));
+
+    document.getElementById("waTitle").textContent = isNew ? "⚡ 新增選擇權交易" : `⚡ 編輯選擇權：${o.symbol} ${initSide} ${initOptType}${initStrike ? ` $${initStrike}` : ""}`;
+    document.getElementById("waBody").innerHTML = `
+      <div class="small-muted" style="margin-bottom:8px;line-height:1.45;">
+        比照 <b>選擇權(NYSE)</b> 公式：每口 100 股、單邊手續費 <b>$0.65 (commission) + $0.01 (industry fee)</b>；未平倉價值為反向；到期自動結算不計平倉手續費。
+      </div>
+      <div class="form-2">
+        <div><label class="lbl">標的代號 *</label><input id="eoptSym" class="inp" type="text" placeholder="例：MSFT / QQQ / ANT" value="${CV.esc(o.symbol)}" /></div>
+        <div><label class="lbl">券商</label><input id="eoptBroker" class="inp" type="text" value="${CV.esc(o.broker || "嘉信")}" /></div>
+      </div>
+      <div class="form-2">
+        <div>
+          <label class="lbl">交易類別 (Side)</label>
+          <select id="eoptSide" class="sel">
+            <option value="sell" ${initSide === "sell" ? "selected" : ""}>🔴 sell（賣出・先收權利金）</option>
+            <option value="buy" ${initSide === "buy" ? "selected" : ""}>🟢 buy（買入・先付權利金）</option>
+          </select>
+        </div>
+        <div>
+          <label class="lbl">Put / Call</label>
+          <select id="eoptType" class="sel">
+            <option value="call" ${initOptType === "call" ? "selected" : ""}>📈 call（買權）</option>
+            <option value="put" ${initOptType === "put" ? "selected" : ""}>📉 put（賣權）</option>
+          </select>
+        </div>
+      </div>
+      <div class="form-2">
+        <div><label class="lbl">履約價 Strike (USD)</label><input id="eoptStrike" class="inp" type="number" step="any" value="${initStrike || ""}" placeholder="例：570" /></div>
+        <div><label class="lbl">口數（1口＝100股）</label><input id="eoptContracts" class="inp" type="number" step="any" value="${o.shares || 1}" /></div>
+      </div>
+      <div class="form-2">
+        <div><label class="lbl">開倉／買入日期</label><input id="eoptDate" class="inp" type="date" value="${CV.esc(o.tx_date || CV.localToday())}" /></div>
+        <div><label class="lbl">到期日期 (Exp)</label><input id="eoptExp" class="inp" type="date" value="${CV.esc(initExp)}" /></div>
+      </div>
+      <div class="form-2">
+        <div>
+          <label class="lbl" style="display:flex;justify-content:space-between;"><span>平倉日期（留空＝未平倉）</span><button type="button" id="eoptExpireBtn" class="mini-btn" style="padding:0 5px;font-size:10px;color:var(--primary);">🏁 到期結算</button></label>
+          <input id="eoptCloseDate" class="inp" type="date" value="${CV.esc(o.sell_date || "")}" />
+        </div>
+        <div><label class="lbl">手續費折扣（USD/口）</label><input id="eoptFeeDisc" class="inp" type="number" step="0.01" value="${initFeeDisc}" /></div>
+      </div>
+      <label style="font-size:12px;display:inline-flex;align-items:center;gap:5px;margin-bottom:8px;cursor:pointer;font-weight:700;">
+        <input type="checkbox" id="eoptExpiredChk" ${initExpired ? "checked" : ""} /> 到期自動結算（免平倉 $0.65 commission ＋ $0.01 industry fee）
+      </label>
+      <div class="form-2">
+        <div><label class="lbl" id="eoptSellPxLbl">${initSide === "sell" ? "賣出價格（開倉價, USD）" : "賣出價格（平倉／目前市價）"}</label><input id="eoptSellPx" class="inp" type="number" step="any" value="${initSellPx}" /></div>
+        <div><label class="lbl" id="eoptBuyPxLbl">${initSide === "sell" ? "買入價格（平倉／目前市價）" : "買入價格（開倉價, USD）"}</label><input id="eoptBuyPx" class="inp" type="number" step="any" value="${initBuyPx}" /></div>
+      </div>
+      <div class="form-2">
+        <div>
+          <label class="lbl" style="display:flex;justify-content:space-between;"><span>權利金 (USD・可手改)</span><button type="button" id="eoptCalcPremBtn" class="mini-btn" style="padding:0 5px;font-size:10px;color:var(--primary);">🧮 重算</button></label>
+          <input id="eoptPrem" class="inp" type="number" step="any" value="${initPrem}" />
+        </div>
+        <div><label class="lbl">備註</label><input id="eoptNote" class="inp" type="text" value="${CV.esc(o.note || "")}" /></div>
+      </div>
+      <div id="eoptSummaryBox" style="background:var(--primary-soft);border:1px solid color-mix(in srgb,var(--primary) 25%,transparent);border-radius:10px;padding:9px 11px;margin-bottom:9px;font-size:12px;line-height:1.55;"></div>
+      <div class="row-btns">
+        <button id="eoptSaveBtn" type="button" class="primary-btn" style="flex:1;">💾 儲存選擇權</button>
+        ${!isNew ? `<button id="eoptDelBtn" type="button" class="mini-btn" style="color:var(--rose);">🗑️ 刪除</button>` : ""}
+      </div>`;
+
+    let userEditedPrem = !isNew && Math.abs(initPrem) > 0;
+    function readOptForm() {
+      const side = document.getElementById("eoptSide").value;
+      const optType = document.getElementById("eoptType").value;
+      const contracts = parseFloat(document.getElementById("eoptContracts").value) || 0;
+      const buyPrice = parseFloat(document.getElementById("eoptBuyPx").value) || 0;
+      const sellPrice = parseFloat(document.getElementById("eoptSellPx").value) || 0;
+      const feeDiscount = parseFloat(document.getElementById("eoptFeeDisc").value) || 0;
+      const closeDate = document.getElementById("eoptCloseDate").value || "";
+      const isOpen = !closeDate;
+      const expired = !isOpen && document.getElementById("eoptExpiredChk").checked;
+      const premEl = document.getElementById("eoptPrem");
+      const premOverride = userEditedPrem ? (parseFloat(premEl.value) || 0) : null;
+      return { side, optType, contracts, buyPrice, sellPrice, feeDiscount, closeDate, isOpen, expired, premOverride };
+    }
+    function refreshOptCalc(forcePrem = false) {
+      if (forcePrem) userEditedPrem = false;
+      const f = readOptForm();
+      const sLbl = document.getElementById("eoptSellPxLbl");
+      const bLbl = document.getElementById("eoptBuyPxLbl");
+      if (sLbl) sLbl.textContent = f.side === "sell" ? "賣出價格（開倉價, USD）" : "賣出價格（平倉／目前市價）";
+      if (bLbl) bLbl.textContent = f.side === "sell" ? "買入價格（平倉／目前市價）" : "買入價格（開倉價, USD）";
+      const om = calcOptionMetrics(f);
+      if (!userEditedPrem) document.getElementById("eoptPrem").value = om.calcPremium;
+      const box = document.getElementById("eoptSummaryBox");
+      if (box) {
+        const valLbl = f.isOpen ? "未平倉價值（反向）" : (f.expired ? "平倉價值（到期結算・免平倉費）" : "平倉價值（中途平倉・含手續費）");
+        const valAmt = f.isOpen ? om.openVal : om.closeVal;
+        box.innerHTML = `
+          <div style="display:flex;justify-content:space-between;"><span>💰 權利金（開倉・每口費 $${om.feePer.toFixed(2)}）</span><b>${om.premium >= 0 ? "+" : ""}USD ${CV.fmt(om.premium)}</b></div>
+          <div style="display:flex;justify-content:space-between;"><span>${f.isOpen ? "📉" : "🏁"} ${valLbl}</span><b style="color:${valAmt >= 0 ? "var(--emerald)" : "var(--rose)"};">${valAmt >= 0 ? "+" : ""}USD ${CV.fmt(valAmt)}</b></div>
+          <div style="display:flex;justify-content:space-between;margin-top:4px;padding-top:4px;border-top:1px dashed var(--border);font-size:13px;">
+            <span><b>📊 ${f.isOpen ? "未實現損益和" : "已實現損益和"}</b></span>
+            <b style="color:${om.pnl >= 0 ? "var(--emerald)" : "var(--rose)"};">${om.pnl >= 0 ? "+" : ""}USD ${CV.fmt(om.pnl)}</b>
+          </div>`;
+      }
+      return { f, om };
+    }
+
+    document.getElementById("eoptPrem").addEventListener("input", () => { userEditedPrem = true; refreshOptCalc(false); });
+    document.getElementById("eoptCalcPremBtn").addEventListener("click", () => refreshOptCalc(true));
+    document.getElementById("eoptExpireBtn").addEventListener("click", () => {
+      const exp = document.getElementById("eoptExp").value || CV.localToday();
+      document.getElementById("eoptCloseDate").value = exp;
+      document.getElementById("eoptExpiredChk").checked = true;
+      const side = document.getElementById("eoptSide").value;
+      if (side === "sell") document.getElementById("eoptBuyPx").value = 0;
+      else document.getElementById("eoptSellPx").value = 0;
+      refreshOptCalc(false);
+      CV.toast(`已設為 ${exp} 到期自動結算（免平倉手續費）✓`);
+    });
+    ["eoptSide", "eoptType", "eoptContracts", "eoptBuyPx", "eoptSellPx", "eoptFeeDisc", "eoptCloseDate", "eoptExpiredChk"].forEach(id => {
+      const el = document.getElementById(id);
+      if (el) el.addEventListener("input", () => refreshOptCalc(false));
+      if (el) el.addEventListener("change", () => refreshOptCalc(false));
+    });
+    refreshOptCalc(false);
+
+    document.getElementById("eoptSaveBtn").addEventListener("click", async () => {
+      const sym = document.getElementById("eoptSym").value.trim().toUpperCase();
+      if (!sym) { CV.toast("請輸入標的代號"); return; }
+      const { f, om } = refreshOptCalc(false);
+      const strike = parseFloat(document.getElementById("eoptStrike").value) || 0;
+      const dt = document.getElementById("eoptDate").value || CV.localToday();
+      const expDate = document.getElementById("eoptExp").value || "";
+      const closeDate = f.closeDate || null;
+      const name = `${sym} ${f.side} ${f.optType}${strike ? ` $${strike}` : ""}`;
+      const row = {
+        id: isNew ? CV.uuid() : o.id,
+        tx_type: "option",
+        tx_date: dt,
+        sell_date: closeDate,
+        symbol: sym,
+        name,
+        broker: document.getElementById("eoptBroker").value.trim() || "嘉信",
+        currency: "USD",
+        shares: f.contracts || 1,
+        price: f.buyPrice,
+        sell_price: f.sellPrice,
+        amount: om.premium,
+        realized_pnl: f.isOpen ? 0 : om.pnl,
+        dividend: 0,
+        dedup_key: isNew ? `opt|${sym}|${dt}|${strike}|${f.contracts}|${Date.now()}` : o.dedup_key,
+        note: document.getElementById("eoptNote").value.trim(),
+        meta: Object.assign({}, m, {
+          side: f.side,
+          opt_type: f.optType,
+          strike,
+          exp_date: expDate,
+          buy_price: f.buyPrice,
+          sell_price: f.sellPrice,
+          premium: om.premium,
+          open_val: f.isOpen ? om.openVal : 0,
+          close_val: f.isOpen ? 0 : om.closeVal,
+          fee_discount: f.feeDiscount,
+          expired: f.expired
+        })
+      };
+      await upsertRow("fin_transactions", "transactions", row);
+      wAddModal.classList.remove("open");
+      CV.renderAll();
+      CV.toast(isNew ? `已新增選擇權「${name}」✓` : `已更新選擇權「${name}」✓`);
+    });
+
+    const delBtn = document.getElementById("eoptDelBtn");
+    if (delBtn) delBtn.addEventListener("click", async () => {
+      if (!confirm("確定刪除此筆選擇權明細？")) return;
+      await deleteRow("fin_transactions", "transactions", o.id);
+      wAddModal.classList.remove("open");
+      CV.renderAll(); CV.toast("已刪除選擇權明細");
+    });
+    wAddModal.classList.add("open");
+  }
+
   // ---- Full Transaction / CD / Bond Editor Modal (Auto PnL = Sell - Buy + Dividend + CD Sync!) ----
   function openEditTxModal(tx, isNewPrefill = false) {
+    if (tx && tx.tx_type === "option") {
+      openEditOptionModal(tx, isNewPrefill);
+      return;
+    }
     const isNew = !tx || isNewPrefill;
     const o = Object.assign({
       tx_type: "us_stock", tx_date: CV.localToday(), sell_date: "", symbol: "", name: "",
@@ -4093,6 +4900,7 @@
       realized_pnl: 0, dividend: 0, note: "", meta: {}
     }, tx || {});
     const m = o.meta || {};
+    let pendingBondCouponLogs = Array.isArray(m.coupon_logs) ? m.coupon_logs.slice() : null;
     document.getElementById("waTitle").textContent = isNew ? "➕ 新增交易／定存／美債明細" : `✏️ 編輯明細：${o.name || o.symbol}`;
     document.getElementById("waBody").innerHTML = `
       <div class="form-2">
@@ -4111,21 +4919,27 @@
         <div><label class="lbl" id="etxSharesLbl">${o.tx_type === "bond" ? "面額 Face Value (USD)" : "股數／口數／面額"}</label><input id="etxShares" class="inp" type="number" step="any" value="${o.shares}" /></div>
         <div><label class="lbl" id="etxPriceLbl">${o.tx_type === "bond" ? "成交淨價（每 $100 報價，例 98.41）" : "買入價／本金"}</label><input id="etxPrice" class="inp" type="number" step="any" value="${o.tx_type === "bond" ? bondDisplayQuote(o.price) : o.price}" /></div>
       </div>
-      <div id="etxBondPanel" style="display:${o.tx_type === "bond" ? "block" : "none"};background:var(--primary-soft);border:1px solid color-mix(in srgb,var(--primary) 25%,transparent);border-radius:10px;padding:8px 10px;margin-bottom:8px;">
-        <div style="font-size:11.5px;font-weight:800;color:var(--primary);margin-bottom:6px;">🇺🇸 美債全價交割公式：淨價本金（面額 × 報價/100）＋ 買入前手息 ＋ 手續費</div>
-        <div class="form-2">
-          <div><label class="lbl">到期日 (Maturity)</label><input id="etxBondMat" class="inp" type="date" value="${CV.esc(m.maturity_date || "")}" /></div>
-          <div><label class="lbl">票面利率（小數例 0.05125）</label><input id="etxBondCpn" class="inp" type="number" step="0.00001" value="${m.coupon || 0}" /></div>
-        </div>
-        <div class="form-2" style="margin-bottom:4px;">
-          <div>
-            <label class="lbl" style="display:flex;justify-content:space-between;"><span>買入前手息 (Accrued)</span><button type="button" id="etxBondCalcAccBtn" class="mini-btn" style="padding:0 5px;font-size:10px;color:var(--primary);">🧮 試算</button></label>
-            <input id="etxBondBuyAcc" class="inp" type="number" step="any" value="${m.buy_accrued || 0}" />
+      <details id="etxBondPanel" ${isNew ? "open" : ""} style="display:${o.tx_type === "bond" ? "block" : "none"};background:var(--primary-soft);border:1px solid color-mix(in srgb,var(--primary) 25%,transparent);border-radius:10px;padding:7px 10px;margin-bottom:8px;">
+        <summary style="font-size:11.5px;font-weight:800;color:var(--primary);cursor:pointer;list-style:none;display:flex;justify-content:space-between;align-items:center;gap:6px;">
+          <span>🇺🇸 美債全價交割公式（到期 ${CV.esc(m.maturity_date || "未填")}・票面 ${m.coupon ? (Number(m.coupon) * 100).toFixed(3) + "%" : "—"}）</span>
+          <span style="font-size:10.5px;opacity:0.8;">點擊展開／收合 ▾</span>
+        </summary>
+        <div style="margin-top:8px;padding-top:7px;border-top:1px dashed color-mix(in srgb,var(--primary) 25%,transparent);">
+          <div class="small-muted" style="font-size:10.5px;margin-bottom:6px;">公式：淨價本金（面額 × 報價/100）＋ 買入前手息 ＋ 手續費</div>
+          <div class="form-2">
+            <div><label class="lbl">到期日 (Maturity)</label><input id="etxBondMat" class="inp" type="date" value="${CV.esc(m.maturity_date || "")}" /></div>
+            <div><label class="lbl">票面利率（小數例 0.05125）</label><input id="etxBondCpn" class="inp" type="number" step="0.00001" value="${m.coupon || 0}" /></div>
           </div>
-          <div><label class="lbl">手續費 (Fee, USD)</label><input id="etxBondFee" class="inp" type="number" step="any" value="${m.buy_fee || 0}" /></div>
+          <div class="form-2" style="margin-bottom:4px;">
+            <div>
+              <label class="lbl" style="display:flex;justify-content:space-between;"><span>買入前手息 (Accrued)</span><button type="button" id="etxBondCalcAccBtn" class="mini-btn" style="padding:0 5px;font-size:10px;color:var(--primary);">🧮 試算</button></label>
+              <input id="etxBondBuyAcc" class="inp" type="number" step="any" value="${m.buy_accrued || 0}" />
+            </div>
+            <div><label class="lbl">手續費 (Fee, USD)</label><input id="etxBondFee" class="inp" type="number" step="any" value="${m.buy_fee || 0}" /></div>
+          </div>
+          <div id="etxBondBreakdown" class="small-muted" style="font-size:11px;line-height:1.5;"></div>
         </div>
-        <div id="etxBondBreakdown" class="small-muted" style="font-size:11px;line-height:1.5;"></div>
-      </div>
+      </details>
       <div class="form-2">
         <div>
           <label class="lbl" style="display:flex;justify-content:space-between;"><span id="etxAmtLbl">${o.tx_type === "bond" ? "實際交割總成本（全價）" : "投入成本總額"}</span><button type="button" id="etxCalcAmtBtn" class="mini-btn" style="padding:0 5px;font-size:10px;">${o.tx_type === "bond" ? "=全價重算" : "=股×買價"}</button></label>
@@ -4134,12 +4948,19 @@
         <div><label class="lbl" id="etxSellPxLbl">${o.tx_type === "bond" ? "賣出淨價（每 $100，到期填 100）" : "賣出價／到期總金額"}</label><input id="etxSellPx" class="inp" type="number" step="any" value="${o.tx_type === "bond" && Number(o.sell_price) > 0 ? bondDisplayQuote(o.sell_price) : (o.sell_price || 0)}" /></div>
       </div>
       <div class="form-2">
-        <div><label class="lbl">已配息／利息</label><input id="etxDiv" class="inp" type="number" step="any" value="${o.dividend || 0}" /></div>
+        <div>
+          <label class="lbl" style="display:flex;justify-content:space-between;align-items:center;gap:4px;">
+            <span>已配息／利息</span>
+            <button type="button" id="etxBondSyncCpnBtn" class="mini-btn" style="display:${o.tx_type === "bond" ? "inline-flex" : "none"};padding:0 5px;font-size:10px;color:var(--gold);">🔄 依到期日補息</button>
+          </label>
+          <input id="etxDiv" class="inp" type="number" step="any" value="${o.dividend || 0}" />
+        </div>
         <div>
           <label class="lbl" style="display:flex;justify-content:space-between;"><span>已實現損益（自動試算）</span><button type="button" id="etxRecalcBtn" class="mini-btn" style="padding:0 5px;font-size:10px;color:var(--primary);">🧮重算</button></label>
           <input id="etxPnl" class="inp" type="number" step="any" value="${o.realized_pnl || 0}" />
         </div>
       </div>
+      <div id="etxBondCpnPreview" style="display:none;background:var(--gold-soft);border:1px solid color-mix(in srgb,var(--gold) 35%,transparent);border-radius:9px;padding:7px 9px;margin-bottom:8px;font-size:11px;line-height:1.45;"></div>
       <div style="background:var(--surface-soft);border:1px solid var(--border);border-radius:10px;padding:8px 10px;margin-bottom:8px;font-size:11.5px;">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:4px;">
           <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer;font-weight:700;">
@@ -4169,15 +4990,50 @@
     let userEditedPnl = false;
 
     function syncBondPanelVisibility() {
-      const isBond = document.getElementById("etxType").value === "bond";
+      const tp = document.getElementById("etxType").value;
+      if (tp === "option") {
+        openEditOptionModal(null, true);
+        return;
+      }
+      const isBond = tp === "bond";
       const bp = document.getElementById("etxBondPanel");
       if (bp) bp.style.display = isBond ? "block" : "none";
+      const bsc = document.getElementById("etxBondSyncCpnBtn");
+      if (bsc) bsc.style.display = isBond ? "inline-flex" : "none";
       const sl = document.getElementById("etxSharesLbl"); if (sl) sl.textContent = isBond ? "面額 Face Value (USD)" : "股數／口數／面額";
       const pl = document.getElementById("etxPriceLbl"); if (pl) pl.textContent = isBond ? "成交淨價（每 $100 報價，例 98.41）" : "買入價／本金";
       const al = document.getElementById("etxAmtLbl"); if (al) al.textContent = isBond ? "實際交割總成本（全價）" : "投入成本總額";
       const sp = document.getElementById("etxSellPxLbl"); if (sp) sp.textContent = isBond ? "賣出淨價（每 $100，到期填 100）" : "賣出價／到期總金額";
       const cb = document.getElementById("etxCalcAmtBtn"); if (cb) cb.textContent = isBond ? "=全價重算" : "=股×買價";
     }
+    const bondSyncCpnBtn = document.getElementById("etxBondSyncCpnBtn");
+    if (bondSyncCpnBtn) bondSyncCpnBtn.addEventListener("click", () => {
+      const face = parseFloat(document.getElementById("etxShares").value) || 0;
+      const cpn = parseFloat(document.getElementById("etxBondCpn").value) || 0;
+      const mat = document.getElementById("etxBondMat").value;
+      const buyDt = document.getElementById("etxDate").value || "";
+      const endDt = document.getElementById("etxSellDate").value || CV.localToday();
+      if (face <= 0 || cpn <= 0 || !mat || !buyDt) {
+        CV.toast("請先填妥「面額」、「買入日」、「到期日」與「票面利率」（可點開美債公式確認）");
+        const bp = document.getElementById("etxBondPanel");
+        if (bp) bp.open = true;
+        return;
+      }
+      const sched = generateBondCouponSchedule(face, cpn, mat, buyDt, endDt);
+      pendingBondCouponLogs = sched.logs;
+      document.getElementById("etxDiv").value = sched.total;
+      userEditedPnl = false;
+      recalcTxForm(true);
+      const pv = document.getElementById("etxBondCpnPreview");
+      if (pv) {
+        pv.style.display = "block";
+        pv.innerHTML = sched.logs.length
+          ? `✅ 依半年配息日（到期日 ${CV.esc(mat)} 回推・每次 $${CV.fmt(sched.perPay)}）共計 <b>${sched.logs.length} 次</b>，合計 <b>USD ${CV.fmt(sched.total)}</b>（儲存後將寫入日期明細並計入含息 XIRR）：<br/>` +
+            sched.logs.map(x => `<span class="badge badge-gold" style="font-size:10px;margin:2px 3px 0 0;">${x.date} +$${CV.fmt(x.amount)}</span>`).join("")
+          : `ℹ️ 持有期間（${CV.esc(buyDt)} ～ ${CV.esc(endDt)}）尚未遇到半年配息日，已配息為 USD 0（內含息仍會即時計算）。`;
+      }
+      CV.toast(sched.logs.length ? `已自動更新 ${sched.logs.length} 次配息共 USD ${CV.fmt(sched.total)} ✓` : "持有期間尚未達首個配息日（已配息 USD 0）");
+    });
     const bondAccBtn = document.getElementById("etxBondCalcAccBtn");
     if (bondAccBtn) bondAccBtn.addEventListener("click", () => {
       const face = parseFloat(document.getElementById("etxShares").value) || 0;
@@ -4205,28 +5061,26 @@
       const box = document.getElementById("etxDivLookupBox");
       if (!box) return;
       const tp = document.getElementById("etxType").value;
-      const sym = normSym(document.getElementById("etxSym").value);
+      const sym = document.getElementById("etxSym").value.trim();
       const dt1 = document.getElementById("etxDate").value || "1900-01-01";
       const dt2 = document.getElementById("etxSellDate").value || CV.localToday();
-      if (!sym || ["twd_cd", "fx_cd", "insurance", "dividend", "cashflow"].includes(tp)) { box.innerHTML = ""; return; }
-      const hits = W.transactions.filter(x =>
-        x.tx_type === "dividend" && normSym(x.symbol) === sym &&
-        x.tx_date >= dt1 && x.tx_date <= dt2
-      );
-      if (!hits.length) { box.innerHTML = ""; return; }
-      const sumDiv = hits.reduce((s, x) => s + (Number(x.dividend) || Number(x.amount) || 0), 0);
+      const sh = parseFloat(document.getElementById("etxShares").value) || 0;
       const ccy = document.getElementById("etxCcy").value;
+      if (!sym || sh <= 0 || !["us_stock", "us_etf", "rsu", "tw_stock"].includes(tp)) { box.innerHTML = ""; return; }
+      const info = getLotDividendEvents({ tx_type: tp, symbol: sym, tx_date: dt1, sell_date: "", shares: sh, currency: ccy, dividend: 0 }, dt2);
+      if (!info.events.length) { box.innerHTML = ""; return; }
+      const taxLbl = info.netPct < 1 ? `稅後${Math.round(info.netPct * 100)}%` : "免預扣";
       box.innerHTML = `
         <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;padding-top:4px;border-top:1px dashed var(--border);">
-          <span style="color:var(--primary);font-weight:700;">💰 持有期間同標的配息：${hits.length} 筆共 ${ccy} ${CV.fmt(sumDiv)}</span>
+          <span style="color:var(--primary);font-weight:700;">💰 除息試算 (${taxLbl})：${info.events.length} 次共 ${ccy} ${CV.fmt(info.total)}</span>
           <button type="button" id="etxPullDivBtn" class="mini-btn" style="color:var(--primary);padding:2px 7px;font-size:10.5px;">➕ 帶入已配息並重算</button>
         </div>`;
       const pb = document.getElementById("etxPullDivBtn");
       if (pb) pb.addEventListener("click", () => {
-        document.getElementById("etxDiv").value = Number(sumDiv.toFixed(2));
+        document.getElementById("etxDiv").value = Number(info.total.toFixed(2));
         userEditedPnl = false;
         recalcTxForm(true);
-        CV.toast(`已帶入持有期間 ${hits.length} 筆配息並重算損益 ✓`);
+        CV.toast(`已帶入持有期間 ${info.events.length} 次配息 (${ccy} ${CV.fmt(info.total)}) 並重算損益 ✓`);
       });
     }
 
@@ -4335,7 +5189,7 @@
     document.getElementById("etxRecalcBtn").addEventListener("click", () => { userEditedPnl = false; recalcTxForm(true); });
     ["etxType", "etxCcy", "etxShares", "etxPrice", "etxSellPx", "etxDiv", "etxRate", "etxAutoCalcChk", "etxIncDivChk", "etxBondMat", "etxBondCpn", "etxBondBuyAcc", "etxBondFee"].forEach(id => {
       const el = document.getElementById(id);
-      if (el) el.addEventListener("input", () => recalcTxForm(false));
+      if (el) el.addEventListener("input", () => { recalcTxForm(false); if (id === "etxShares") refreshDivLookup(); });
       if (el) el.addEventListener("change", () => { recalcTxForm(false); refreshDivLookup(); });
     });
     ["etxSym", "etxDate", "etxSellDate"].forEach(id => {
@@ -4375,6 +5229,7 @@
         if (bCpn > 0) newMeta.coupon = bCpn;
         newMeta.buy_accrued = bAcc;
         newMeta.buy_fee = bFee;
+        if (Array.isArray(pendingBondCouponLogs)) newMeta.coupon_logs = pendingBondCouponLogs;
       } else if (rateVal > 0) {
         newMeta.rate = rateVal;
       }
@@ -4396,6 +5251,17 @@
         meta: newMeta
       };
       await upsertRow("fin_transactions", "transactions", row);
+
+      // Sync open US Bond position's paid_interest / maturity_date / coupon when updated in bond editor
+      if (tp === "bond" && !sd) {
+        const matchPos = W.positions.find(p => p.market === "BOND" && p.name === row.name && p.broker === row.broker && Math.abs(Number(p.shares) - sh) < 1);
+        if (matchPos) {
+          const pm = Object.assign({}, matchPos.meta || {}, { paid_interest: row.dividend });
+          if (newMeta.maturity_date) pm.maturity_date = newMeta.maturity_date;
+          if (newMeta.coupon > 0) pm.coupon = newMeta.coupon;
+          await upsertRow("fin_positions", "positions", Object.assign({}, matchPos, { meta: pm }));
+        }
+      }
 
       // 2-Way Sync: When a TWD/FX CD is closed (sell_date set), auto-remove matching active CD from fin_accounts!
       let cdRemovedMsg = "";
