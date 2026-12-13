@@ -306,6 +306,22 @@
       display: flex; align-items: center; justify-content: space-between; gap: 8px;
       padding: 9px 0; border-bottom: 1px solid var(--border);
     }
+    .pos-row b, .w-amt, .bk-rank-amt, .bk-rank-pct, .pnl-sum-amt { font-variant-numeric: tabular-nums; }
+    .pnl-sum-row {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%;
+    }
+    .pnl-sum-amt {
+      margin-left: auto; font-weight: 800; font-size: 13.5px; text-align: right; white-space: nowrap;
+      padding-right: 6px;
+    }
+    .pnl-expand-stats {
+      display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-bottom: 8px;
+    }
+    .pnl-expand-stat {
+      background: var(--surface); border: 1px solid var(--border); border-radius: 9px; padding: 6px 8px;
+    }
+    .pnl-expand-stat small { display: block; font-size: 10.5px; color: var(--muted); font-weight: 700; }
+    .pnl-expand-stat b { display: block; font-size: 13px; font-weight: 800; margin-top: 1px; font-variant-numeric: tabular-nums; }
     .pos-row:last-child { border-bottom: none; padding-bottom: 2px; }
     .chart-box {
       width: 100%; overflow: hidden; border-radius: 12px;
@@ -979,15 +995,21 @@
         </div>
       </div>
 
-      <div class="card">
-        <div class="sec-title">
-          <span>🧾 刷卡＆福利使用明細</span>
-          <div style="display:flex;align-items:center;gap:6px;">
-            <button id="spLogScopeBtn" type="button" class="mini-btn">僅看本月</button>
-            <span id="spLogCount" class="badge badge-primary">0 筆</span>
+      <div class="card" style="padding:11px 13px;">
+        <details open>
+          <summary style="padding:2px 0;">
+            <span>🧾 刷卡＆福利使用明細</span>
+            <span style="display:inline-flex;align-items:center;gap:6px;margin-left:auto;margin-right:6px;">
+              <span id="spLogCount" class="badge badge-primary">0 筆</span>
+            </span>
+          </summary>
+          <div style="margin-top:8px;padding-top:8px;border-top:1px solid var(--border);">
+            <div style="display:flex;justify-content:flex-end;margin-bottom:6px;">
+              <button id="spLogScopeBtn" type="button" class="mini-btn">僅看本月</button>
+            </div>
+            <div id="spLogsList"></div>
           </div>
-        </div>
-        <div id="spLogsList"></div>
+        </details>
       </div>
     </main>
 
