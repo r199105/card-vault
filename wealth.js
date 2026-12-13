@@ -2053,14 +2053,17 @@
         return true;
       });
 
-      let aggCostTwd = 0, aggValTwd = 0, aggPnlTwd = 0;
+      let aggCostTwd = 0, aggValTwd = 0, aggDivTwd = 0, aggPnlTwd = 0;
       const aggNativeByCcy = {};
+      const aggDivByCcy = {};
       const aggCfs = [];
       const rowPack = filteredTx.map(tx => {
         const m = calcTxMetrics(tx);
         if (!isThirdPartyTx(tx)) {
           let rowValTwd = 0;
           let rowValNat = 0;
+          let rowDivNat = 0;
+          let rowDivTwd = 0;
           if (tx.tx_type === "dividend") {
             rowValTwd = m.pnlTwd;
             rowValNat = m.pnlNative;
@@ -2069,13 +2072,25 @@
             rowValTwd = (tx.meta && Number(tx.meta.twd_amount)) || (rowValNat * m.fx);
           } else {
             if (tx.tx_type !== "ipo") aggCostTwd += m.costTwd;
-            rowValTwd = m.costTwd + m.pnlTwd;
-            rowValNat = m.valNative;
+            const divNat = Number(tx.dividend) || 0;
+            const isHoldingExDiv = ["us_stock", "us_etf", "rsu", "tw_stock", "bond"].includes(tx.tx_type) && m.open;
+            if (isHoldingExDiv && divNat > 0) {
+              // Pure market value (matches 月損益表 RSU/美股/美債市值); show cumulative dividends separately!
+              rowDivNat = divNat;
+              rowDivTwd = divNat * m.fx;
+              rowValNat = Math.max(0, m.valNative - divNat);
+              rowValTwd = rowValNat * m.fx;
+            } else {
+              rowValTwd = m.costTwd + m.pnlTwd;
+              rowValNat = m.valNative;
+            }
           }
           aggValTwd += rowValTwd;
+          aggDivTwd += rowDivTwd;
           aggPnlTwd += m.pnlTwd;
           const ccyKey = tx.currency || "TWD";
           aggNativeByCcy[ccyKey] = (aggNativeByCcy[ccyKey] || 0) + rowValNat;
+          if (rowDivNat > 0) aggDivByCcy[ccyKey] = (aggDivByCcy[ccyKey] || 0) + rowDivNat;
           if (m.cfsTwd && m.cfsTwd.length >= 2) aggCfs.push(...m.cfsTwd);
         }
         return { tx, m };
@@ -2084,6 +2099,9 @@
       const ccyKeys = Object.keys(aggNativeByCcy);
       const singleFxCcy = (ccyKeys.length === 1 && ccyKeys[0] !== "TWD") ? ccyKeys[0] : "";
       const activeTypeLbl = txTypeFilter !== "all" ? (TX_LABELS[txTypeFilter] || txTypeFilter).replace(/^\S+\s+/, "") : "篩選資產";
+      const valSubTxt = singleFxCcy
+        ? `${singleFxCcy} ${CV.fmt(aggNativeByCcy[singleFxCcy])}${aggDivByCcy[singleFxCcy] > 0 ? `（另含配息 ${singleFxCcy} ${CV.fmt(aggDivByCcy[singleFxCcy])}）` : ""}`
+        : (aggDivTwd > 0 ? `純市值（另含配息 NT$${CV.fmt(aggDivTwd)}）` : `共 ${filteredTx.length} 筆現值／總額`);
 
       bodyHtml = `
         <div class="card" style="padding:11px 13px;">
@@ -2115,7 +2133,7 @@
             <div class="kpi-tile">
               <small>💰 ${CV.esc(activeTypeLbl)}總額 (台幣)</small>
               <b class="w-amt" style="color:var(--primary);">NT$ ${CV.fmt(aggValTwd)}</b>
-              <small style="margin-top:2px;">${singleFxCcy ? `${singleFxCcy} ${CV.fmt(aggNativeByCcy[singleFxCcy])}` : `共 ${filteredTx.length} 筆現值／總額`}</small>
+              <small style="margin-top:2px;">${valSubTxt}</small>
             </div>
             <div class="kpi-tile">
               <small>📦 篩選筆數 / 投入成本</small>
@@ -2980,6 +2998,10 @@
           <div style="margin-bottom:8px;">
             <label class="lbl">備註</label><input id="cfNoteInp" class="inp" type="text" placeholder="例：銀行匯款買美股、美債配息轉買QQQ、期貨入金" />
           </div>
+          <label style="font-size:12px;color:var(--muted);display:inline-flex;align-items:center;gap:5px;margin-bottom:7px;cursor:pointer;">
+            <input type="checkbox" id="cfSyncSnapChk" checked /> 同步累加至當月月損益快照（補登已算進月表的歷史紀錄請取消勾選）
+          </label>
+          <div id="cfSnapWarnBox" style="display:none;background:var(--gold-soft);border:1px solid color-mix(in srgb,var(--gold) 35%,transparent);border-radius:9px;padding:7px 9px;margin-bottom:8px;font-size:11.5px;line-height:1.45;"></div>
           <button id="cfSaveBtn" type="button" class="primary-btn">✅ 記錄現金流並自動重算當月損益</button>
         </div>
 
@@ -3215,6 +3237,45 @@
     const cfAmtInp = document.getElementById("cfAmtInp");
     const cfFxInp = document.getElementById("cfFxInp");
     const cfTwdInp = document.getElementById("cfTwdInp");
+    const cfDateInp = document.getElementById("cfDateInp");
+    const cfSyncSnapChk = document.getElementById("cfSyncSnapChk");
+    const cfSnapWarnBox = document.getElementById("cfSnapWarnBox");
+    function getSnapBucketCfInfo(targetYm, bucket) {
+      const snap = W.snapshots.find(s => s.ym === targetYm && !s.is_forecast);
+      if (!snap || !snap.details || !snap.details.cf) return null;
+      const cf = snap.details.cf;
+      const map = {
+        us_stock: { val: Number(cf.us_stock_usd) || 0, ccy: "USD" },
+        us_bond: { val: Number(cf.us_bond_usd) || 0, ccy: "USD" },
+        rsu: { val: Number(cf.rsu_usd) || 0, ccy: "USD" },
+        tw_stock: { val: Number(cf.tw_stock_twd) || 0, ccy: "TWD" },
+        tw_futures: { val: Number(cf.tw_futures_twd) || 0, ccy: "TWD" },
+        pension: { val: Number(cf.pension_twd) || 0, ccy: "TWD" }
+      };
+      const info = map[bucket];
+      return (info && Math.abs(info.val) >= 0.01) ? info : null;
+    }
+    function updateCfSnapWarn() {
+      if (!cfSnapWarnBox) return;
+      const dt = (cfDateInp && cfDateInp.value) || CV.localToday();
+      const targetYm = dt.slice(0, 7);
+      const buckets = cfMode === "transfer"
+        ? [document.getElementById("cfFromBucket")?.value, document.getElementById("cfToBucket")?.value].filter(Boolean)
+        : [document.getElementById("cfSingleBucket")?.value].filter(Boolean);
+      const hits = buckets.map(b => {
+        const info = getSnapBucketCfInfo(targetYm, b);
+        if (!info) return null;
+        const lbl = (CF_BUCKETS[b] && CF_BUCKETS[b].label) || b;
+        return `${lbl}（${info.ccy} ${CV.fmt(info.val)}）`;
+      }).filter(Boolean);
+      const willSync = !cfSyncSnapChk || cfSyncSnapChk.checked;
+      if (hits.length && willSync) {
+        cfSnapWarnBox.style.display = "block";
+        cfSnapWarnBox.innerHTML = `⚠️ <b>防重複提醒：</b>${CV.esc(targetYm)} 月損益快照目前已有 ${hits.join("、")} 現金流；若此筆已包含在該月表內（補登明細），請取消上方勾選避免 Double Count！`;
+      } else {
+        cfSnapWarnBox.style.display = "none";
+      }
+    }
     function autoCalcCfTwd() {
       if (!cfAmtInp || !cfTwdInp) return;
       const a = Math.abs(parseFloat(cfAmtInp.value) || 0);
@@ -3226,11 +3287,16 @@
       const lbl = document.getElementById("cfAmtLbl");
       if (lbl) lbl.textContent = `金額 (${ccy}) *`;
       if (a > 0) cfTwdInp.value = ccy === "USD" ? Math.round(a * fx) : Math.round(a);
+      updateCfSnapWarn();
     }
     if (cfAmtInp) cfAmtInp.addEventListener("input", autoCalcCfTwd);
     if (cfFxInp) cfFxInp.addEventListener("input", autoCalcCfTwd);
+    if (cfDateInp) cfDateInp.addEventListener("change", updateCfSnapWarn);
+    if (cfSyncSnapChk) cfSyncSnapChk.addEventListener("change", updateCfSnapWarn);
     const cfFromEl = document.getElementById("cfFromBucket"); if (cfFromEl) cfFromEl.addEventListener("change", autoCalcCfTwd);
+    const cfToEl = document.getElementById("cfToBucket"); if (cfToEl) cfToEl.addEventListener("change", updateCfSnapWarn);
     const cfSingleEl = document.getElementById("cfSingleBucket"); if (cfSingleEl) cfSingleEl.addEventListener("change", autoCalcCfTwd);
+    updateCfSnapWarn();
 
     const cfSave = document.getElementById("cfSaveBtn");
     if (cfSave) cfSave.addEventListener("click", async () => {
@@ -3239,6 +3305,7 @@
       const fx = parseFloat(cfFxInp && cfFxInp.value) || fxRate("USD");
       const twdOverride = parseFloat(document.getElementById("cfTwdInp").value) || 0;
       const note = document.getElementById("cfNoteInp").value.trim();
+      const syncSnap = !cfSyncSnapChk || cfSyncSnapChk.checked;
       if (amt <= 0) { CV.toast("請輸入金額"); return; }
       const targetYm = dt.slice(0, 7);
 
@@ -3254,18 +3321,20 @@
           tx_type: "cashflow", tx_date: dt, sell_date: dt, symbol: fromB,
           name: `${fMeta.label} 轉出 → ${tMeta.label}`, broker: note || "跨桶調度", currency: fMeta.ccy,
           shares: 1, price: -amt, sell_price: 0, amount: -amt, realized_pnl: 0, dividend: 0,
-          dedup_key: `cf|${fromB}|${dt}|-${amt}|${Date.now()}`, note, meta: { bucket: fromB, twd_amount: -outTwd, fx_rate: fx, direction: "out" }
+          dedup_key: `cf|${fromB}|${dt}|-${amt}|${Date.now()}`, note, meta: { bucket: fromB, twd_amount: -outTwd, fx_rate: fx, direction: "out", sync_snap: syncSnap }
         });
         await upsertRow("fin_transactions", "transactions", {
           tx_type: "cashflow", tx_date: dt, sell_date: dt, symbol: toB,
           name: `${tMeta.label} 轉入 ← ${fMeta.label}`, broker: note || "跨桶調度", currency: tMeta.ccy,
           shares: 1, price: inAmt, sell_price: 0, amount: inAmt, realized_pnl: 0, dividend: 0,
-          dedup_key: `cf|${toB}|${dt}|+${inAmt}|${Date.now() + 1}`, note, meta: { bucket: toB, twd_amount: outTwd, fx_rate: fx, direction: "in" }
+          dedup_key: `cf|${toB}|${dt}|+${inAmt}|${Date.now() + 1}`, note, meta: { bucket: toB, twd_amount: outTwd, fx_rate: fx, direction: "in", sync_snap: syncSnap }
         });
-        await applyCashflowToSnapshot(targetYm, fromB, -amt, -outTwd);
-        await applyCashflowToSnapshot(targetYm, toB, inAmt, outTwd);
+        if (syncSnap) {
+          await applyCashflowToSnapshot(targetYm, fromB, -amt, -outTwd);
+          await applyCashflowToSnapshot(targetYm, toB, inAmt, outTwd);
+        }
         CV.renderAll();
-        CV.toast(`已完成雙邊調度並重算 ${targetYm} 損益 ✓`);
+        CV.toast(syncSnap ? `已完成雙邊調度並重算 ${targetYm} 損益 ✓` : `已補登雙邊調度明細（未重複累加月表）✓`);
       } else {
         const b = document.getElementById("cfSingleBucket").value;
         const dir = document.getElementById("cfSingleDir").value;
@@ -3276,11 +3345,11 @@
           tx_type: "cashflow", tx_date: dt, sell_date: dt, symbol: b,
           name: `${bMeta.label} ${dir === "in" ? "入金" : "出金"}`, broker: note || "資金調度", currency: bMeta.ccy,
           shares: 1, price: signed, sell_price: 0, amount: signed, realized_pnl: 0, dividend: 0,
-          dedup_key: `cf|${b}|${dt}|${signed}|${Date.now()}`, note, meta: { bucket: b, twd_amount: twd, fx_rate: fx, direction: dir }
+          dedup_key: `cf|${b}|${dt}|${signed}|${Date.now()}`, note, meta: { bucket: b, twd_amount: twd, fx_rate: fx, direction: dir, sync_snap: syncSnap }
         });
-        await applyCashflowToSnapshot(targetYm, b, signed, twd);
+        if (syncSnap) await applyCashflowToSnapshot(targetYm, b, signed, twd);
         CV.renderAll();
-        CV.toast(`已記錄現金流並重算 ${targetYm} 損益 ✓`);
+        CV.toast(syncSnap ? `已記錄現金流並重算 ${targetYm} 損益 ✓` : `已補登現金流明細（未重複累加月表）✓`);
       }
     });
 
@@ -3730,6 +3799,9 @@
         <label class="lbl">備註／來源說明</label>
         <input id="ecfNote" class="inp" type="text" value="${CV.esc(initNote)}" placeholder="例：Google RSU、銀行匯款、美債配息轉買美股" />
       </div>
+      <label style="font-size:12px;color:var(--muted);display:inline-flex;align-items:center;gap:5px;margin-bottom:8px;cursor:pointer;">
+        <input type="checkbox" id="ecfSyncSnapChk" ${m.sync_snap === false ? "" : "checked"} /> 同步更新對應月份損益快照（僅改明細文字或補登歷史請取消勾選）
+      </label>
       <div id="ecfPreview" style="background:var(--surface-soft);border:1px solid var(--border);border-radius:10px;padding:8px 10px;margin-bottom:10px;font-size:12px;"></div>
       <div class="row-btns">
         <button id="ecfSaveBtn" type="button" class="primary-btn" style="flex:1;">💾 ${isNew ? "新增並重算損益" : "儲存修改並重算損益"}</button>
@@ -3813,9 +3885,11 @@
       const newName = nmEl.value.trim() || `${bMeta.label} ${newDir === "in" ? "入金" : "出金"}`;
       const newNote = ntEl.value.trim();
       const newYm = newDt.slice(0, 7);
+      const syncSnapEl = document.getElementById("ecfSyncSnapChk");
+      const syncSnap = !syncSnapEl || syncSnapEl.checked;
 
-      // If editing an existing record, reverse old cashflow contribution first
-      if (!isNew && tx) {
+      // If editing an existing record and syncing snapshot, reverse old cashflow contribution first
+      if (syncSnap && !isNew && tx && !(tx.meta && tx.meta.sync_snap === false)) {
         const oldYm = (tx.tx_date || "").slice(0, 7);
         const oldBucket = (tx.meta && tx.meta.bucket) || tx.symbol;
         const oldAmt = Number(tx.amount) || 0;
@@ -3844,14 +3918,17 @@
           bucket: newBucket,
           direction: newDir,
           twd_amount: signedTwd,
-          fx_rate: newFx
+          fx_rate: newFx,
+          sync_snap: syncSnap
         })
       });
       await upsertRow("fin_transactions", "transactions", row);
-      await applyCashflowToSnapshot(newYm, newBucket, signedAmt, signedTwd);
+      if (syncSnap) await applyCashflowToSnapshot(newYm, newBucket, signedAmt, signedTwd);
       wAddModal.classList.remove("open");
       CV.renderAll();
-      CV.toast(isNew ? `已新增「${newName}」並重算 ${newYm} 損益 ✓` : `已更新「${newName}」並同步重算損益 ✓`);
+      CV.toast(syncSnap
+        ? (isNew ? `已新增「${newName}」並重算 ${newYm} 損益 ✓` : `已更新「${newName}」並同步重算損益 ✓`)
+        : `已儲存「${newName}」（未更動月損益快照）✓`);
     });
 
     const delBtn = document.getElementById("ecfDelBtn");
@@ -4579,7 +4656,10 @@
     document.getElementById("waTitle").textContent = `✏️ 編輯 ${s.ym} 月損益資料（支援美金＆手動改匯率）`;
     document.getElementById("waBody").innerHTML = `
       <div class="small-muted" style="margin-bottom:8px;">美股／美債／RSU 皆可直接填 <b>美金 (USD)</b>，調整匯率時自動連動換算台幣並重算 <b>${s.ym}</b> 與 <b>${nextYmOf(s.ym)}</b>！</div>
-      <div style="font-weight:800;font-size:12px;margin-bottom:4px;">📈 期末投資資產＆匯率</div>
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:5px;flex-wrap:wrap;">
+        <span style="font-weight:800;font-size:12px;">📈 期末投資資產＆匯率</span>
+        <button type="button" id="esPullLiveBtn" class="mini-btn" style="background:var(--primary-soft);color:var(--primary);font-size:11px;padding:2px 8px;">🔄 帶入目前即時市值</button>
+      </div>
       <div class="form-2">
         <div><label class="lbl">美股總資產 (USD, 含債/RSU)</label><input id="esUs" class="inp" type="number" step="any" value="${s.us_stock_usd}" /></div>
         <div>
@@ -4651,6 +4731,24 @@
       esFxEl.value = fxRate("USD");
       syncEsUsdTwd();
       CV.toast(`已套用最新${fxSourceLabel()} USD ${fxRate("USD")}`);
+    });
+    const esPullLiveBtn = document.getElementById("esPullLiveBtn");
+    if (esPullLiveBtn) esPullLiveBtn.addEventListener("click", () => {
+      const t = computeTotals();
+      const googPos = W.positions.find(p => p.symbol === "GOOG");
+      const rsuSh = W.transactions.filter(x => x.tx_type === "rsu" && !x.sell_date).reduce((sum, x) => sum + (Number(x.shares) || 0), 0);
+      const rsuValUsd = googPos ? Math.round(rsuSh * Number(googPos.last_price) * 100) / 100 : (Number(s.rsu_usd) || 0);
+      document.getElementById("esUs").value = Math.round((t.usStockUsd + t.usBondUsd) * 100) / 100;
+      document.getElementById("esBond").value = Math.round(t.usBondUsd * 100) / 100;
+      document.getElementById("esRsu").value = rsuValUsd;
+      document.getElementById("esTw").value = Math.round(t.twStockTwd);
+      document.getElementById("esFut").value = Math.round(t.futuresMargin + t.futFloatTwd);
+      document.getElementById("esPen").value = Math.round(t.pensionTwd);
+      const nwEl = document.getElementById("esNetWorth");
+      if (nwEl) nwEl.value = Math.round(t.netWorth);
+      esFxEl.value = fxRate("USD");
+      syncEsUsdTwd();
+      CV.toast(`已帶入最新即時市值（RSU USD ${CV.fmt(rsuValUsd)}・淨資產 NT$${CV.fmt(t.netWorth)}）✓`);
     });
 
     document.getElementById("esSaveBtn").addEventListener("click", async () => {
