@@ -463,7 +463,7 @@
 
   // Apply incremental cashflow delta to matching month snapshot and cascade recalc!
   function sumMonthCashflows(ym) {
-    const out = { us_stock_usd: 0, us_stock_twd: 0, us_bond_usd: 0, rsu_usd: 0, tw_stock_twd: 0, tw_futures_twd: 0, pension_twd: 0, count: 0 };
+    const out = { us_stock_usd: 0, us_stock_twd: 0, us_bond_usd: 0, rsu_usd: 0, rsu_twd: 0, tw_stock_twd: 0, tw_futures_twd: 0, pension_twd: 0, count: 0 };
     W.transactions.forEach(tx => {
       if (tx.tx_type !== "cashflow" || !(tx.tx_date || "").startsWith(ym)) return;
       const b = (tx.meta && tx.meta.bucket) || tx.symbol;
@@ -473,9 +473,11 @@
       if (b === "us_stock") { out.us_stock_usd += amt; out.us_stock_twd += twd || (amt * fxRate("USD")); }
       else if (b === "us_bond") out.us_bond_usd += amt;
       else if (b === "rsu") {
+        const rTwd = twd || (amt * fxRate("USD"));
         out.rsu_usd += amt;
+        out.rsu_twd += rTwd;
         out.us_stock_usd += amt;
-        out.us_stock_twd += twd || (amt * fxRate("USD"));
+        out.us_stock_twd += rTwd;
       }
       else if (b === "tw_stock") out.tw_stock_twd += amt;
       else if (b === "tw_futures") out.tw_futures_twd += amt;
@@ -485,6 +487,7 @@
     out.us_stock_twd = Math.round(out.us_stock_twd);
     out.us_bond_usd = Number(out.us_bond_usd.toFixed(2));
     out.rsu_usd = Number(out.rsu_usd.toFixed(2));
+    out.rsu_twd = Math.round(out.rsu_twd);
     out.tw_stock_twd = Math.round(out.tw_stock_twd);
     out.tw_futures_twd = Math.round(out.tw_futures_twd);
     out.pension_twd = Math.round(out.pension_twd);
@@ -4653,6 +4656,7 @@
     const d = ensureSnapDetails(s);
     const initFx = Number(s.fx_usd) || fxRate("USD");
     const rsuUsdInit = Number(d.cf.rsu_usd) || (initFx > 0 && d.inc.rsu ? Number((d.inc.rsu / initFx).toFixed(2)) : 0);
+    const monthCfPreview = sumMonthCashflows(s.ym);
     document.getElementById("waTitle").textContent = `✏️ 編輯 ${s.ym} 月損益資料（支援美金＆手動改匯率）`;
     document.getElementById("waBody").innerHTML = `
       <div class="small-muted" style="margin-bottom:8px;">美股／美債／RSU 皆可直接填 <b>美金 (USD)</b>，調整匯率時自動連動換算台幣並重算 <b>${s.ym}</b> 與 <b>${nextYmOf(s.ym)}</b>！</div>
@@ -4679,11 +4683,14 @@
         <div><label class="lbl">Google 福儲 (TWD)</label><input id="esPen" class="inp" type="number" step="any" value="${s.pension_twd}" /></div>
         <div><label class="lbl">💎 淨資產快照 (TWD，留 0 表示未紀錄)</label><input id="esNetWorth" class="inp" type="number" step="any" value="${s.net_worth || 0}" /></div>
       </div>
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin:8px 0 5px;flex-wrap:wrap;">
+        <span style="font-weight:800;font-size:12px;">💸 當月各桶現金流量（參照資金調度）</span>
+        <button type="button" id="esPullCfBtn" class="mini-btn" style="background:var(--primary-soft);color:var(--primary);font-size:11px;padding:2px 8px;">💸 從資金調度同步 (${monthCfPreview.count}筆)</button>
+      </div>
       <div class="form-2">
-        <div><label class="lbl">美股現金流 (USD)</label><input id="esCfUs" class="inp" type="number" step="any" value="${d.cf.us_stock_usd || 0}" /></div>
+        <div><label class="lbl">美股現金流 (USD，含RSU)</label><input id="esCfUs" class="inp" type="number" step="any" value="${d.cf.us_stock_usd || 0}" /></div>
         <div><label class="lbl">美股現金流台幣（自動換算可手改）</label><input id="esCfUsTwd" class="inp" type="number" step="any" value="${d.cf.us_stock_twd || 0}" /></div>
       </div>
-      <div style="font-weight:800;font-size:12px;margin:6px 0 4px;">💸 當月各桶現金流量（美金自動 × 匯率換算）</div>
       <div class="form-2">
         <div><label class="lbl">美債現金流 (USD)</label><input id="esCfBond" class="inp" type="number" step="any" value="${d.cf.us_bond_usd || 0}" /></div>
         <div><label class="lbl">RSU 歸屬 (USD・自動算台幣收入)</label><input id="esCfRsu" class="inp" type="number" step="any" value="${rsuUsdInit}" /><div id="esRsuTwdHint" class="small-muted" style="font-size:10.5px;">≈ NT$ ${CV.fmt(Math.round(rsuUsdInit * initFx))}</div></div>
@@ -4749,6 +4756,28 @@
       esFxEl.value = fxRate("USD");
       syncEsUsdTwd();
       CV.toast(`已帶入最新即時市值（RSU USD ${CV.fmt(rsuValUsd)}・淨資產 NT$${CV.fmt(t.netWorth)}）✓`);
+    });
+    const esPullCfBtn = document.getElementById("esPullCfBtn");
+    if (esPullCfBtn) esPullCfBtn.addEventListener("click", () => {
+      const led = sumMonthCashflows(s.ym);
+      if (!led.count) {
+        CV.toast(`「資金調度」尚無 ${s.ym} 的現金流紀錄`);
+        return;
+      }
+      const fx = parseFloat(esFxEl.value) || fxRate("USD");
+      esCfUsEl.value = led.us_stock_usd;
+      esCfUsTwdEl.value = led.us_stock_twd || Math.round(led.us_stock_usd * fx);
+      document.getElementById("esCfBond").value = led.us_bond_usd;
+      esCfRsuEl.value = led.rsu_usd;
+      document.getElementById("esCfTw").value = led.tw_stock_twd;
+      document.getElementById("esCfFut").value = led.tw_futures_twd;
+      if (led.pension_twd !== 0) {
+        document.getElementById("esCfPen").value = led.pension_twd;
+      }
+      const rsuTwdVal = led.rsu_twd || Math.round(led.rsu_usd * fx);
+      esIncRsuEl.value = rsuTwdVal;
+      if (esRsuHint) esRsuHint.textContent = `≈ NT$ ${CV.fmt(rsuTwdVal)}（來自資金調度）`;
+      CV.toast(`已同步 ${s.ym} 資金調度共 ${led.count} 筆（美股 $${CV.fmt(led.us_stock_usd)}・RSU $${CV.fmt(led.rsu_usd)}・期貨 NT$${CV.fmt(led.tw_futures_twd)}）✓`);
     });
 
     document.getElementById("esSaveBtn").addEventListener("click", async () => {
