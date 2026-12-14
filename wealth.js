@@ -1569,8 +1569,26 @@
         } catch (e) {}
       }
 
+      const optReqs = W.transactions
+        .filter(tx => tx.tx_type === "option" && isTxOpen(tx) && !(tx.meta && tx.meta.manual_price) && tx.meta && tx.meta.exp_date && Number(tx.meta.strike) > 0)
+        .map(tx => ({
+          id: tx.id,
+          symbol: tx.symbol,
+          quote_symbol: (tx.meta && tx.meta.quote_symbol) || "",
+          exp_date: tx.meta.exp_date,
+          opt_type: tx.meta.opt_type || "call",
+          strike: Number(tx.meta.strike) || 0
+        }));
+      const bondReqs = W.positions
+        .filter(p => p.market === "BOND" && p.meta && p.meta.maturity_date)
+        .map(p => ({
+          id: p.id,
+          coupon: Number(p.meta.coupon) || 0,
+          maturity_date: p.meta.maturity_date
+        }));
+
       const { data, error } = await sb.functions.invoke("market-quotes", {
-        body: { symbols: activeSyms, fx: !sheetFxMap, fx_bank: pref.bank === "bot" ? "bot" : "esun" }
+        body: { symbols: activeSyms, options: optReqs, bonds: bondReqs, fx: !sheetFxMap, fx_bank: pref.bank === "bot" ? "bot" : "esun" }
       });
       if (error) throw error;
       if (!data || !data.ok) throw new Error((data && data.error) || "報價回傳異常");
@@ -1604,8 +1622,42 @@
         quotes["WMT&"] = { symbol: "WMT&", price: sheetWmtPrice, prev_close: sheetWmtPrice, change_pct: 0, currency: "TWD", source: "yahoo_tw_sheet" };
       }
       const updatedPos = [];
+      const updatedTxs = [];
       const cacheRows = [];
+      let updatedBondCnt = 0;
+      let updatedOptCnt = 0;
+      const bondQuotes = data.bonds || {};
+      const optQuotes = data.options || {};
+
       W.positions.forEach(p => {
+        if (p.market === "BOND") {
+          const bq = bondQuotes[p.id];
+          if (bq && Number(bq.clean_decimal) > 0) {
+            const nextMeta = Object.assign({}, p.meta || {}, {
+              curve_price: bq.clean_decimal,
+              curve_quote: bq.clean_quote,
+              curve_ytm: bq.ytm,
+              curve_date: bq.curve_date,
+              curve_source: bq.source
+            });
+            if (!p.manual_price) {
+              p.last_price = Number(bq.clean_decimal);
+              nextMeta.quote_source = bq.source;
+              nextMeta.quote_updated_at = data.updated_at || new Date().toISOString();
+              updatedBondCnt++;
+              // Sync matching open bond transaction clean_price
+              W.transactions.forEach(tx => {
+                if (tx.tx_type === "bond" && isTxOpen(tx) && tx.name === p.name && Math.abs(Number(tx.shares || 0) - Number(p.shares || 0)) < 1) {
+                  tx.meta = Object.assign({}, tx.meta || {}, { clean_price: Number(bq.clean_decimal), curve_ytm: bq.ytm });
+                  updatedTxs.push(tx);
+                }
+              });
+            }
+            p.meta = nextMeta;
+            updatedPos.push(p);
+          }
+          return;
+        }
         if (p.manual_price) return;
         const key = p.quote_symbol || p.symbol;
         const q = quotes[key] || quotes[p.symbol];
@@ -1614,6 +1666,44 @@
           p.meta = Object.assign({}, p.meta, { change_pct: q.change_pct, prev_close: q.prev_close, quote_source: q.source });
           updatedPos.push(p);
         }
+      });
+
+      // Apply live Option quotes (Bid/Ask Mid or Last) to open option transactions
+      W.transactions.forEach(tx => {
+        if (tx.tx_type !== "option" || !isTxOpen(tx)) return;
+        const oq = optQuotes[tx.id];
+        if (!oq || !(Number(oq.price) > 0)) return;
+        const m = Object.assign({}, tx.meta || {});
+        if (m.manual_price) return;
+        const side = m.side || "sell";
+        const px = Number(oq.price);
+        if (side === "sell") {
+          m.buy_price = px;
+          tx.price = px;
+        } else {
+          m.sell_price = px;
+          tx.sell_price = px;
+        }
+        const om = calcOptionMetrics({
+          side,
+          optType: m.opt_type || "call",
+          contracts: Number(tx.shares) || 0,
+          buyPrice: Number(m.buy_price) || 0,
+          sellPrice: Number(m.sell_price) || 0,
+          feeDiscount: Number(m.fee_discount) || 0,
+          isOpen: true,
+          expired: false,
+          premOverride: m.premium !== undefined ? Number(m.premium) : null
+        });
+        m.open_val = om.openVal;
+        m.quote_source = oq.source;
+        m.quote_bid = oq.bid || 0;
+        m.quote_ask = oq.ask || 0;
+        m.quote_occ = oq.occ || "";
+        m.quote_updated_at = data.updated_at || new Date().toISOString();
+        tx.meta = m;
+        updatedTxs.push(tx);
+        updatedOptCnt++;
       });
       Object.values(quotes).forEach(q => {
         cacheRows.push({
@@ -1635,6 +1725,7 @@
       saveW();
       if (CV.isCloud()) {
         if (updatedPos.length) await batchUpsert("fin_positions", updatedPos);
+        if (updatedTxs.length) await batchUpsert("fin_transactions", updatedTxs);
         if (cacheRows.length) await batchUpsert("fin_quotes_cache", cacheRows, "symbol");
       }
       // Auto-sync live month snapshot FX & futures/stock valuation if present
@@ -1652,7 +1743,11 @@
       CV.renderAll();
       const usdBonus = Number((pref.bonus && pref.bonus.USD) || 0);
       const bonusStr = usdBonus ? `，含讓分 ${usdBonus >= 0 ? "+" : ""}${usdBonus}` : "";
-      CV.toast(`已更新 ${updatedPos.length} 檔報價與${fxSourceLabel()}（USD ${fxRate("USD")}${bonusStr}）✓`);
+      const stockCnt = updatedPos.filter(p => p.market !== "BOND").length;
+      const extraParts = [];
+      if (updatedBondCnt > 0) extraParts.push(`美債 ${updatedBondCnt} 檔`);
+      if (updatedOptCnt > 0) extraParts.push(`選擇權 ${updatedOptCnt} 筆`);
+      CV.toast(`已更新 ${stockCnt} 檔股價${extraParts.length ? "、" + extraParts.join("、") : ""}與${fxSourceLabel()}（USD ${fxRate("USD")}${bonusStr}）✓`);
     } catch (err) {
       CV.toast("雲端報價尚未部署或失敗：" + (err.message || err));
     }
@@ -2345,19 +2440,27 @@
             const openRet = openCostNat > 0 ? openPnlNat / openCostNat : null;
 
             if (editingPosId === p.id) {
+              const isBondPos = p.market === "BOND";
+              const curveQuote = isBondPos && p.meta && Number(p.meta.curve_price) > 0 ? bondDisplayQuote(p.meta.curve_price) : 0;
               return `
                 <div class="inline-edit" style="margin-bottom:8px;">
                   <div style="font-weight:800;font-size:13px;margin-bottom:6px;">✏️ 編輯 ${CV.esc(p.name)} (${CV.esc(p.symbol)})</div>
                   <div class="form-2">
-                    <div><label class="lbl">股數／口數</label><input id="epShares" class="inp" type="number" step="any" value="${p.shares}" /></div>
-                    <div><label class="lbl">最新市價 (${p.currency})</label><input id="epPrice" class="inp" type="number" step="any" value="${p.last_price}" /></div>
+                    <div><label class="lbl">${isBondPos ? "面額 Face Value (USD)" : "股數／口數"}</label><input id="epShares" class="inp" type="number" step="any" value="${p.shares}" /></div>
+                    <div>
+                      <label class="lbl" style="display:flex;justify-content:space-between;align-items:center;">
+                        <span>${isBondPos ? "最新淨價（每$100，例 92.5）" : `最新市價 (${p.currency})`}</span>
+                        ${curveQuote > 0 ? `<button type="button" id="epUseCurveBtn" class="mini-btn" style="padding:0 5px;font-size:10px;color:var(--primary);" data-curve-q="${curveQuote}">📈 曲線 ${curveQuote}</button>` : ""}
+                      </label>
+                      <input id="epPrice" class="inp" type="number" step="any" value="${isBondPos ? bondDisplayQuote(p.last_price) : p.last_price}" />
+                    </div>
                   </div>
                   <div class="form-2">
-                    <div><label class="lbl">平均成本</label><input id="epCost" class="inp" type="number" step="any" value="${p.avg_cost}" /></div>
+                    <div><label class="lbl">${isBondPos ? "買入淨價成本（每$100）" : "平均成本"}</label><input id="epCost" class="inp" type="number" step="any" value="${isBondPos ? bondDisplayQuote(p.avg_cost) : p.avg_cost}" /></div>
                     <div><label class="lbl">雲端查詢代碼 (Yahoo/期貨)</label><input id="epQsym" class="inp" type="text" value="${CV.esc(p.quote_symbol || p.symbol)}" /></div>
                   </div>
-                  <label style="font-size:12px;display:inline-flex;align-items:center;gap:5px;margin-bottom:6px;">
-                    <input type="checkbox" id="epManual" ${p.manual_price ? "checked" : ""} /> 鎖定手動價格（不自動覆寫）
+                  <label style="font-size:12px;display:inline-flex;align-items:center;gap:5px;margin-bottom:6px;cursor:pointer;">
+                    <input type="checkbox" id="epManual" ${p.manual_price ? "checked" : ""} /> 🔒 鎖定手動價格（按「更新報價」時不自動覆寫${isBondPos ? "；取消勾選即恢復美債曲線估值" : ""}）
                   </label>
                   <div class="row-btns">
                     <button type="button" class="primary-btn" style="flex:1;" data-ep-save="${p.id}">💾 儲存</button>
@@ -2441,10 +2544,11 @@
                       <span>${CV.esc(p.name)}</span>
                       <span class="badge badge-primary" style="font-size:10px;padding:1px 6px;">${CV.esc(p.symbol)}</span>
                       ${is3p ? `<span class="badge badge-gold" style="font-size:10px;padding:1px 5px;">🏷️ 代買・不計入資產</span>` : ""}
-                      ${p.manual_price && !is3p ? `<span class="badge badge-gold" style="font-size:10px;padding:1px 5px;">手動價</span>` : ""}
+                      ${p.manual_price && !is3p ? `<span class="badge badge-gold" style="font-size:10px;padding:1px 5px;">🔒 手動價</span>` : ""}
+                      ${p.market === "BOND" && !p.manual_price && p.meta && (p.meta.quote_source === "ust_daily_curve" || p.meta.quote_source === "yahoo_yield_curve") ? `<span class="badge badge-primary" style="font-size:9.5px;padding:1px 5px;">📈 曲線估值${p.meta.curve_ytm ? ` ${(Number(p.meta.curve_ytm) * 100).toFixed(2)}%` : ""}</span>` : ""}
                       ${openIrr !== null ? `<span class="badge ${openIrr >= 0 ? "badge-emerald" : "badge-rose"}" style="font-size:10px;padding:1px 5px;">IRR ${fmtPct(openIrr, 1)}</span>` : ""}
                     </div>
-                    <div class="small-muted">${CV.esc(p.broker)}・${p.market === "BOND" ? `面額 ${p.currency} ${CV.fmt(p.shares)} × 淨價報價 ${bondDisplayQuote(p.last_price)}（淨價 ${p.currency} ${CV.fmt(Number(p.shares) * bondQuoteFactor(p.last_price))}）` : `${p.shares} ${p.market === "FUTURES" ? "口" : "股"} × ${p.currency} ${p.last_price}${chg !== undefined ? ` (<span style="color:${chg >= 0 ? "var(--emerald)" : "var(--rose)"};">${chg >= 0 ? "+" : ""}${chg}%</span>)` : ""}`}</div>
+                    <div class="small-muted">${CV.esc(p.broker)}・${p.market === "BOND" ? `面額 ${p.currency} ${CV.fmt(p.shares)} × 淨價報價 ${bondDisplayQuote(p.last_price)}（淨價 ${p.currency} ${CV.fmt(Number(p.shares) * bondQuoteFactor(p.last_price))}）${p.manual_price && p.meta && Number(p.meta.curve_price) > 0 ? `・曲線參考 ${bondDisplayQuote(p.meta.curve_price)}` : ""}` : `${p.shares} ${p.market === "FUTURES" ? "口" : "股"} × ${p.currency} ${p.last_price}${chg !== undefined ? ` (<span style="color:${chg >= 0 ? "var(--emerald)" : "var(--rose)"};">${chg >= 0 ? "+" : ""}${chg}%</span>)` : ""}`}</div>
                     ${bondAcc ? `<div style="font-size:11px;color:var(--primary);font-weight:700;margin-top:2px;">💧 內含利息 +USD ${CV.fmt(bondAcc.accruedUsd)}（上次配息 ${bondAcc.lastCouponDate.slice(5)}・已計 ${bondAcc.accruedDays} 天）</div>` : ""}
                     ${openLots.length > 0 ? `
                       <div style="font-size:11px;margin-top:2px;display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
@@ -2504,8 +2608,9 @@
                             <span>${CV.esc(tx.symbol)}</span>
                             <span class="badge ${oi.side === "sell" ? "badge-gold" : "badge-primary"}" style="font-size:10px;padding:1px 6px;">${oi.side} ${oi.optType}${oi.strike ? ` $${oi.strike}` : ""}</span>
                             <span class="badge badge-emerald" style="font-size:9.5px;padding:1px 5px;">${tx.shares} 口</span>
+                            ${tx.meta && tx.meta.manual_price ? `<span class="badge badge-gold" style="font-size:9.5px;padding:1px 5px;">🔒 手動價</span>` : (tx.meta && tx.meta.quote_source ? `<span class="badge badge-primary" style="font-size:9.5px;padding:1px 5px;">📈 ${tx.meta.quote_source === "cboe_delayed" ? "Cboe延遲" : "Yahoo"}</span>` : "")}
                           </div>
-                          <div class="small-muted">開倉 ${CV.esc(tx.tx_date)}${oi.expDate ? `・到期 ${CV.esc(oi.expDate)}` : ""}${underPx > 0 ? `・標的現價 $${CV.fmt(underPx)}` : ""}・${CV.esc(tx.broker || "嘉信")}</div>
+                          <div class="small-muted">開倉 ${CV.esc(tx.tx_date)}${oi.expDate ? `・到期 ${CV.esc(oi.expDate)}` : ""}${underPx > 0 ? `・標的現價 $${CV.fmt(underPx)}` : ""}${tx.meta && (tx.meta.quote_bid > 0 || tx.meta.quote_ask > 0) ? `・Bid ${tx.meta.quote_bid}/Ask ${tx.meta.quote_ask}` : ""}・${CV.esc(tx.broker || "嘉信")}</div>
                           <div style="font-size:11px;color:var(--muted);margin-top:1px;">
                             賣價 $${oi.sellPrice}／買價 $${oi.buyPrice}・權利金 <b style="color:var(--ink);">${oi.premium >= 0 ? "+" : ""}$${CV.fmt(oi.premium)}</b>・未平倉 <b style="color:${oi.openVal >= 0 ? "var(--emerald)" : "var(--rose)"};">${oi.openVal >= 0 ? "+" : ""}$${CV.fmt(oi.openVal)}</b>
                           </div>
@@ -3299,18 +3404,40 @@
     }));
 
     mount.querySelectorAll("[data-ep-edit]").forEach(b => b.addEventListener("click", () => { editingPosId = b.dataset.epEdit; renderAssets(); }));
+    const useCurveBtn = document.getElementById("epUseCurveBtn");
+    if (useCurveBtn) useCurveBtn.addEventListener("click", () => {
+      document.getElementById("epPrice").value = useCurveBtn.dataset.curveQ;
+      document.getElementById("epManual").checked = false;
+    });
     mount.querySelectorAll("[data-ep-cancel]").forEach(b => b.addEventListener("click", () => { editingPosId = null; renderAssets(); }));
     mount.querySelectorAll("[data-ep-save]").forEach(b => b.addEventListener("click", async () => {
       const p = W.positions.find(x => x.id === b.dataset.epSave);
       if (!p) return;
+      const isBondPos = p.market === "BOND";
+      const rawPx = parseFloat(document.getElementById("epPrice").value) || 0;
+      const rawCost = parseFloat(document.getElementById("epCost").value) || 0;
+      const finalPx = isBondPos ? bondQuoteFactor(rawPx) : rawPx;
+      const finalCost = isBondPos ? bondQuoteFactor(rawCost) : rawCost;
+      const isManual = document.getElementById("epManual").checked;
+      const nextMeta = Object.assign({}, p.meta || {});
+      if (isBondPos && isManual) nextMeta.quote_source = "manual";
       await upsertRow("fin_positions", "positions", Object.assign({}, p, {
         shares: parseFloat(document.getElementById("epShares").value) || 0,
-        last_price: parseFloat(document.getElementById("epPrice").value) || 0,
-        avg_cost: parseFloat(document.getElementById("epCost").value) || 0,
+        last_price: finalPx,
+        avg_cost: finalCost,
         quote_symbol: document.getElementById("epQsym").value.trim() || p.symbol,
-        manual_price: document.getElementById("epManual").checked
+        manual_price: isManual,
+        meta: nextMeta
       }));
-      editingPosId = null; CV.renderAll(); CV.toast("已更新持股 ✓");
+      if (isBondPos) {
+        const matchTxs = W.transactions.filter(tx => tx.tx_type === "bond" && isTxOpen(tx) && tx.name === p.name && Math.abs(Number(tx.shares || 0) - Number(p.shares || 0)) < 1);
+        for (const tx of matchTxs) {
+          await upsertRow("fin_transactions", "transactions", Object.assign({}, tx, {
+            meta: Object.assign({}, tx.meta || {}, { clean_price: finalPx })
+          }));
+        }
+      }
+      editingPosId = null; CV.renderAll(); CV.toast(isBondPos ? `已更新美債淨價 ${bondDisplayQuote(finalPx)}${isManual ? "（已鎖定手動價）" : ""} ✓` : "已更新持股 ✓");
     }));
     mount.querySelectorAll("[data-ep-del]").forEach(b => b.addEventListener("click", async () => {
       if (!confirm("確定刪除此標的？")) return;
@@ -5581,7 +5708,15 @@
           <label class="lbl" style="display:flex;justify-content:space-between;"><span>權利金 (USD・可手改)</span><button type="button" id="eoptCalcPremBtn" class="mini-btn" style="padding:0 5px;font-size:10px;color:var(--primary);">🧮 重算</button></label>
           <input id="eoptPrem" class="inp" type="number" step="any" value="${initPrem}" />
         </div>
+        <div><label class="lbl">雲端查詢代號（選填，如 ANET）</label><input id="eoptQsym" class="inp" type="text" placeholder="留空則同標的代號" value="${CV.esc(m.quote_symbol || "")}" /></div>
+      </div>
+      <div class="form-2" style="align-items:center;">
         <div><label class="lbl">備註</label><input id="eoptNote" class="inp" type="text" value="${CV.esc(o.note || "")}" /></div>
+        <div style="padding-top:14px;">
+          <label style="font-size:11.5px;display:inline-flex;align-items:center;gap:5px;cursor:pointer;font-weight:700;">
+            <input type="checkbox" id="eoptManualChk" ${m.manual_price ? "checked" : ""} /> 🔒 鎖定手動價（不自動抓報價）
+          </label>
+        </div>
       </div>
       <div id="eoptSummaryBox" style="background:var(--primary-soft);border:1px solid color-mix(in srgb,var(--primary) 25%,transparent);border-radius:10px;padding:9px 11px;margin-bottom:9px;font-size:12px;line-height:1.55;"></div>
       <div class="row-btns">
@@ -5684,7 +5819,9 @@
           open_val: f.isOpen ? om.openVal : 0,
           close_val: f.isOpen ? 0 : om.closeVal,
           fee_discount: f.feeDiscount,
-          expired: f.expired
+          expired: f.expired,
+          quote_symbol: (document.getElementById("eoptQsym") && document.getElementById("eoptQsym").value.trim().toUpperCase()) || "",
+          manual_price: Boolean(document.getElementById("eoptManualChk") && document.getElementById("eoptManualChk").checked)
         })
       };
       await upsertRow("fin_transactions", "transactions", row);
@@ -6839,6 +6976,29 @@
       const loan = getLoanScheduleForMonth(ym);
       const existSnap = W.snapshots.find(s => s.ym === ym && !s.is_forecast);
 
+      const personalBonds = W.positions.filter(p => p.market === "BOND" && !isThirdPartyPos(p) && Number(p.shares) > 0);
+      const bondOverrideHtml = personalBonds.length ? `
+        <details open style="margin-top:8px;padding-top:7px;border-top:1px dashed var(--border);">
+          <summary style="font-size:11.5px;font-weight:800;color:var(--primary);cursor:pointer;">🇺🇸 美債淨價確認／月結手動微調（${personalBonds.length} 檔・每 $100）</summary>
+          <div style="margin-top:6px;">
+            ${personalBonds.map(b => {
+              const curQ = bondDisplayQuote(b.last_price);
+              const curveQ = b.meta && Number(b.meta.curve_price) > 0 ? bondDisplayQuote(b.meta.curve_price) : 0;
+              return `
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:5px;font-size:11.5px;">
+                  <div style="min-width:0;flex:1;">
+                    <div style="font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${CV.esc(b.name.replace(/^US Treasury\s*/i, ""))}</div>
+                    <div class="small-muted" style="font-size:10px;">面額 $${CV.fmt(b.shares)}${curveQ ? `・曲線 ${curveQ}` : ""}${b.manual_price ? "・🔒手動" : ""}</div>
+                  </div>
+                  <input type="number" step="0.0001" class="inp" data-wiz-bond="${b.id}" data-orig-q="${curQ}" value="${curQ}" style="width:92px;padding:4px 6px;font-size:12px;text-align:right;" />
+                </div>`;
+            }).join("")}
+            <label style="font-size:11px;display:inline-flex;align-items:center;gap:5px;cursor:pointer;color:var(--muted);margin-top:2px;">
+              <input type="checkbox" id="wizLockBondChk" /> 鎖定本次手改的美債價格（避免平常按更新報價被覆寫）
+            </label>
+          </div>
+        </details>` : "";
+
       document.getElementById("waTitle").textContent = `📸 ${ym} 月底一鍵結算精靈`;
       document.getElementById("waBody").innerHTML = `
         <div class="small-muted" style="margin-bottom:9px;line-height:1.45;">
@@ -6847,18 +7007,19 @@
 
         <div style="background:var(--surface-soft);border:1px solid var(--border);border-radius:11px;padding:9px 11px;margin-bottom:8px;">
           <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:6px;">
-            <b style="font-size:12.5px;">① 即時股價與匯率（USD ${fx}）</b>
+            <b style="font-size:12.5px;">① 即時股價、美債與匯率（USD ${fx}）</b>
             <button type="button" id="wizRefreshBtn" class="mini-btn" style="color:var(--primary);">🔄 更新市價</button>
           </div>
           <div class="form-2" style="margin-bottom:4px;font-size:11.5px;">
-            <div>🇺🇸 美股含債/RSU：<b>$${CV.fmt(t.usStockUsd + t.usBondUsd)}</b></div>
-            <div>🏦 美債含息：<b>$${CV.fmt(t.usBondUsd)}</b></div>
+            <div>🇺🇸 美股含債/RSU：<b id="wizUsTotVal">$${CV.fmt(t.usStockUsd + t.usBondUsd)}</b></div>
+            <div>🏦 美債含息：<b id="wizBondTotVal">$${CV.fmt(t.usBondUsd)}</b></div>
             <div>🎁 RSU 即時市值：<b>$${CV.fmt(rsuLiveUsd)}</b></div>
             <div>📉 期貨權益：<b>NT$${CV.fmt(t.futuresMargin + t.futFloatTwd)}</b></div>
           </div>
           <label style="font-size:11.5px;display:inline-flex;align-items:center;gap:5px;cursor:pointer;font-weight:700;">
-            <input type="checkbox" id="wizSyncValChk" checked /> 套用以上最新市值、匯率與總淨資產（NT$${CV.fmt(t.netWorth)}）
+            <input type="checkbox" id="wizSyncValChk" checked /> 套用以上最新市值、匯率與總淨資產（<span id="wizNwVal">NT$${CV.fmt(t.netWorth)}</span>）
           </label>
+          ${bondOverrideHtml}
         </div>
 
         <div style="background:var(--surface-soft);border:1px solid var(--border);border-radius:11px;padding:9px 11px;margin-bottom:8px;">
@@ -6898,9 +7059,68 @@
         await refreshLiveQuotes();
         renderWiz();
       });
+      const recalcWizBondPreview = () => {
+        let deltaUsd = 0;
+        document.querySelectorAll("[data-wiz-bond]").forEach(inp => {
+          const bp = W.positions.find(p => p.id === inp.dataset.wizBond);
+          if (!bp) return;
+          const newQ = parseFloat(inp.value);
+          if (!Number.isFinite(newQ) || newQ <= 0) return;
+          const oldF = bondQuoteFactor(bp.last_price);
+          const newF = bondQuoteFactor(newQ);
+          deltaUsd += (newF - oldF) * Number(bp.shares || 0);
+        });
+        const newBond = t.usBondUsd + deltaUsd;
+        const newUs = t.usStockUsd + newBond;
+        const newNw = Math.round(t.netWorth + deltaUsd * fx);
+        const bEl = document.getElementById("wizBondTotVal");
+        const uEl = document.getElementById("wizUsTotVal");
+        const nEl = document.getElementById("wizNwVal");
+        if (bEl) bEl.textContent = `$${CV.fmt(newBond)}`;
+        if (uEl) uEl.textContent = `$${CV.fmt(newUs)}`;
+        if (nEl) nEl.textContent = `NT$${CV.fmt(newNw)}`;
+      };
+      document.querySelectorAll("[data-wiz-bond]").forEach(inp => inp.addEventListener("input", () => {
+        recalcWizBondPreview();
+        const lockEl = document.getElementById("wizLockBondChk");
+        if (lockEl && Math.abs((parseFloat(inp.value) || 0) - (parseFloat(inp.dataset.origQ) || 0)) > 0.0001) {
+          lockEl.checked = true;
+        }
+      }));
       const adv = document.getElementById("wizAdvEditBtn");
       if (adv && existSnap) adv.addEventListener("click", () => openEditSnapModal(existSnap));
       document.getElementById("wizCommitBtn").addEventListener("click", async () => {
+        // Persist any manual bond price adjustments entered inside the Month-End Closing Wizard!
+        const lockBonds = Boolean(document.getElementById("wizLockBondChk") && document.getElementById("wizLockBondChk").checked);
+        const modBondPos = [];
+        const modBondTxs = [];
+        document.querySelectorAll("[data-wiz-bond]").forEach(inp => {
+          const bp = W.positions.find(p => p.id === inp.dataset.wizBond);
+          if (!bp) return;
+          const newQ = parseFloat(inp.value);
+          const origQ = parseFloat(inp.dataset.origQ) || 0;
+          if (!Number.isFinite(newQ) || newQ <= 0) return;
+          if (Math.abs(newQ - origQ) > 0.0001) {
+            const newDec = bondQuoteFactor(newQ);
+            bp.last_price = newDec;
+            if (lockBonds) {
+              bp.manual_price = true;
+              bp.meta = Object.assign({}, bp.meta || {}, { quote_source: "manual" });
+            }
+            modBondPos.push(bp);
+            W.transactions.forEach(tx => {
+              if (tx.tx_type === "bond" && isTxOpen(tx) && tx.name === bp.name && Math.abs(Number(tx.shares || 0) - Number(bp.shares || 0)) < 1) {
+                tx.meta = Object.assign({}, tx.meta || {}, { clean_price: newDec });
+                modBondTxs.push(tx);
+              }
+            });
+          }
+        });
+        if (modBondPos.length && CV.isCloud()) {
+          await batchUpsert("fin_positions", modBondPos);
+          if (modBondTxs.length) await batchUpsert("fin_transactions", modBondTxs);
+        }
+        const tLive = modBondPos.length ? computeTotals() : t;
         const syncVal = document.getElementById("wizSyncValChk").checked;
         const syncCf = document.getElementById("wizSyncCfChk").checked;
         const syncBk = document.getElementById("wizSyncBkChk").checked;
@@ -6908,7 +7128,7 @@
         if (!s) {
           s = {
             id: CV.uuid(), ym, snap_date: `${ym}-28`, is_forecast: false, fx_usd: fx,
-            net_worth: Math.round(t.netWorth), total_assets: Math.round(t.totalAssets), total_debt: Math.round(t.totalDebt),
+            net_worth: Math.round(tLive.netWorth), total_assets: Math.round(tLive.totalAssets), total_debt: Math.round(tLive.totalDebt),
             us_stock_usd: 0, us_bond_usd: 0, rsu_usd: 0, tw_stock_twd: 0, tw_futures_twd: 0, pension_twd: 0,
             invest_pnl_twd: 0, income_twd: 0, expense_twd: 0, savings_twd: 0, details: { us_includes_bond_rsu: true }
           };
@@ -6918,15 +7138,15 @@
         d.us_includes_bond_rsu = true;
         if (syncVal) {
           s.fx_usd = fx;
-          s.us_stock_usd = Number((t.usStockUsd + t.usBondUsd).toFixed(2));
-          s.us_bond_usd = Number(t.usBondUsd.toFixed(2));
+          s.us_stock_usd = Number((tLive.usStockUsd + tLive.usBondUsd).toFixed(2));
+          s.us_bond_usd = Number(tLive.usBondUsd.toFixed(2));
           if (rsuLiveUsd > 0) s.rsu_usd = Number(rsuLiveUsd.toFixed(2));
-          s.tw_stock_twd = Math.round(t.twStockTwd);
-          s.tw_futures_twd = Math.round(t.futuresMargin + t.futFloatTwd);
-          s.pension_twd = Math.round(t.pensionTwd);
-          s.net_worth = Math.round(t.netWorth);
-          s.total_assets = Math.round(t.totalAssets);
-          s.total_debt = Math.round(t.totalDebt);
+          s.tw_stock_twd = Math.round(tLive.twStockTwd);
+          s.tw_futures_twd = Math.round(tLive.futuresMargin + tLive.futFloatTwd);
+          s.pension_twd = Math.round(tLive.pensionTwd);
+          s.net_worth = Math.round(tLive.netWorth);
+          s.total_assets = Math.round(tLive.totalAssets);
+          s.total_debt = Math.round(tLive.totalDebt);
         }
         if (syncCf && led.count > 0) {
           d.cf.us_stock_usd = led.us_stock_usd;
@@ -7741,15 +7961,59 @@
         extraAccounts: Array.isArray(p.extraAccounts) ? p.extraAccounts : [],
         extraExpCats: Array.isArray(p.extraExpCats) ? p.extraExpCats : [],
         extraIncCats: Array.isArray(p.extraIncCats) ? p.extraIncCats : [],
+        catOverrides: (p.catOverrides && typeof p.catOverrides === "object") ? p.catOverrides : {},
+        acctOverrides: (p.acctOverrides && typeof p.acctOverrides === "object") ? p.acctOverrides : {},
         budgets: (p.budgets && typeof p.budgets === "object") ? p.budgets : {},
         recentTags: Array.isArray(p.recentTags) ? p.recentTags : []
       };
     } catch {
-      return { members: DEFAULT_BK_MEMBERS.slice(), extraAccounts: [], extraExpCats: [], extraIncCats: [], budgets: {}, recentTags: [] };
+      return { members: DEFAULT_BK_MEMBERS.slice(), extraAccounts: [], extraExpCats: [], extraIncCats: [], catOverrides: {}, acctOverrides: {}, budgets: {}, recentTags: [] };
     }
   }
   let bkCfg = loadBkCfg();
   function saveBkCfg() { try { localStorage.setItem(BK_CFG_KEY, JSON.stringify(bkCfg)); } catch {} }
+
+  const BK_ACCT_EMOJIS = ["💳", "💵", "🏦", "🏛️", "📲", "👛", "🪙", "💰", "🧾", "🚌", "🚇", "✈️", "🛍️", "🍎", "📱", "🟢", "🔵", "🟡", "🔴", "🟣", "⭐", "💎", "🏷️", "🏠"];
+  const BK_CAT_EMOJIS = ["🍽️", "☕", "🍜", "🛍️", "🚇", "🚗", "⛽", "💡", "📱", "🏠", "🏡", "💳", "💵", "💸", "👕", "🎤", "🎮", "💄", "🍻", "📖", "🎓", "☂️", "🧾", "💊", "✈️", "🖥️", "🧸", "🐱", "🎁", "📈", "💼", "🧧"];
+
+  function renderEmojiPickerBar(curEmoji, list, dataAttr = "data-pick-emoji") {
+    return `
+      <div style="display:flex;flex-wrap:wrap;gap:4px;margin:6px 0 9px;padding:6px;background:var(--surface-soft);border:1px solid var(--border);border-radius:10px;">
+        ${list.map(ic => `
+          <button type="button" ${dataAttr}="${ic}" style="width:32px;height:32px;border-radius:8px;border:1.5px solid ${curEmoji === ic ? "var(--primary)" : "transparent"};background:${curEmoji === ic ? "var(--primary-soft)" : "var(--surface)"};font-size:17px;line-height:1;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;padding:0;">${ic}</button>
+        `).join("")}
+      </div>`;
+  }
+
+  function bindEmojiPickerBar(inpId, dataAttr = "data-pick-emoji") {
+    const inp = document.getElementById(inpId);
+    if (!inp) return;
+    const btns = Array.from(document.querySelectorAll(`[${dataAttr}]`));
+    const syncHighlight = () => {
+      const cur = inp.value.trim();
+      btns.forEach(b => {
+        const hit = b.getAttribute(dataAttr) === cur;
+        b.style.borderColor = hit ? "var(--primary)" : "transparent";
+        b.style.background = hit ? "var(--primary-soft)" : "var(--surface)";
+      });
+    };
+    btns.forEach(b => b.addEventListener("click", () => {
+      inp.value = b.getAttribute(dataAttr);
+      syncHighlight();
+    }));
+    inp.addEventListener("input", syncHighlight);
+  }
+
+  function getBkCats(mode) {
+    const isInc = mode === "income";
+    const base = isInc ? DEFAULT_BK_INC_CATS : DEFAULT_BK_EXP_CATS;
+    const extras = isInc ? (bkCfg.extraIncCats || []) : (bkCfg.extraExpCats || []);
+    const ov = bkCfg.catOverrides || {};
+    return [
+      ...base.map(c => Object.assign({}, c, ov[c.id] || {}, { isDefault: true, origIcon: c.icon, origName: c.name, origPnlKey: c.pnlKey, hasOverride: Boolean(ov[c.id]) })),
+      ...extras.map(c => Object.assign({}, c, { isDefault: false }))
+    ];
+  }
 
   // Safe arithmetic calculator parser (supports +, -, *, /, decimals, parentheses — ZERO eval()!)
   function evalCalcExpr(raw) {
@@ -7912,14 +8176,15 @@
   // ---- iOS-Style Picker Sheets (Category Grid + Account List + Member List) ----
   function openBkCatPickerModal() {
     const isExp = bkState.mode === "expense";
-    const cats = isExp
-      ? [...DEFAULT_BK_EXP_CATS, ...(bkCfg.extraExpCats || [])]
-      : [...DEFAULT_BK_INC_CATS, ...(bkCfg.extraIncCats || [])];
+    const cats = getBkCats(bkState.mode);
     const curYm = (bkState.date || CV.localToday()).slice(0, 7);
     const curBudget = isExp ? (Number((bkCfg.budgets || {})[bkState.catId]) || 0) : 0;
 
     document.getElementById("waTitle").textContent = isExp ? "🏷️ 選擇支出類別" : "🏷️ 選擇收入類別";
     document.getElementById("waBody").innerHTML = `
+      <div style="display:flex;justify-content:flex-end;margin-bottom:8px;">
+        <button type="button" id="pickManageCatBtn" class="mini-btn" style="color:var(--primary);">⚙️ 編輯類別與圖示</button>
+      </div>
       <div class="bk-cat-grid" style="margin-bottom:12px;">
         ${cats.map(c => {
           const b = isExp ? (Number((bkCfg.budgets || {})[c.id]) || 0) : 0;
@@ -7952,7 +8217,9 @@
       renderBookkeeping();
     }));
     const addBtn = document.getElementById("pickAddCatBtn");
-    if (addBtn) addBtn.addEventListener("click", () => openAddBkCatModal(bkState.mode));
+    if (addBtn) addBtn.addEventListener("click", () => openAddBkCatModal(bkState.mode, null));
+    const mgCatBtn = document.getElementById("pickManageCatBtn");
+    if (mgCatBtn) mgCatBtn.addEventListener("click", () => openManageBkCatModal(bkState.mode));
     const saveBBtn = document.getElementById("pickCatBudgetSave");
     if (saveBBtn) saveBBtn.addEventListener("click", () => {
       const val = Math.max(0, Math.round(parseFloat(document.getElementById("pickCatBudgetInp").value) || 0));
@@ -7973,7 +8240,7 @@
     document.getElementById("waTitle").textContent = targetField === "toAcctKey" ? "📥 選擇轉入帳戶" : "💳 選擇帳戶";
     document.getElementById("waBody").innerHTML = `
       <div style="display:flex;justify-content:flex-end;margin-bottom:6px;">
-        <button type="button" id="pickManageAcctBtn" class="mini-btn" style="color:var(--primary);">⚙️ 管理自訂帳戶</button>
+        <button type="button" id="pickManageAcctBtn" class="mini-btn" style="color:var(--primary);">⚙️ 管理／編輯帳戶</button>
       </div>
       <div>
         ${allAccts.map(a => `
@@ -8245,9 +8512,7 @@
     const defStart = em.start_date || CV.localToday();
 
     function buildCatOptions(mode, selId) {
-      const pool = mode === "income"
-        ? [...DEFAULT_BK_INC_CATS, ...(bkCfg.extraIncCats || [])]
-        : [...DEFAULT_BK_EXP_CATS, ...(bkCfg.extraExpCats || [])];
+      const pool = getBkCats(mode);
       const match = pool.find(c => c.id === selId) || pool[0];
       return pool.map(c => `<option value="${CV.esc(c.id)}" ${match.id === c.id ? "selected" : ""}>${c.icon} ${CV.esc(c.name)}</option>`).join("");
     }
@@ -8432,9 +8697,7 @@
       const byInst = byInstChk.checked;
       const cnt = byInst ? Math.max(1, parseInt(instCntInp.value, 10) || 12) : 0;
       const perAmt = (byInst && amtBasisSel.value === "total") ? Math.round(rawAmt / cnt) : Math.round(rawAmt * 100) / 100;
-      const pool = recMode === "income"
-        ? [...DEFAULT_BK_INC_CATS, ...(bkCfg.extraIncCats || [])]
-        : [...DEFAULT_BK_EXP_CATS, ...(bkCfg.extraExpCats || [])];
+      const pool = getBkCats(recMode);
       const catObj = pool.find(c => c.id === catSel.value) || pool[0];
       const acctObj = allAccts.find(a => a.id === acctSel.value) || allAccts[0];
       const startDate = startInp.value || CV.localToday();
@@ -8502,9 +8765,7 @@
   function matchBkCategory(mode, rawName) {
     const clean = String(rawName || "").trim();
     const low = clean.toLowerCase();
-    const pool = mode === "income"
-      ? [...DEFAULT_BK_INC_CATS, ...(bkCfg.extraIncCats || [])]
-      : [...DEFAULT_BK_EXP_CATS, ...(bkCfg.extraExpCats || [])];
+    const pool = getBkCats(mode);
     const exact = pool.find(c => c.name.toLowerCase() === low);
     if (exact) return exact;
     if (mode === "income" && (low === "投資" || low === "配息" || low === "股息")) {
@@ -8581,9 +8842,7 @@
     const memList = [...new Set([...bkCfg.members, ...(m.member ? [m.member] : [])])];
 
     function buildCatOpts(mode, selCatId, selCatName) {
-      const list = mode === "income"
-        ? [...DEFAULT_BK_INC_CATS, ...(bkCfg.extraIncCats || [])]
-        : [...DEFAULT_BK_EXP_CATS, ...(bkCfg.extraExpCats || [])];
+      const list = getBkCats(mode);
       let matched = list.find(c => c.id === selCatId || c.name.toLowerCase() === String(selCatName || "").toLowerCase());
       if (!matched) matched = list[0];
       return list.map(c => `<option value="${CV.esc(c.id)}" ${matched && matched.id === c.id ? "selected" : ""}>${c.icon} ${CV.esc(c.name)}</option>`).join("");
@@ -8669,9 +8928,7 @@
         return;
       }
 
-      const pool = newMode === "income"
-        ? [...DEFAULT_BK_INC_CATS, ...(bkCfg.extraIncCats || [])]
-        : [...DEFAULT_BK_EXP_CATS, ...(bkCfg.extraExpCats || [])];
+      const pool = getBkCats(newMode);
       const newCat = pool.find(c => c.id === catSel.value) || pool[0];
 
       const oldYm = (tx.tx_date || "").slice(0, 7);
@@ -8934,41 +9191,203 @@
 
   function getAllBkAccounts() {
     const cards = (CV.getStore && CV.getStore().cards) || [];
-    const cardAccts = cards.map(c => ({ id: `card:${c.id}`, icon: "💳", name: c.name, isCard: true, cardId: c.id }));
-    return [...DEFAULT_BK_CUSTOM_ACCTS, ...cardAccts, ...(bkCfg.extraAccounts || [])];
+    const ov = bkCfg.acctOverrides || {};
+    const applyOv = (a, kind) => {
+      const o = ov[a.id] || {};
+      return Object.assign({}, a, o, {
+        acctKind: kind,
+        origIcon: a.icon,
+        origName: a.name,
+        hasOverride: Boolean(ov[a.id])
+      });
+    };
+    const baseAccts = DEFAULT_BK_CUSTOM_ACCTS.map(a => applyOv(a, "default"));
+    const cardAccts = cards.map(c => applyOv({ id: `card:${c.id}`, icon: "💳", name: c.name, isCard: true, cardId: c.id }, "card"));
+    const extraAccts = (bkCfg.extraAccounts || []).map(a => applyOv(a, "custom"));
+    return [...baseAccts, ...cardAccts, ...extraAccts];
   }
 
-  function openAddBkCatModal(mode) {
+  function openManageBkCatModal(mode = "expense") {
     const isExp = mode === "expense";
+    const cats = getBkCats(mode);
+    const pnlMap = new Map((isExp ? EXP_CATS : INC_CATS).map(c => [c.key, c.label.replace(/^\S+\s+/, "")]));
+    document.getElementById("waTitle").textContent = "🏷️ 管理與編輯記帳類別";
+    document.getElementById("waBody").innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:9px;flex-wrap:wrap;">
+        <div class="bk-seg-capsule two" style="margin:0;">
+          <button type="button" class="bk-seg-btn ${isExp ? "active" : ""}" data-mgcat-mode="expense">支出 (${getBkCats("expense").length})</button>
+          <button type="button" class="bk-seg-btn ${!isExp ? "active" : ""}" data-mgcat-mode="income">收入 (${getBkCats("income").length})</button>
+        </div>
+        <button type="button" id="mgCatAddBtn" class="mini-btn" style="background:var(--primary-soft);color:var(--primary);font-weight:700;">➕ 新增類別</button>
+      </div>
+      <div class="small-muted" style="margin-bottom:8px;">可點擊 ✏️ 修改任意既有類別（含內建類別）的圖示 Emoji、名稱與月損益歸類。</div>
+      <div style="max-height:56vh;overflow-y:auto;">
+        ${cats.map(c => `
+          <div class="tl-row" style="padding:7px 2px;">
+            <div style="display:flex;align-items:center;gap:8px;min-width:0;flex:1;">
+              <span style="font-size:19px;width:26px;text-align:center;">${c.icon}</span>
+              <div style="min-width:0;">
+                <div style="font-weight:700;font-size:13.5px;display:flex;align-items:center;gap:4px;flex-wrap:wrap;">
+                  <span>${CV.esc(c.name)}</span>
+                  ${!c.isDefault ? `<span class="badge badge-primary" style="font-size:9.5px;padding:1px 5px;">自訂</span>` : (c.hasOverride ? `<span class="badge badge-gold" style="font-size:9.5px;padding:1px 5px;">已自訂</span>` : "")}
+                </div>
+                <div class="small-muted" style="font-size:10.5px;">歸類：${CV.esc(pnlMap.get(c.pnlKey) || c.pnlKey)}</div>
+              </div>
+            </div>
+            <div style="display:flex;gap:4px;flex-shrink:0;">
+              <button type="button" class="del-btn" data-mgcat-edit="${CV.esc(c.id)}" title="編輯圖示與名稱">✏️</button>
+              ${!c.isDefault ? `<button type="button" class="del-btn" data-mgcat-del="${CV.esc(c.id)}" title="刪除自訂類別">✕</button>` : ""}
+            </div>
+          </div>`).join("")}
+      </div>`;
+    document.querySelectorAll("[data-mgcat-mode]").forEach(b => b.addEventListener("click", () => openManageBkCatModal(b.dataset.mgcatMode)));
+    document.getElementById("mgCatAddBtn").addEventListener("click", () => openAddBkCatModal(mode, null, true));
+    document.querySelectorAll("[data-mgcat-edit]").forEach(b => b.addEventListener("click", () => {
+      const cat = cats.find(x => x.id === b.dataset.mgcatEdit);
+      if (cat) openAddBkCatModal(mode, cat, true);
+    }));
+    document.querySelectorAll("[data-mgcat-del]").forEach(b => b.addEventListener("click", () => {
+      const id = b.dataset.mgcatDel;
+      if (!confirm("確定刪除此自訂類別？")) return;
+      if (isExp) bkCfg.extraExpCats = (bkCfg.extraExpCats || []).filter(x => x.id !== id);
+      else bkCfg.extraIncCats = (bkCfg.extraIncCats || []).filter(x => x.id !== id);
+      saveBkCfg();
+      openManageBkCatModal(mode);
+      renderBookkeeping();
+      CV.toast("已刪除自訂類別");
+    }));
+    wAddModal.classList.add("open");
+  }
+
+  function openAddBkCatModal(mode, existingCat = null, returnToManage = false) {
+    const isExp = mode === "expense";
+    const isEdit = Boolean(existingCat);
     const pnlOpts = isExp ? EXP_CATS : INC_CATS;
-    document.getElementById("waTitle").textContent = isExp ? "➕ 新增支出類別" : "➕ 新增收入類別";
+    const initIcon = isEdit ? existingCat.icon : (isExp ? "🏷️" : "💰");
+    const initName = isEdit ? existingCat.name : "";
+    const initPnl = isEdit ? existingCat.pnlKey : pnlOpts[0].key;
+    document.getElementById("waTitle").textContent = isEdit
+      ? `✏️ 編輯類別：${existingCat.icon} ${existingCat.name}`
+      : (isExp ? "➕ 新增支出類別" : "➕ 新增收入類別");
     document.getElementById("waBody").innerHTML = `
       <div class="form-2">
-        <div><label class="lbl">圖示 Emoji</label><input id="nbkCatIc" class="inp" type="text" value="${isExp ? "🏷️" : "💰"}" /></div>
-        <div><label class="lbl">類別名稱 *</label><input id="nbkCatNm" class="inp" type="text" placeholder="例：寵物、咖啡、獎金" /></div>
+        <div><label class="lbl">圖示 Emoji（可點下方預設或自填）</label><input id="nbkCatIc" class="inp" type="text" value="${CV.esc(initIcon)}" /></div>
+        <div><label class="lbl">類別名稱 *</label><input id="nbkCatNm" class="inp" type="text" placeholder="例：寵物、咖啡、獎金" value="${CV.esc(initName)}" /></div>
       </div>
+      <div class="small-muted" style="font-size:11px;margin-top:4px;">常用圖示快速選擇：</div>
+      ${renderEmojiPickerBar(initIcon, BK_CAT_EMOJIS, "data-pick-cat-em")}
       <div style="margin-bottom:10px;">
         <label class="lbl">對應月損益表欄位（自動彙總）</label>
-        <select id="nbkCatPnl" class="sel">${pnlOpts.map(c => `<option value="${c.key}">${c.label}</option>`).join("")}</select>
+        <select id="nbkCatPnl" class="sel">${pnlOpts.map(c => `<option value="${c.key}" ${c.key === initPnl ? "selected" : ""}>${c.label}</option>`).join("")}</select>
       </div>
-      <button id="nbkCatSave" type="button" class="primary-btn">✅ 新增類別</button>
+      <div class="row-btns">
+        <button id="nbkCatSave" type="button" class="primary-btn" style="flex:1;">${isEdit ? "💾 儲存修改" : "✅ 新增類別"}</button>
+        ${isEdit && existingCat.isDefault && existingCat.hasOverride ? `<button id="nbkCatReset" type="button" class="ghost-btn">↺ 恢復預設</button>` : ""}
+        ${returnToManage ? `<button id="nbkCatBack" type="button" class="ghost-btn">返回</button>` : ""}
+      </div>
     `;
+    bindEmojiPickerBar("nbkCatIc", "data-pick-cat-em");
     document.getElementById("nbkCatSave").addEventListener("click", () => {
       const name = document.getElementById("nbkCatNm").value.trim();
       if (!name) { CV.toast("請輸入類別名稱"); return; }
-      const item = {
-        id: `custom_${Date.now()}`,
-        icon: document.getElementById("nbkCatIc").value.trim() || "🏷️",
-        name,
-        pnlKey: document.getElementById("nbkCatPnl").value
-      };
-      if (isExp) bkCfg.extraExpCats.push(item); else bkCfg.extraIncCats.push(item);
-      saveBkCfg();
-      bkState.catId = item.id;
-      wAddModal.classList.remove("open");
-      renderBookkeeping();
-      CV.toast(`已新增類別「${item.icon} ${item.name}」✓`);
+      const icon = document.getElementById("nbkCatIc").value.trim() || "🏷️";
+      const pnlKey = document.getElementById("nbkCatPnl").value;
+      if (isEdit) {
+        if (existingCat.isDefault) {
+          if (!bkCfg.catOverrides) bkCfg.catOverrides = {};
+          bkCfg.catOverrides[existingCat.id] = { icon, name, pnlKey };
+        } else {
+          const list = isExp ? bkCfg.extraExpCats : bkCfg.extraIncCats;
+          const hit = list.find(x => x.id === existingCat.id);
+          if (hit) { hit.icon = icon; hit.name = name; hit.pnlKey = pnlKey; }
+        }
+        saveBkCfg();
+        renderBookkeeping();
+        CV.toast(`已更新類別「${icon} ${name}」✓`);
+        if (returnToManage) openManageBkCatModal(mode);
+        else wAddModal.classList.remove("open");
+      } else {
+        const item = { id: `custom_${Date.now()}`, icon, name, pnlKey };
+        if (isExp) bkCfg.extraExpCats.push(item); else bkCfg.extraIncCats.push(item);
+        saveBkCfg();
+        bkState.catId = item.id;
+        renderBookkeeping();
+        CV.toast(`已新增類別「${item.icon} ${item.name}」✓`);
+        if (returnToManage) openManageBkCatModal(mode);
+        else wAddModal.classList.remove("open");
+      }
     });
+    const resetBtn = document.getElementById("nbkCatReset");
+    if (resetBtn) resetBtn.addEventListener("click", () => {
+      if (bkCfg.catOverrides) delete bkCfg.catOverrides[existingCat.id];
+      saveBkCfg();
+      renderBookkeeping();
+      CV.toast("已恢復預設類別設定 ✓");
+      if (returnToManage) openManageBkCatModal(mode);
+      else wAddModal.classList.remove("open");
+    });
+    const backBtn = document.getElementById("nbkCatBack");
+    if (backBtn) backBtn.addEventListener("click", () => openManageBkCatModal(mode));
+    wAddModal.classList.add("open");
+  }
+
+  function openEditBkAcctModal(acct) {
+    const isCardLink = acct.acctKind === "card";
+    const isCustom = acct.acctKind === "custom";
+    document.getElementById("waTitle").textContent = `✏️ 編輯帳戶：${acct.icon} ${acct.name}`;
+    document.getElementById("waBody").innerHTML = `
+      <div class="form-2">
+        <div><label class="lbl">圖示 Emoji（可點下方預設或自填）</label><input id="ebkAccIc" class="inp" type="text" value="${CV.esc(acct.icon || "💳")}" /></div>
+        <div><label class="lbl">顯示名稱 *</label><input id="ebkAccNm" class="inp" type="text" value="${CV.esc(acct.name || "")}" /></div>
+      </div>
+      <div class="small-muted" style="font-size:11px;margin-top:4px;">常用帳戶圖示快速選擇：</div>
+      ${renderEmojiPickerBar(acct.icon || "💳", BK_ACCT_EMOJIS, "data-pick-eacc-em")}
+      ${!isCardLink ? `
+        <label style="font-size:12px;display:inline-flex;align-items:center;gap:5px;margin-bottom:10px;cursor:pointer;">
+          <input type="checkbox" id="ebkAccIsCard" ${acct.isCard ? "checked" : ""} /> 屬於信用卡帳戶（記帳時預設連動刷卡額度）
+        </label>` : `<div class="small-muted" style="margin-bottom:10px;">💳 此帳戶自動連動「卡庫」信用卡，修改只影響記帳顯示圖示與別名。</div>`}
+      <div class="row-btns">
+        <button id="ebkAccSave" type="button" class="primary-btn" style="flex:1;">💾 儲存帳戶</button>
+        ${!isCustom && acct.hasOverride ? `<button id="ebkAccReset" type="button" class="ghost-btn">↺ 恢復預設</button>` : ""}
+        ${isCustom ? `<button id="ebkAccDel" type="button" class="mini-btn" style="color:var(--rose);">🗑️ 刪除</button>` : ""}
+        <button id="ebkAccBack" type="button" class="ghost-btn">返回</button>
+      </div>`;
+    bindEmojiPickerBar("ebkAccIc", "data-pick-eacc-em");
+    document.getElementById("ebkAccSave").addEventListener("click", () => {
+      const icon = document.getElementById("ebkAccIc").value.trim() || (acct.isCard ? "💳" : "👛");
+      const name = document.getElementById("ebkAccNm").value.trim();
+      if (!name) { CV.toast("請輸入帳戶名稱"); return; }
+      const isCard = isCardLink ? true : Boolean(document.getElementById("ebkAccIsCard") && document.getElementById("ebkAccIsCard").checked);
+      if (isCustom) {
+        const hit = (bkCfg.extraAccounts || []).find(x => x.id === acct.id);
+        if (hit) { hit.icon = icon; hit.name = name; hit.isCard = isCard; }
+      } else {
+        if (!bkCfg.acctOverrides) bkCfg.acctOverrides = {};
+        bkCfg.acctOverrides[acct.id] = isCardLink ? { icon, name } : { icon, name, isCard };
+      }
+      saveBkCfg();
+      renderBookkeeping();
+      CV.toast(`已更新帳戶「${icon} ${name}」✓`);
+      openManageBkMetaModal("account");
+    });
+    const resetBtn = document.getElementById("ebkAccReset");
+    if (resetBtn) resetBtn.addEventListener("click", () => {
+      if (bkCfg.acctOverrides) delete bkCfg.acctOverrides[acct.id];
+      saveBkCfg();
+      renderBookkeeping();
+      CV.toast("已恢復預設帳戶設定 ✓");
+      openManageBkMetaModal("account");
+    });
+    const delBtn = document.getElementById("ebkAccDel");
+    if (delBtn) delBtn.addEventListener("click", () => {
+      if (!confirm(`確定刪除自訂帳戶「${acct.name}」？`)) return;
+      bkCfg.extraAccounts = (bkCfg.extraAccounts || []).filter(x => x.id !== acct.id);
+      saveBkCfg();
+      renderBookkeeping();
+      CV.toast("已刪除自訂帳戶");
+      openManageBkMetaModal("account");
+    });
+    document.getElementById("ebkAccBack").addEventListener("click", () => openManageBkMetaModal("account"));
     wAddModal.classList.add("open");
   }
 
@@ -8999,33 +9418,74 @@
         openManageBkMetaModal("member"); renderBookkeeping();
       }));
     } else {
-      document.getElementById("waTitle").textContent = "💳 管理自訂付款帳戶";
+      const allAccts = getAllBkAccounts();
+      const customAndDef = allAccts.filter(a => a.acctKind !== "card");
+      const cardAccts = allAccts.filter(a => a.acctKind === "card");
+      document.getElementById("waTitle").textContent = "💳 管理與編輯付款帳戶";
       document.getElementById("waBody").innerHTML = `
-        <div class="small-muted" style="margin-bottom:8px;">你「💳 卡夾」裡的信用卡會自動出現在帳戶選單裡！這裡可額外新增常用帳戶（如一卡通、悠遊卡或其他卡片）。</div>
-        <div class="form-2">
-          <div><label class="lbl">帳戶名稱 *</label><input id="nbkAccNm" class="inp" type="text" placeholder="例：悠遊卡、公司代墊" /></div>
-          <div style="display:flex;align-items:flex-end;">
-            <label style="font-size:12px;display:inline-flex;align-items:center;gap:5px;padding-bottom:8px;cursor:pointer;">
-              <input type="checkbox" id="nbkAccIsCard" /> 屬於信用卡
-            </label>
+        <details style="margin-bottom:10px;background:var(--surface-soft);border:1px solid var(--border);border-radius:11px;padding:8px 10px;">
+          <summary style="font-size:12.5px;font-weight:800;color:var(--primary);cursor:pointer;">➕ 新增自訂帳戶（可選圖示 Emoji）</summary>
+          <div style="margin-top:8px;">
+            <div class="form-2">
+              <div><label class="lbl">圖示 Emoji</label><input id="nbkAccIc" class="inp" type="text" value="👛" /></div>
+              <div><label class="lbl">帳戶名稱 *</label><input id="nbkAccNm" class="inp" type="text" placeholder="例：悠遊卡、公司代墊" /></div>
+            </div>
+            ${renderEmojiPickerBar("👛", BK_ACCT_EMOJIS, "data-pick-nacc-em")}
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+              <label style="font-size:12px;display:inline-flex;align-items:center;gap:5px;cursor:pointer;">
+                <input type="checkbox" id="nbkAccIsCard" /> 屬於信用卡
+              </label>
+              <button id="nbkAccAdd" type="button" class="primary-btn" style="width:auto;padding:7px 14px;">➕ 新增帳戶</button>
+            </div>
           </div>
-        </div>
-        <button id="nbkAccAdd" type="button" class="primary-btn" style="margin-bottom:10px;">➕ 新增帳戶</button>
-        ${(bkCfg.extraAccounts || []).map((a, i) => `
-          <div class="tl-row">
-            <span>${a.icon} ${CV.esc(a.name)}${a.isCard ? " (信用卡)" : ""}</span>
-            <button type="button" class="del-btn" data-bk-delacc="${i}">✕</button>
-          </div>`).join("") || `<div class="small-muted">尚無自訂帳戶。</div>`}`;
+        </details>
+        <div class="small-muted" style="margin-bottom:6px;">點擊 ✏️ 可修改任何既有帳戶或信用卡的 Emoji 圖示與顯示名稱：</div>
+        <div style="max-height:50vh;overflow-y:auto;">
+          <div style="font-size:11.5px;font-weight:800;color:var(--muted);margin:4px 0;">🏦 預設與自訂帳戶（${customAndDef.length}）</div>
+          ${customAndDef.map(a => `
+            <div class="tl-row" style="padding:6px 2px;">
+              <span style="display:flex;align-items:center;gap:7px;min-width:0;">
+                <span style="font-size:18px;">${a.icon}</span>
+                <span style="font-weight:700;font-size:13px;">${CV.esc(a.name)}</span>
+                ${a.acctKind === "custom" ? `<span class="badge badge-primary" style="font-size:9.5px;padding:1px 5px;">自訂</span>` : (a.hasOverride ? `<span class="badge badge-gold" style="font-size:9.5px;padding:1px 5px;">已自訂</span>` : "")}
+                ${a.isCard ? `<span class="small-muted" style="font-size:10.5px;">(信用卡)</span>` : ""}
+              </span>
+              <span style="display:flex;gap:3px;flex-shrink:0;">
+                <button type="button" class="del-btn" data-bk-editacc="${CV.esc(a.id)}" title="編輯圖示與名稱">✏️</button>
+                ${a.acctKind === "custom" ? `<button type="button" class="del-btn" data-bk-delacc="${CV.esc(a.id)}" title="刪除">✕</button>` : ""}
+              </span>
+            </div>`).join("")}
+          ${cardAccts.length ? `
+            <div style="font-size:11.5px;font-weight:800;color:var(--muted);margin:10px 0 4px;">💳 卡庫信用卡帳戶（${cardAccts.length}）</div>
+            ${cardAccts.map(a => `
+              <div class="tl-row" style="padding:6px 2px;">
+                <span style="display:flex;align-items:center;gap:7px;min-width:0;">
+                  <span style="font-size:18px;">${a.icon}</span>
+                  <span style="font-weight:700;font-size:13px;">${CV.esc(a.name)}</span>
+                  ${a.hasOverride ? `<span class="badge badge-gold" style="font-size:9.5px;padding:1px 5px;">已自訂</span>` : ""}
+                </span>
+                <button type="button" class="del-btn" data-bk-editacc="${CV.esc(a.id)}" title="編輯圖示與名稱">✏️</button>
+              </div>`).join("")}` : ""}
+        </div>`;
+      bindEmojiPickerBar("nbkAccIc", "data-pick-nacc-em");
       document.getElementById("nbkAccAdd").addEventListener("click", () => {
         const name = document.getElementById("nbkAccNm").value.trim();
-        if (!name) return;
+        if (!name) { CV.toast("請輸入帳戶名稱"); return; }
         const isCard = document.getElementById("nbkAccIsCard").checked;
-        const item = { id: `xacct_${Date.now()}`, icon: isCard ? "💳" : "👛", name, isCard };
+        const icon = document.getElementById("nbkAccIc").value.trim() || (isCard ? "💳" : "👛");
+        const item = { id: `xacct_${Date.now()}`, icon, name, isCard };
         bkCfg.extraAccounts.push(item); saveBkCfg(); bkState.acctKey = item.id;
         openManageBkMetaModal("account"); renderBookkeeping();
+        CV.toast(`已新增帳戶「${icon} ${name}」✓`);
       });
+      document.querySelectorAll("[data-bk-editacc]").forEach(b => b.addEventListener("click", () => {
+        const hit = allAccts.find(x => x.id === b.dataset.bkEditacc);
+        if (hit) openEditBkAcctModal(hit);
+      }));
       document.querySelectorAll("[data-bk-delacc]").forEach(b => b.addEventListener("click", () => {
-        bkCfg.extraAccounts.splice(Number(b.dataset.bkDelacc), 1); saveBkCfg();
+        const id = b.dataset.bkDelacc;
+        bkCfg.extraAccounts = (bkCfg.extraAccounts || []).filter(x => x.id !== id);
+        saveBkCfg();
         openManageBkMetaModal("account"); renderBookkeeping();
       }));
     }
@@ -9044,9 +9504,7 @@
     if (!bkState.viewYear) bkState.viewYear = bkState.viewYm.slice(0, 4);
 
     const isTransfer = bkState.mode === "transfer";
-    const cats = bkState.mode === "income"
-      ? [...DEFAULT_BK_INC_CATS, ...(bkCfg.extraIncCats || [])]
-      : [...DEFAULT_BK_EXP_CATS, ...(bkCfg.extraExpCats || [])];
+    const cats = getBkCats(bkState.mode);
     if (!cats.some(c => c.id === bkState.catId)) bkState.catId = cats[0].id;
     const activeCat = cats.find(c => c.id === bkState.catId) || cats[0];
 
