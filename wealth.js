@@ -157,9 +157,10 @@
   const FOLD_KEY = "wealth_fold_pref_v1";
   function loadFoldPref() {
     const def = {
-      ovBills: false, ovBreakdown: false,
-      posInv: false, posFut: false, posHoldings: false, posOptions: true, txList: true,
-      pnlAnnual: true, pnlMonthly: false, ieCatList: true, ieLogList: false, cfList: true,
+      ovAlerts: true, ovAlloc: false, ovCashCal: false, ovBills: false, ovBreakdown: false,
+      posInv: false, posFut: false, posHoldings: false, posOptions: true, posEtfTarget: true, txList: true,
+      pnlAnnual: true, pnlMonthly: false, cfList: true, fireTable: false,
+      acctPolicy: false,
       bkRecent: false, bkRankList: true, bkHistoryList: false, bkRecList: true,
       billsList: true
     };
@@ -176,7 +177,8 @@
   let txSearchQ = "";
   let txShowLimit = 80;
 
-  let pnlSub = "summary"; // summary | incexp | cashflow
+  let pnlSub = "summary"; // summary | cashflow | fire
+  let fireChartMetric = "nw"; // nw | liq
   let pnlChartMode = "invest"; // invest | pnl | networth
   let pnlChartRange = "3y"; // 1y | 3y | real | all | forecast
   let pnlChartZoom = null; // null or { startIdx, endIdx } relative to active preset points
@@ -589,6 +591,121 @@
     return { inc, exp, intSum, incTot, expTot, incCnt, expCnt, count: incCnt + expCnt };
   }
 
+  const LOAN_PNL_KEYS = new Set(["mortgage_prin", "mortgage_int", "loan_prin", "loan_int"]);
+
+  function getPendingLoanBkItems(ym, onlyDueUpToToday = false) {
+    const sched = getLoanScheduleForMonth(ym);
+    if (!sched.items.length) return [];
+    const today = CV.localToday();
+    const monthExp = W.transactions.filter(tx => tx.tx_type === "expense" && (tx.tx_date || "").startsWith(ym));
+    const hasSym = k => monthExp.some(tx => tx.symbol === k);
+    const out = [];
+    sched.items.forEach(({ acct, entry }) => {
+      const isMort = acct.acct_type === "mortgage";
+      const dueDate = entry.date || `${ym}-${String((acct.meta && acct.meta.due_day) || (isMort ? 16 : 5)).padStart(2, "0")}`;
+      if (onlyDueUpToToday && dueDate > today) return;
+      const prinKey = isMort ? "mortgage_prin" : "loan_prin";
+      const intKey = isMort ? "mortgage_int" : "loan_int";
+      const prinAmt = Math.round(Number(entry.principal) || 0);
+      const intAmt = Math.round(Number(entry.interest) || 0);
+      const needPrin = prinAmt > 0 && !hasSym(prinKey);
+      const needInt = intAmt > 0 && !hasSym(intKey);
+      if (!needPrin && !needInt) return;
+      out.push({
+        acct, entry, isMort, dueDate,
+        prinKey, intKey, prinAmt, intAmt, needPrin, needInt,
+        totalAmt: (needPrin ? prinAmt : 0) + (needInt ? intAmt : 0)
+      });
+    });
+    return out;
+  }
+
+  async function syncLoanScheduleToBookkeeping(ym, opts = {}) {
+    const { onlyDueUpToToday = false, silent = false } = opts;
+    const pending = getPendingLoanBkItems(ym, onlyDueUpToToday);
+    if (!pending.length) {
+      if (!silent) CV.toast(`${ym} 的房貸／信貸已全數登錄記帳，無需重複帶入 ✓`);
+      return 0;
+    }
+    const uid = CV.getUser() ? CV.getUser().id : "local";
+    const existingDedup = new Set(W.transactions.map(x => x.dedup_key).filter(Boolean));
+    const newRows = [];
+    const touchedKeys = new Set();
+
+    pending.forEach(item => {
+      const { acct, entry, isMort, dueDate, prinKey, intKey, prinAmt, intAmt, needPrin, needInt } = item;
+      const acctName = `${acct.institution || ""}${acct.institution ? "自動扣款" : "銀行自動扣款"}`;
+      const pTag = entry.period ? `[攤還表第${entry.period}期] ` : "[攤還表] ";
+      const baseNote = `${pTag}${acct.institution || ""}${acct.name || ""}`.trim();
+
+      const pushRow = (pnlKey, catId, icon, catName, amt) => {
+        const dkey = `loan_sched|${acct.id}|${ym}|${pnlKey}`;
+        if (existingDedup.has(dkey)) return;
+        existingDedup.add(dkey);
+        touchedKeys.add(pnlKey);
+        newRows.push({
+          id: CV.uuid(),
+          owner_id: uid,
+          tx_type: "expense",
+          tx_date: dueDate,
+          sell_date: dueDate,
+          symbol: pnlKey,
+          name: `${icon} ${catName}`,
+          broker: ym,
+          currency: "TWD",
+          shares: 1,
+          price: amt,
+          sell_price: 0,
+          amount: amt,
+          realized_pnl: 0,
+          dividend: 0,
+          dedup_key: dkey,
+          note: baseNote,
+          meta: {
+            sync_pnl: true,
+            loan_auto_sched: true,
+            loan_acct_id: acct.id,
+            cat_id: catId,
+            cat_name: catName,
+            pnl_key: pnlKey,
+            member: "自己",
+            account_id: "acct_bank",
+            account_name: acctName,
+            tag: "房信貸攤還",
+            orig_ccy: "TWD",
+            orig_amt: amt,
+            fx_rate: 1
+          }
+        });
+      };
+
+      if (needPrin) pushRow(prinKey, isMort ? "mort_p" : "loan_p", isMort ? "🏡" : "🧑", isMort ? "房貸" : "信貸", prinAmt);
+      if (needInt) pushRow(intKey, isMort ? "mort_i" : "loan_i", isMort ? "💵" : "💸", isMort ? "房貸利息" : "信貸利息", intAmt);
+    });
+
+    if (!newRows.length) return 0;
+    if (CV.isCloud()) {
+      await batchUpsert("fin_transactions", newRows, "id");
+    }
+    W.transactions = newRows.concat(W.transactions);
+    saveW();
+
+    // Overwrite loan keys in that month's PnL snapshot from bookkeeping (NEVER additive += -> zero double count!)
+    const snap = W.snapshots.find(s => s.ym === ym && !s.is_forecast);
+    if (snap) {
+      const d = ensureSnapDetails(snap);
+      const bk = sumMonthBookkeeping(ym);
+      touchedKeys.forEach(k => { d.exp[k] = bk.exp[k]; });
+      await recalcAllSnapshots(true, new Set([ym]));
+    }
+    CV.renderAll();
+    if (!silent) {
+      const tot = newRows.reduce((s, r) => s + (Number(r.amount) || 0), 0);
+      CV.toast(`🏦 已依攤還表帶入 ${ym} 共 ${newRows.length} 筆房信貸（NT$${CV.fmt(tot)}）並覆寫同步月損益 ✓`);
+    }
+    return newRows.length;
+  }
+
   async function applyCashflowToSnapshot(ym, bucket, deltaAmt, deltaTwd) {
     const snap = W.snapshots.find(s => s.ym === ym && !s.is_forecast);
     if (!snap) return;
@@ -830,8 +947,17 @@
   }
 
   function isTxOpen(tx) {
-    if (["dividend", "ipo", "cashflow", "income", "expense", "transfer", "bk_recurring", "rsu_grant"].includes(tx.tx_type)) return false;
+    if (["dividend", "ipo", "cashflow", "income", "expense", "transfer", "bk_recurring", "rsu_grant", "fire_plan", "etf_target", "policy_cov"].includes(tx.tx_type)) return false;
     return !tx.sell_date;
+  }
+
+  function getTxSettleDate(tx) {
+    if (!tx) return "";
+    if (tx.sell_date) return String(tx.sell_date).slice(0, 10);
+    const m = tx.meta || {};
+    if (tx.tx_type === "option" && m.exp_date) return String(m.exp_date).slice(0, 10);
+    if (["bond", "twd_cd", "fx_cd"].includes(tx.tx_type) && m.maturity_date) return String(m.maturity_date).slice(0, 10);
+    return CV.localToday();
   }
 
   function divSymKey(sym) {
@@ -1084,7 +1210,7 @@
         irr = computeXirr([{ date: tx.tx_date, amount: -costNative }, { date: endDate, amount: valNative }]);
       }
       cfsTwd = (costNative > 0 && valNative > 0) ? [{ date: tx.tx_date, amount: -costTwd }, { date: endDate, amount: costTwd + pnlTwd }] : [];
-    } else if (["dividend", "ipo", "cashflow", "income", "expense", "transfer", "bk_recurring", "rsu_grant"].includes(tx.tx_type)) {
+    } else if (["dividend", "ipo", "cashflow", "income", "expense", "transfer", "bk_recurring", "rsu_grant", "fire_plan", "etf_target", "policy_cov"].includes(tx.tx_type)) {
       pnlNative = tx.tx_type === "dividend" ? (div || costNative) : (tx.tx_type === "ipo" ? (Number(tx.realized_pnl) || 0) : 0);
       pnlTwd = pnlNative * fx;
       valNative = costNative;
@@ -1135,7 +1261,7 @@
   function getPositionLots(pos) {
     const ns = normSym(pos.symbol);
     const matching = W.transactions.filter(tx => {
-      if (["dividend", "ipo", "cashflow", "income", "expense", "transfer", "bk_recurring", "rsu_grant", "option"].includes(tx.tx_type)) return false;
+      if (["dividend", "ipo", "cashflow", "income", "expense", "transfer", "bk_recurring", "rsu_grant", "option", "fire_plan", "etf_target", "policy_cov"].includes(tx.tx_type)) return false;
       if (pos.market === "BOND") {
         if (tx.tx_type !== "bond") return false;
         if (tx.name !== pos.name || tx.broker !== pos.broker) return false;
@@ -1532,7 +1658,151 @@
     }
   }
 
-  // ---- View 1: Executive Wealth Summary + 2-Month Bill Reminders (#ovWealthMount) ----
+  function addDaysYmd(ymd, deltaDays) {
+    const ms = parseYmdMs(ymd);
+    if (isNaN(ms)) return ymd;
+    return new Date(ms + deltaDays * 86400000).toISOString().slice(0, 10);
+  }
+
+  function buildUpcomingCashflowEvents(daysAhead = 90) {
+    const today = CV.localToday();
+    const limitDt = addDaysYmd(today, daysAhead);
+    const fxUsd = fxRate("USD");
+    const events = [];
+
+    // 1) Unpaid bills due within daysAhead (or overdue)
+    W.bills.filter(b => Number(b.unpaid_amount) > 0 && b.due_date && b.due_date <= limitDt).forEach(b => {
+      const dd = daysBetween(today, b.due_date);
+      events.push({
+        date: b.due_date, dd, kind: "bill", icon: "🧾",
+        title: `${b.bank} ${b.card_name}`,
+        sub: b.autopay ? "自動扣繳" : "手動繳款",
+        twd: -Math.round(Number(b.unpaid_amount) || 0),
+        urgent: dd <= 14,
+        billId: b.id
+      });
+    });
+
+    // 2) Open options expiring within daysAhead (or already past expiration!)
+    W.transactions.filter(tx => tx.tx_type === "option" && isTxOpen(tx)).forEach(tx => {
+      const exp = (tx.meta && tx.meta.exp_date) || "";
+      if (!exp || exp > limitDt) return;
+      const dd = daysBetween(today, exp);
+      const m = calcTxMetrics(tx);
+      const oi = m.optInfo || {};
+      events.push({
+        date: exp, dd, kind: "option", icon: "⚡",
+        title: `${tx.symbol} ${oi.side || "sell"} ${oi.optType || "call"}${oi.strike ? ` $${oi.strike}` : ""} (${tx.shares}口)`,
+        sub: dd <= 0 ? "已達到期日・可一鍵結算" : `權利金 +$${CV.fmt(oi.premium || 0)}`,
+        twd: Math.round((oi.premium || 0) * fxUsd),
+        urgent: dd <= 14,
+        optId: tx.id
+      });
+    });
+
+    // 3) Personal US Treasury semi-annual coupons due within daysAhead
+    W.transactions.filter(tx => tx.tx_type === "bond" && isTxOpen(tx) && !isThirdPartyTx(tx)).forEach(tx => {
+      const m = tx.meta || {};
+      const mat = m.maturity_date;
+      const cpn = Number(m.coupon) || 0;
+      const face = Number(tx.shares) || 0;
+      if (!mat || cpn <= 0 || face <= 0) return;
+      const [my, mm, md] = mat.slice(0, 10).split("-").map(Number);
+      const stickEnd = isLastDayOfMonth(my, mm, md);
+      for (let step = 0; step < 120; step++) {
+        const dt = shiftMonthsYmd(my, mm, md, -6 * step, stickEnd);
+        if (dt < today) break;
+        if (dt <= limitDt) {
+          const usdAmt = Number(((face * cpn) / 2).toFixed(2));
+          events.push({
+            date: dt, dd: daysBetween(today, dt), kind: "bond_cpn", icon: "🇺🇸",
+            title: `美債配息・${tx.name}`,
+            sub: `USD ${CV.fmt(usdAmt)}（半年息 ${(cpn * 100).toFixed(3)}%）`,
+            twd: Math.round(usdAmt * fxUsd),
+            urgent: daysBetween(today, dt) <= 14
+          });
+        }
+      }
+    });
+
+    // 4) RSU Grants vesting within daysAhead
+    const googPos = W.positions.find(p => normSym(p.symbol) === "GOOG");
+    const googPx = googPos && Number(googPos.last_price) > 0 ? Number(googPos.last_price) : 265;
+    W.transactions.filter(tx => tx.tx_type === "rsu_grant").forEach(g => {
+      const sched = (g.meta && Array.isArray(g.meta.vest_schedule)) ? g.meta.vest_schedule : [];
+      sched.forEach(v => {
+        if (v.date && v.date >= today && v.date <= limitDt && Number(v.shares) > 0) {
+          const usdVal = Number(v.shares) * googPx;
+          events.push({
+            date: v.date, dd: daysBetween(today, v.date), kind: "rsu_vest", icon: "🎁",
+            title: `RSU 歸屬・${g.symbol} (${v.shares}股)`,
+            sub: `估值 ≈ USD ${CV.fmt(usdVal)}`,
+            twd: Math.round(usdVal * fxUsd),
+            urgent: daysBetween(today, v.date) <= 10
+          });
+        }
+      });
+    });
+
+    // 5) Maturing CDs within daysAhead
+    W.transactions.filter(tx => (tx.tx_type === "twd_cd" || tx.tx_type === "fx_cd") && isTxOpen(tx)).forEach(tx => {
+      const mat = (tx.meta && tx.meta.maturity_date) || "";
+      if (!mat || mat > limitDt) return;
+      const dd = daysBetween(today, mat);
+      const amtTwd = Math.round((Number(tx.amount) || 0) * fxRate(tx.currency));
+      events.push({
+        date: mat, dd, kind: "cd_mat", icon: "🏦",
+        title: `定存到期・${tx.name || tx.broker}`,
+        sub: `${tx.currency} ${CV.fmt(tx.amount)}`,
+        twd: amtTwd,
+        urgent: dd <= 21
+      });
+    });
+
+    events.sort((a, b) => a.date.localeCompare(b.date));
+    return events;
+  }
+
+  function buildAssetDonutSvg(t) {
+    const usEq = Math.max(0, (t.usSchwabStockTwd || 0) + (t.usSchwabEtfTwd || 0) + (t.ibkrEtfTwd || 0) + (t.hsbcEtfTwd || 0));
+    const slices = [
+      { label: "房屋不動產", val: Math.max(0, t.fixedAssets || 0), color: "#F59E0B" },
+      { label: "美股 / ETF / RSU", val: usEq, color: "#2563EB" },
+      { label: "美國公債", val: Math.max(0, t.usBondTwd || 0), color: "#10B981" },
+      { label: "台期貨 / 台股", val: Math.max(0, (t.futuresMargin || 0) + (t.futFloatTwd || 0) + (t.twStockTwd || 0)), color: "#8B5CF6" },
+      { label: "現金・定存・福儲", val: Math.max(0, (t.cashTwd || 0) + (t.pensionTwd || 0)), color: "#06B6D4" }
+    ].filter(s => s.val > 0);
+    const total = slices.reduce((s, x) => s + x.val, 0);
+    if (total <= 0) return "";
+    const R = 42, C = 2 * Math.PI * R;
+    let offset = 0;
+    const arcs = slices.map(s => {
+      const len = (s.val / total) * C;
+      const html = `<circle cx="56" cy="56" r="${R}" fill="none" stroke="${s.color}" stroke-width="15" stroke-dasharray="${len.toFixed(2)} ${(C - len).toFixed(2)}" stroke-dashoffset="${(-offset).toFixed(2)}" transform="rotate(-90 56 56)" />`;
+      offset += len;
+      return html;
+    }).join("");
+    return `
+      <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
+        <svg viewBox="0 0 112 112" style="width:104px;height:104px;flex-shrink:0;">
+          ${arcs}
+          <text x="56" y="53" text-anchor="middle" font-size="9" font-weight="700" fill="var(--muted)">總資產</text>
+          <text x="56" y="66" text-anchor="middle" font-size="11.5" font-weight="900" fill="var(--ink)">${fmtWan(total)}</text>
+        </svg>
+        <div style="flex:1;min-width:165px;display:flex;flex-direction:column;gap:4px;">
+          ${slices.map(s => {
+            const pct = ((s.val / total) * 100).toFixed(1);
+            return `
+              <div style="display:flex;justify-content:space-between;align-items:center;font-size:11.5px;gap:6px;">
+                <span style="display:flex;align-items:center;gap:5px;"><span style="width:8px;height:8px;border-radius:50%;background:${s.color};display:inline-block;"></span>${s.label}</span>
+                <span style="white-space:nowrap;"><b>${fmtWan(s.val)}</b> <span class="small-muted">${pct}%</span></span>
+              </div>`;
+          }).join("")}
+        </div>
+      </div>`;
+  }
+
+  // ---- View 1: Executive Wealth Summary + Action Alerts + Donut + 90-Day Calendar (#ovWealthMount) ----
   function renderOverviewWealth() {
     const mount = document.getElementById("ovWealthMount");
     if (!mount) return;
@@ -1596,11 +1866,40 @@
     const latestSnap = realSnaps[realSnaps.length - 1];
     const travelUrl = CV.getTravelUrl ? CV.getTravelUrl() : "";
 
+    // Upcoming alerts & 90-day cashflow calendar
+    const upEvents = buildUpcomingCashflowEvents(90);
+    const urgentEvents = upEvents.filter(e => e.urgent);
+    const calIn90 = upEvents.filter(e => e.twd > 0 && e.kind !== "option").reduce((s, e) => s + e.twd, 0);
+    const calOut90 = upEvents.filter(e => e.twd < 0).reduce((s, e) => s + Math.abs(e.twd), 0);
+
+    // Financial Health metrics
+    const liqCoverX = t.shortDebt > 0 ? (t.liquidAssets / t.shortDebt).toFixed(1) : "∞";
+    const last12 = realSnaps.slice(-12);
+    const avgSavRate = (() => {
+      const inc12 = last12.reduce((s, x) => {
+        const d = ensureSnapDetails(x);
+        const sal = (Number(d.inc.salary) || 0) + (Number(d.inc.pension_match) || 0) + (Number(d.inc.rsu) || 0);
+        const intr = (Number(d.inc.int_cash) || 0) + (Number(d.inc.int_twd_cd) || 0) + (Number(d.inc.int_fx_cd) || 0) + (Number(d.inc.int_twd_ins) || 0) + (Number(d.inc.int_fx_ins) || 0) + (Number(d.inc.int_card) || 0);
+        return s + (sal + intr);
+      }, 0);
+      const exp12 = last12.reduce((s, x) => {
+        const d = ensureSnapDetails(x);
+        const prin = (Number(d.exp.mortgage_prin) || 0) + (Number(d.exp.loan_prin) || 0);
+        return s + Math.max(0, (Number(x.expense_twd) || 0) - prin);
+      }, 0);
+      return inc12 > 0 ? Math.round(((inc12 - exp12) / inc12) * 100) : null;
+    })();
+
+    // FIRE plan teaser
+    const fireTx = W.transactions.find(x => x.tx_type === "fire_plan");
+    const fireTargetWan = (fireTx && fireTx.meta && Number(fireTx.meta.target_nw_wan)) || 0;
+    const firePct = fireTargetWan > 0 ? Math.min(100, ((t.netWorth / 10000) / fireTargetWan) * 100) : 0;
+
     mount.innerHTML = `
       <div class="card vault-hero">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
           <span style="font-size:12px;opacity:0.9;font-weight:700;">💎 個人資產負債總覽</span>
-          <span class="badge badge-glass">${CV.isCloud() ? "☁️ Supabase 即時同步" : "💾 本機體驗模式"}</span>
+          <span class="badge badge-glass">${CV.isCloud() ? `☁️ 雲端同步${W.quotes_updated_at ? `・${W.quotes_updated_at}` : ""}` : "💾 本機體驗模式"}</span>
         </div>
         <div style="display:flex;justify-content:space-between;align-items:flex-end;gap:8px;margin-top:8px;">
           <div>
@@ -1637,6 +1936,90 @@
           <div class="small-muted" style="margin-bottom:8px;">請至底部「⚙️ 設定」匯入 <code>wealth_history_import.json</code>！</div>
           <button type="button" class="primary-btn" data-ov-jump="settings">前往「⚙️ 設定」匯入歷史總表 →</button>
         </div>` : ""}
+
+      ${urgentEvents.length ? `
+      <div class="card" style="padding:11px 13px;border-left:4px solid var(--gold);">
+        <button type="button" data-ov-fold="ovAlerts" style="width:100%;border:none;background:transparent;padding:0;cursor:pointer;display:flex;justify-content:space-between;align-items:center;gap:6px;font-family:inherit;color:var(--ink);">
+          <span style="font-size:13.5px;font-weight:800;">🔔 近期行動提醒（14 天內 ${urgentEvents.length} 項）</span>
+          <span style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
+            <span class="badge badge-gold">${urgentEvents.length} 筆待關注</span>
+            <span style="color:var(--muted);font-size:12px;">${foldPref.ovAlerts ? "▴" : "▾"}</span>
+          </span>
+        </button>
+        ${foldPref.ovAlerts ? `
+          <div style="margin-top:8px;padding-top:8px;border-top:1px solid var(--border);">
+            ${urgentEvents.slice(0, 8).map(ev => {
+              const dTag = ev.dd < 0 ? `逾期${Math.abs(ev.dd)}天` : (ev.dd === 0 ? "今天" : `${ev.dd}天後`);
+              return `
+                <div class="pos-row" style="padding:5px 0;">
+                  <div style="min-width:0;flex:1;">
+                    <div style="font-weight:700;font-size:12.5px;">${ev.icon} ${CV.esc(ev.title)}</div>
+                    <div class="small-muted">${ev.date.slice(5)} (${dTag})・${CV.esc(ev.sub)}</div>
+                  </div>
+                  <div style="display:flex;align-items:center;gap:5px;flex-shrink:0;">
+                    <b style="font-size:12.5px;color:${ev.twd >= 0 ? "var(--emerald)" : "var(--rose)"};">${ev.twd >= 0 ? "+" : "-"}NT$${CV.fmt(Math.abs(ev.twd))}</b>
+                    ${ev.billId ? `<button type="button" class="mini-btn" data-ov-bill-pay="${ev.billId}" style="color:var(--emerald);padding:2px 6px;font-size:10.5px;">✅已繳</button>` : ""}
+                    ${ev.optId ? `<button type="button" class="mini-btn" data-ov-opt-exp="${ev.optId}" style="color:var(--primary);padding:2px 6px;font-size:10.5px;">🏁結算</button>` : ""}
+                  </div>
+                </div>`;
+            }).join("")}
+          </div>` : ""}
+      </div>` : ""}
+
+      <!-- Asset Allocation Donut + Financial Health + FIRE Teaser -->
+      <div class="card" style="padding:11px 13px;">
+        <button type="button" data-ov-fold="ovAlloc" style="width:100%;border:none;background:transparent;padding:0;cursor:pointer;display:flex;justify-content:space-between;align-items:center;gap:6px;font-family:inherit;color:var(--ink);">
+          <span style="font-size:13.5px;font-weight:800;">🍩 資產配置圖 ＆ 財務體質</span>
+          <span style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
+            ${fireTargetWan > 0 ? `<span class="badge badge-gold">🔥 FIRE ${firePct.toFixed(1)}%</span>` : `<span class="badge badge-primary">負債比 ${debtRatio}%</span>`}
+            <span style="color:var(--muted);font-size:12px;">${foldPref.ovAlloc ? "▴" : "▾"}</span>
+          </span>
+        </button>
+        ${foldPref.ovAlloc ? `
+          <div style="margin-top:9px;padding-top:9px;border-top:1px solid var(--border);">
+            ${buildAssetDonutSvg(t)}
+            <div class="roi-grid" style="margin-top:9px;margin-bottom:0;">
+              <div class="roi-box"><small>⚖️ 負債比</small><b style="color:${debtRatio <= 50 ? "var(--emerald)" : "var(--rose)"};">${debtRatio}%</b><small>總債÷總資產</small></div>
+              <div class="roi-box"><small>💧 流動覆蓋短債</small><b style="color:var(--primary);">${liqCoverX}x</b><small>流動÷短債</small></div>
+              <div class="roi-box"><small>🐷 近12月儲蓄率</small><b style="color:${(avgSavRate ?? 0) >= 30 ? "var(--emerald)" : "var(--gold)"};">${avgSavRate !== null ? avgSavRate + "%" : "—"}</b><small>不含投資損益</small></div>
+            </div>
+            ${fireTargetWan > 0 ? `
+              <div style="margin-top:9px;padding:8px 10px;background:var(--surface-soft);border:1px solid var(--border);border-radius:10px;cursor:pointer;" data-ov-jump="pnl:fire">
+                <div style="display:flex;justify-content:space-between;align-items:center;font-size:12px;margin-bottom:4px;">
+                  <b>🔥 退休目標進度（${CV.fmt(t.netWorth / 10000)}萬 / ${CV.fmt(fireTargetWan)}萬）</b>
+                  <span style="color:var(--primary);font-weight:800;">${firePct.toFixed(1)}% →</span>
+                </div>
+                <div class="prog-track" style="margin:0;"><div class="prog-fill" style="width:${firePct.toFixed(1)}%;background:linear-gradient(90deg,var(--primary),var(--emerald));"></div></div>
+              </div>` : ""}
+          </div>` : ""}
+      </div>
+
+      <!-- 90-Day Future Cashflow Calendar -->
+      ${upEvents.length ? `
+      <div class="card" style="padding:11px 13px;">
+        <button type="button" data-ov-fold="ovCashCal" style="width:100%;border:none;background:transparent;padding:0;cursor:pointer;display:flex;justify-content:space-between;align-items:center;gap:6px;font-family:inherit;color:var(--ink);">
+          <span style="font-size:13.5px;font-weight:800;">📅 未來 90 天現金流行事曆（${upEvents.length} 筆）</span>
+          <span style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
+            <span class="badge badge-emerald">+${fmtWan(calIn90)}</span>
+            <span style="color:var(--muted);font-size:12px;">${foldPref.ovCashCal ? "▴" : "▾"}</span>
+          </span>
+        </button>
+        ${foldPref.ovCashCal ? `
+          <div style="margin-top:8px;padding-top:8px;border-top:1px solid var(--border);">
+            <div class="kpi-strip" style="margin-bottom:8px;">
+              <div class="kpi-tile"><small>📈 預估流入 (債息/RSU/定存)</small><b style="color:var(--emerald);">+NT$ ${CV.fmt(calIn90)}</b></div>
+              <div class="kpi-tile"><small>📉 待繳帳單流出</small><b style="color:var(--rose);">-NT$ ${CV.fmt(calOut90)}</b></div>
+            </div>
+            ${upEvents.slice(0, 20).map(ev => `
+              <div class="pos-row" style="padding:5px 0;">
+                <div style="min-width:0;flex:1;">
+                  <div style="font-weight:700;font-size:12px;">${ev.icon} ${CV.esc(ev.title)}</div>
+                  <div class="small-muted">${ev.date}・${CV.esc(ev.sub)}</div>
+                </div>
+                <b style="font-size:12px;color:${ev.twd >= 0 ? "var(--emerald)" : "var(--rose)"};white-space:nowrap;">${ev.twd >= 0 ? "+" : "-"}NT$${CV.fmt(Math.abs(ev.twd))}</b>
+              </div>`).join("")}
+          </div>` : ""}
+      </div>` : ""}
 
       <!-- Credit Card & Loan Bill Reminders (Collapsible!) -->
       <div class="card" style="padding:11px 13px;">
@@ -1738,8 +2121,33 @@
     mount.querySelectorAll("[data-ov-jump]").forEach(b => b.addEventListener("click", () => {
       const [tab, sub] = b.dataset.ovJump.split(":");
       if (tab === "assets" && sub) assetsSub = sub;
+      if (tab === "pnl" && sub) pnlSub = sub;
       if (tab === "cards" && sub) CV.setWalletSub(sub);
       CV.switchTab(tab);
+    }));
+    mount.querySelectorAll("[data-ov-opt-exp]").forEach(btn => btn.addEventListener("click", async () => {
+      const tx = W.transactions.find(x => x.id === btn.dataset.ovOptExp);
+      if (!tx) return;
+      const m = Object.assign({}, tx.meta || {});
+      const expDt = m.exp_date || CV.localToday();
+      if (!confirm(`將「${tx.name}」設為 ${expDt} 到期自動結算（免平倉手續費）？`)) return;
+      const side = m.side || "sell";
+      const om = calcOptionMetrics({
+        side, optType: m.opt_type || "call", contracts: Number(tx.shares) || 1,
+        buyPrice: side === "sell" ? 0 : (Number(m.buy_price) || 0),
+        sellPrice: side === "buy" ? 0 : (Number(m.sell_price) || 0),
+        isOpen: false, expired: true, feeDiscount: Number(m.fee_discount) || 0,
+        premiumOverride: m.premium !== undefined ? Number(m.premium) : Number(tx.amount)
+      });
+      await upsertRow("fin_transactions", "transactions", Object.assign({}, tx, {
+        sell_date: expDt,
+        price: side === "sell" ? 0 : tx.price,
+        sell_price: side === "buy" ? 0 : tx.sell_price,
+        realized_pnl: om.pnl,
+        meta: Object.assign({}, m, { buy_price: side === "sell" ? 0 : m.buy_price, sell_price: side === "buy" ? 0 : m.sell_price, open_val: 0, close_val: 0, expired: true })
+      }));
+      CV.renderAll();
+      CV.toast(`「${tx.name}」已到期結算，實現損益 ${om.pnl >= 0 ? "+" : ""}USD ${CV.fmt(om.pnl)} ✓`);
     }));
     mount.querySelectorAll("[data-ov-bill-pay]").forEach(btn => btn.addEventListener("click", async () => {
       const b = W.bills.find(x => x.id === btn.dataset.ovBillPay);
@@ -1812,15 +2220,19 @@
         const f0 = openFuts[0];
         const fb = calcFuturesFloatBreakdown(f0);
         const totalLots = openFuts.reduce((s, p) => s + Number(p.shares || 0), 0);
-        const maintPerLot = (f0.meta && Number(f0.meta.maint_per_lot)) || 134500;
+        const maintPerLot = (f0.meta && (Number(f0.meta.maint_margin_per_lot) || Number(f0.meta.maint_per_lot))) || 134500;
         const totalMaint = Math.abs(totalLots) * maintPerLot;
         const marginEq = t.futuresMargin + t.futFloatTwd;
         const curPrice = Number(f0.last_price) || Number(f0.avg_cost);
         const liqPrice = totalLots !== 0 ? Math.round(curPrice - ((marginEq - totalMaint) / (totalLots * fb.mult))) : 0;
         const maintRatio = totalMaint > 0 ? Math.round((marginEq / totalMaint) * 100) : 0;
+        const bufPts = totalLots > 0 ? Math.round(curPrice - liqPrice) : Math.round(liqPrice - curPrice);
+        const bufPct = curPrice > 0 ? ((bufPts / curPrice) * 100).toFixed(1) : "0.0";
+        const riskPct = Math.max(4, Math.min(100, Math.round((maintRatio / 300) * 100)));
+        const riskColor = maintRatio < 130 ? "var(--rose)" : (maintRatio < 180 ? "var(--gold)" : "var(--emerald)");
         const qSrc = (f0.meta && f0.meta.quote_source === "yahoo_tw_sheet") ? "試算表 IMPORTXML" : ((f0.meta && f0.meta.quote_source) || "手動/快取");
         futHtml = `
-          <div class="card" style="padding:11px 13px;border-left:4px solid ${maintRatio < 150 ? "var(--rose)" : "var(--gold)"};">
+          <div class="card" style="padding:11px 13px;border-left:4px solid ${riskColor};">
             <button type="button" data-pos-fold="posFut" style="width:100%;border:none;background:transparent;padding:0;cursor:pointer;display:flex;justify-content:space-between;align-items:center;gap:6px;font-family:inherit;color:var(--ink);">
               <span style="font-size:13.5px;font-weight:800;">📉 期貨監控（${CV.esc(f0.symbol)}・${totalLots}口）</span>
               <span style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
@@ -1833,9 +2245,18 @@
                 <div class="small-muted" style="margin-bottom:6px;">
                   現價 <b>${CV.fmt(curPrice)}</b>（${CV.esc(qSrc)}）｜未沖銷損益：<b style="color:${t.futFloatTwd >= 0 ? "var(--emerald)" : "var(--rose)"};">${t.futFloatTwd >= 0 ? "+" : ""}NT$ ${CV.fmt(t.futFloatTwd)}</b>（${fb.mode === "lots" ? `逐筆 ${fb.lots.length} 筆合計 ×${fb.mult}` : `均價 ${CV.fmt(f0.avg_cost)} × ${totalLots}口 × ${fb.mult}`}）
                 </div>
+                <div style="margin:6px 0 8px;">
+                  <div style="display:flex;justify-content:space-between;font-size:11px;margin-bottom:3px;">
+                    <span class="small-muted">安全緩衝空間（距追繳強平）</span>
+                    <b style="color:${riskColor};">${bufPts >= 0 ? "+" : ""}${CV.fmt(bufPts)} 點 (${bufPts >= 0 ? "-" : "+"}${Math.abs(Number(bufPct))}%)</b>
+                  </div>
+                  <div style="height:7px;border-radius:999px;background:var(--surface-2);overflow:hidden;">
+                    <div style="height:100%;width:${riskPct}%;background:${riskColor};border-radius:999px;"></div>
+                  </div>
+                </div>
                 <div class="roi-grid" style="margin:6px 0 0;">
                   <div class="roi-box"><small>期貨權益<br>(保證金＋浮動)</small><b class="w-amt">NT$ ${CV.fmt(marginEq)}</b></div>
-                  <div class="roi-box"><small>維持保證金<br>(${totalLots}口)</small><b>NT$ ${CV.fmt(totalMaint)}</b></div>
+                  <div class="roi-box"><small>維持保證金<br>(${totalLots}口×${CV.fmt(maintPerLot)})</small><b>NT$ ${CV.fmt(totalMaint)}</b></div>
                   <div class="roi-box"><small>預估強平價</small><b style="color:var(--rose);">${CV.fmt(liqPrice)}</b></div>
                 </div>
               </div>` : ""}
@@ -2101,6 +2522,72 @@
                   }).join("")}
                 </div>` : ""}
             </div>`;
+        })()}
+        ${(() => {
+          const etfTargets = W.transactions
+            .filter(x => x.tx_type === "etf_target")
+            .sort((a, b) => (Number((a.meta && a.meta.priority) || 99) - Number((b.meta && b.meta.priority) || 99)) || String(a.symbol || "").localeCompare(String(b.symbol || "")));
+          const fxUsd = fxRate("USD");
+          const rows = etfTargets.map(tx => {
+            const sym = String(tx.symbol || "").toUpperCase();
+            const pos = W.positions.find(p => String(p.symbol || "").toUpperCase() === sym && p.market !== "OPTION");
+            const curSh = pos ? Number(pos.shares || 0) : 0;
+            const px = (pos && Number(pos.last_price) > 0) ? Number(pos.last_price) : (Number(tx.price) || 0);
+            const tgtSh = Number(tx.shares || 0);
+            const gapSh = Math.max(0, tgtSh - curSh);
+            const gapUsd = gapSh * px;
+            const pct = tgtSh > 0 ? Math.min(100, Math.round((curSh / tgtSh) * 100)) : 0;
+            const prio = Number((tx.meta && tx.meta.priority) || 9);
+            const theme = (tx.meta && tx.meta.theme) || tx.name || "";
+            return { tx, sym, curSh, tgtSh, gapSh, px, gapUsd, pct, prio, theme };
+          });
+          const totGapUsd = rows.reduce((s, r) => s + r.gapUsd, 0);
+          const totGapTwd = Math.round(totGapUsd * fxUsd);
+          const doneCnt = rows.filter(r => r.tgtSh > 0 && r.curSh >= r.tgtSh).length;
+          return `
+            <div class="card" style="padding:11px 13px;border-left:4px solid var(--primary);">
+              <button type="button" data-pos-fold="posEtfTarget" style="width:100%;border:none;background:transparent;padding:0;cursor:pointer;display:flex;justify-content:space-between;align-items:center;gap:6px;font-family:inherit;color:var(--ink);">
+                <span style="font-size:13.5px;font-weight:800;">🎯 ETF 目標配置與加碼雷達（${doneCnt}/${rows.length} 達標）</span>
+                <span style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
+                  ${totGapUsd > 0 ? `<span class="badge badge-primary" style="font-size:10.5px;">缺口 USD ${CV.fmt(Math.round(totGapUsd))}</span>` : `<span class="badge badge-emerald" style="font-size:10.5px;">全數達標</span>`}
+                  <span style="color:var(--muted);font-size:12px;">${foldPref.posEtfTarget ? "▴" : "▾"}</span>
+                </span>
+              </button>
+              ${foldPref.posEtfTarget ? `
+                <div style="margin-top:8px;padding-top:8px;border-top:1px solid var(--border);">
+                  <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:8px;">
+                    <span class="small-muted">依優先順序追蹤加碼進度${totGapTwd > 0 ? `｜總缺口約 <b>NT$ ${CV.fmt(totGapTwd)}</b>` : ""}</span>
+                    <button type="button" id="openAddEtfTgtBtn" class="mini-btn" style="background:var(--primary-soft);color:var(--primary);">➕ 新增目標</button>
+                  </div>
+                  ${rows.length ? rows.map(r => {
+                    const pColor = r.prio <= 2 ? "badge-rose" : (r.prio <= 4 ? "badge-gold" : "badge-primary");
+                    const barColor = r.pct >= 100 ? "var(--emerald)" : (r.prio <= 2 ? "var(--primary)" : "var(--gold)");
+                    return `
+                      <div style="padding:8px 0;border-bottom:1px solid var(--border);">
+                        <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+                          <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;min-width:0;">
+                            <span class="badge ${pColor}" style="font-size:10px;padding:1px 6px;">P${r.prio}</span>
+                            <b style="font-size:13.5px;">${CV.esc(r.sym)}</b>
+                            ${r.theme ? `<span class="small-muted" style="font-size:11.5px;">${CV.esc(r.theme)}</span>` : ""}
+                          </div>
+                          <div style="display:flex;align-items:center;gap:4px;flex-shrink:0;">
+                            <span style="font-size:12px;font-weight:800;color:${r.pct >= 100 ? "var(--emerald)" : "var(--ink)"};">${CV.fmt(r.curSh)} / ${CV.fmt(r.tgtSh)} 股 (${r.pct}%)</span>
+                            <button type="button" class="del-btn" data-etf-edit="${r.tx.id}" title="編輯目標">✏️</button>
+                          </div>
+                        </div>
+                        <div style="height:6px;border-radius:999px;background:var(--surface-2);overflow:hidden;margin:5px 0 4px;">
+                          <div style="height:100%;width:${r.pct}%;background:${barColor};border-radius:999px;"></div>
+                        </div>
+                        <div style="display:flex;justify-content:space-between;font-size:11px;color:var(--muted);">
+                          <span>${r.px > 0 ? `參考價 USD ${CV.fmt(r.px)}` : "尚無報價（可編輯填入）"}</span>
+                          <span>${r.gapSh > 0
+                            ? `還差 <b style="color:var(--ink);">${CV.fmt(r.gapSh)} 股</b>${r.gapUsd > 0 ? `（USD ${CV.fmt(Math.round(r.gapUsd))} ≈ NT$${CV.fmt(Math.round(r.gapUsd * fxUsd))}）` : ""}`
+                            : `<b style="color:var(--emerald);">✅ 已達目標股數</b>`}</span>
+                        </div>
+                      </div>`;
+                  }).join("") : `<div class="small-muted" style="text-align:center;padding:10px;">尚未設定 ETF 目標，點上方「➕ 新增目標」開始建立。</div>`}
+                </div>` : ""}
+            </div>`;
         })()}`;
     } else if (assetsSub === "accounts") {
       const renderAcctRow = a => {
@@ -2121,6 +2608,11 @@
                 <div><label class="lbl">機構</label><input id="eaInst" class="inp" type="text" value="${CV.esc(a.institution || "")}" /></div>
                 <div><label class="lbl">年利率 (例: 0.0218)</label><input id="eaRate" class="inp" type="number" step="0.0001" value="${a.rate || 0}" /></div>
               </div>
+              ${a.acct_type === "cash" ? `
+                <div class="form-2" style="margin-top:6px;">
+                  <div><label class="lbl">高利額度上限 (TWD，0=無上限)</label><input id="eaCap" class="inp" type="number" step="1000" value="${Number(m.cap) || 0}" /></div>
+                  <div><label class="lbl">發息日 (例: 21號 / 月底)</label><input id="eaIntDay" class="inp" type="text" value="${CV.esc(m.interest_day || "")}" /></div>
+                </div>` : ""}
               <div class="row-btns">
                 <button type="button" class="primary-btn" style="flex:1;" data-ea-save="${a.id}">💾 儲存</button>
                 <button type="button" class="ghost-btn" data-ea-cancel>取消</button>
@@ -2134,7 +2626,26 @@
         if (a.currency !== "TWD") subLine += `・${a.currency} ${CV.fmt(a.balance)}`;
         let extraHtml = "";
 
-        if (a.acct_type === "twd_cd") {
+        if (a.acct_type === "cash") {
+          const cap = Number(m.cap) || 0;
+          const intDay = m.interest_day || "";
+          const bal = Number(a.balance) || 0;
+          const effBal = cap > 0 ? Math.min(bal, cap) : bal;
+          const estMoInt = (a.rate > 0 && effBal > 0) ? Math.round((effBal * a.rate / 12) * fxRate(a.currency)) : 0;
+          const headroom = cap > 0 ? Math.max(0, cap - bal) : null;
+          if (intDay) subLine += `${subLine ? "・" : ""}發息 ${CV.esc(intDay)}`;
+          if (cap > 0 || estMoInt > 0) {
+            const capPct = cap > 0 ? Math.min(100, Math.round((bal / cap) * 100)) : 0;
+            extraHtml = `
+              <div style="display:flex;gap:5px;flex-wrap:wrap;align-items:center;margin-top:3px;">
+                ${cap > 0 ? (headroom > 0
+                  ? `<span class="badge badge-emerald" style="font-size:10px;padding:1px 6px;">高利尚可存 NT$${CV.fmt(Math.round(headroom))}（上限 ${CV.fmt(Math.round(cap / 10000))}萬・${capPct}%）</span>`
+                  : `<span class="badge badge-gold" style="font-size:10px;padding:1px 6px;">高利已滿額（上限 ${CV.fmt(Math.round(cap / 10000))}萬）</span>`)
+                  : ""}
+                ${estMoInt > 0 ? `<span class="small-muted" style="font-size:10.5px;">月息 ≈ <b style="color:var(--emerald);">NT$${CV.fmt(estMoInt)}</b></span>` : ""}
+              </div>`;
+          }
+        } else if (a.acct_type === "twd_cd") {
           const dLeft = m.maturity_date ? daysBetween(today, m.maturity_date) : null;
           subLine = `${m.start_date || ""} → ${m.maturity_date || ""}・利率 ${(a.rate * 100).toFixed(2)}%${m.expected_interest ? `・預估息 NT$${CV.fmt(m.expected_interest)}` : ""}${dLeft !== null ? ` (${dLeft >= 0 ? `剩${dLeft}天` : "已到期"})` : ""}`;
         } else if (a.acct_type === "fx_cd") {
@@ -2267,6 +2778,24 @@
             </button>
             ${isOpen ? `
               <div class="acct-grp-bd">
+                ${g.id === "cash" ? (() => {
+                  const totMoInt = allItems.reduce((s, a) => {
+                    const cap = Number((a.meta && a.meta.cap) || 0);
+                    const bal = Number(a.balance || 0);
+                    const eff = cap > 0 ? Math.min(bal, cap) : bal;
+                    return s + ((a.rate > 0 && eff > 0) ? Math.round((eff * a.rate / 12) * fxRate(a.currency)) : 0);
+                  }, 0);
+                  const totHeadroom = allItems.reduce((s, a) => {
+                    const cap = Number((a.meta && a.meta.cap) || 0);
+                    const bal = Number(a.balance || 0);
+                    return s + (cap > 0 ? Math.max(0, cap - bal) : 0);
+                  }, 0);
+                  return (totMoInt > 0 || totHeadroom > 0)
+                    ? `<div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;padding:6px 9px;margin-bottom:6px;border-radius:8px;background:var(--surface-2);font-size:11.5px;">
+                        <span>💰 高利活存預估月息：<b style="color:var(--emerald);">NT$ ${CV.fmt(totMoInt)}</b>（年息 ≈ NT$ ${CV.fmt(totMoInt * 12)}）</span>
+                        ${totHeadroom > 0 ? `<span class="small-muted">尚有高利額度 <b>NT$ ${CV.fmt(Math.round(totHeadroom))}</b></span>` : ""}
+                      </div>` : "";
+                })() : ""}
                 ${items.length ? items.map(renderAcctRow).join("") : `<div class="small-muted" style="padding:10px 0;">尚無項目${hiddenZeroCnt ? `（已隱藏 ${hiddenZeroCnt} 個 $0 帳戶）` : ""}。</div>`}
                 ${hiddenZeroCnt > 0 && items.length > 0 ? `<div class="small-muted" style="padding-top:6px;font-size:11px;">已自動隱藏 ${hiddenZeroCnt} 個餘額為 NT$ 0 的活存帳戶。</div>` : ""}
                 ${g.id === "debt" ? `
@@ -2297,7 +2826,10 @@
               <button type="button" class="mini-btn" id="acctExpandAllBtn">📂 全部展開</button>
               <button type="button" class="mini-btn" id="acctCollapseAllBtn">📁 全部收合</button>
             </div>
-            <button id="openAddAcctBtn" type="button" class="mini-btn" style="background:var(--primary-soft);color:var(--primary);">➕ 新增帳戶</button>
+            <div style="display:flex;gap:5px;">
+              <button id="openFxCalcBtn" type="button" class="mini-btn" style="background:var(--gold-soft);color:var(--gold);font-weight:700;">💱 換匯試算</button>
+              <button id="openAddAcctBtn" type="button" class="mini-btn" style="background:var(--primary-soft);color:var(--primary);">➕ 新增帳戶</button>
+            </div>
           </div>
           <label style="font-size:12px;color:var(--muted);display:inline-flex;align-items:center;gap:5px;margin-top:8px;cursor:pointer;">
             <input type="checkbox" id="acctHideZeroChk" ${acctHideZeroCash ? "checked" : ""} /> 隱藏餘額為 $0 的活存帳戶
@@ -2308,11 +2840,60 @@
               <button type="button" id="purgeStaleCdBtn" class="mini-btn" style="background:var(--surface);color:var(--rose);font-weight:700;">🗑️ 從資料庫永久清理</button>
             </div>` : ""}
         </div>
-        ${groupsHtml || `<div class="card"><div class="small-muted" style="text-align:center;padding:14px;">查無符合「${CV.esc(acctSearchQ)}」的帳戶。</div></div>`}`;
+        ${groupsHtml || `<div class="card"><div class="small-muted" style="text-align:center;padding:14px;">查無符合「${CV.esc(acctSearchQ)}」的帳戶。</div></div>`}
+        ${(() => {
+          const policies = W.transactions.filter(x => x.tx_type === "policy_cov");
+          const sumCov = k => policies.reduce((s, p) => s + (Number((p.meta && p.meta[k]) || 0)), 0);
+          const totNat = sumCov("natural");
+          const totAcc = sumCov("accident");
+          const totCan = sumCov("cancer");
+          const totTrn = sumCov("transit");
+          const fmtWan = v => v >= 10000 ? `${CV.fmt(Math.round(v / 10000))}萬` : `NT$${CV.fmt(Math.round(v))}`;
+          return `
+            <div class="card" style="padding:11px 13px;border-left:4px solid var(--emerald);">
+              <button type="button" data-pos-fold="acctPolicy" style="width:100%;border:none;background:transparent;padding:0;cursor:pointer;display:flex;justify-content:space-between;align-items:center;gap:6px;font-family:inherit;color:var(--ink);">
+                <span style="font-size:13.5px;font-weight:800;">🛡️ 風險保障型保單總覽（${policies.length} 張）</span>
+                <span style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
+                  <span class="badge badge-emerald" style="font-size:10.5px;">意外 ${fmtWan(totAcc)}</span>
+                  <span style="color:var(--muted);font-size:12px;">${foldPref.acctPolicy ? "▴" : "▾"}</span>
+                </span>
+              </button>
+              ${foldPref.acctPolicy ? `
+                <div style="margin-top:8px;padding-top:8px;border-top:1px solid var(--border);">
+                  <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-bottom:8px;">
+                    <div class="roi-box"><small>自然身故總保額</small><b class="w-amt">${fmtWan(totNat)}</b></div>
+                    <div class="roi-box"><small>意外身故總保額</small><b class="w-amt" style="color:var(--primary);">${fmtWan(totAcc)}</b></div>
+                    <div class="roi-box"><small>癌症身故總保額</small><b class="w-amt" style="color:var(--gold);">${fmtWan(totCan)}</b></div>
+                    <div class="roi-box"><small>大眾運輸總保額</small><b class="w-amt" style="color:var(--emerald);">${fmtWan(totTrn)}</b></div>
+                  </div>
+                  ${policies.length ? policies.map(p => {
+                    const pm = p.meta || {};
+                    const items = [
+                      pm.natural ? `自然 ${fmtWan(pm.natural)}` : "",
+                      pm.accident ? `意外 ${fmtWan(pm.accident)}` : "",
+                      pm.cancer ? `癌症 ${fmtWan(pm.cancer)}` : "",
+                      pm.transit ? `大眾運輸 ${fmtWan(pm.transit)}` : ""
+                    ].filter(Boolean).join("・");
+                    return `
+                      <div class="pos-row">
+                        <div style="min-width:0;flex:1;">
+                          <div style="font-weight:700;font-size:13px;">${CV.esc(p.name || p.symbol)}</div>
+                          <div class="small-muted">${items || "尚無保障金額"}${p.note ? `・${CV.esc(p.note)}` : ""}</div>
+                        </div>
+                        <button type="button" class="del-btn" data-pol-edit="${p.id}" title="編輯保單">✏️</button>
+                      </div>`;
+                  }).join("") : `<div class="small-muted" style="text-align:center;padding:8px;">尚無風險保障型保單紀錄。</div>`}
+                  <div style="margin-top:8px;text-align:right;">
+                    <button type="button" id="openAddPolicyBtn" class="mini-btn" style="background:var(--primary-soft);color:var(--primary);">➕ 新增保障型保單</button>
+                  </div>
+                </div>` : ""}
+            </div>`;
+        })()}`;
     } else {
-      // Transactions + Open/Closed Filter + Full Edit + Bond Coupon + XIRR
+      // Transactions + Open/Closed Filter + Full Edit + Bond Coupon + XIRR (Cashflow lives in 資金調度; Dividends live inside each lot!)
       const q = txSearchQ.trim().toLowerCase();
-      const nonLedgerTxs = W.transactions.filter(tx => !["income", "expense", "transfer", "bk_recurring", "rsu_grant"].includes(tx.tx_type));
+      const nonLedgerTxs = W.transactions.filter(tx => !["income", "expense", "transfer", "bk_recurring", "rsu_grant", "cashflow", "dividend", "fire_plan", "etf_target", "policy_cov"].includes(tx.tx_type));
+      if (txTypeFilter === "cashflow" || txTypeFilter === "dividend") txTypeFilter = "all";
       const openAllCnt = nonLedgerTxs.filter(isTxOpen).length;
       const closedAllCnt = nonLedgerTxs.length - openAllCnt;
 
@@ -2410,8 +2991,11 @@
         if (txSortOrder === "date_asc") {
           return String(a.tx.tx_date || "").localeCompare(String(b.tx.tx_date || "")) || String(a.tx.symbol || "").localeCompare(String(b.tx.symbol || ""));
         }
-        if (txSortOrder === "sell_desc") {
-          return String(b.tx.sell_date || b.tx.tx_date || "").localeCompare(String(a.tx.sell_date || a.tx.tx_date || ""));
+        if (txSortOrder === "settle_desc" || txSortOrder === "sell_desc") {
+          return getTxSettleDate(b.tx).localeCompare(getTxSettleDate(a.tx)) || String(b.tx.tx_date || "").localeCompare(String(a.tx.tx_date || ""));
+        }
+        if (txSortOrder === "settle_asc") {
+          return getTxSettleDate(a.tx).localeCompare(getTxSettleDate(b.tx)) || String(a.tx.tx_date || "").localeCompare(String(b.tx.tx_date || ""));
         }
         if (txSortOrder === "amt_desc") return (b.m.costTwd || 0) - (a.m.costTwd || 0);
         if (txSortOrder === "pnl_desc") return (b.m.pnlTwd || 0) - (a.m.pnlTwd || 0);
@@ -2453,10 +3037,11 @@
               <option value="all" ${txYearFilter === "all" ? "selected" : ""}>📅 全部年份</option>
               ${txYears.map(([yr, cnt]) => `<option value="${yr}" ${txYearFilter === yr ? "selected" : ""}>${yr}年 (${cnt})</option>`).join("")}
             </select>
-            <select id="txSortSel" class="sel" style="width:auto;min-width:132px;padding:6px 8px;font-size:12px;">
+            <select id="txSortSel" class="sel" style="width:auto;min-width:142px;padding:6px 8px;font-size:12px;">
               <option value="date_desc" ${txSortOrder === "date_desc" ? "selected" : ""}>🕒 買入日 新→舊</option>
               <option value="date_asc" ${txSortOrder === "date_asc" ? "selected" : ""}>🕒 買入日 舊→新</option>
-              <option value="sell_desc" ${txSortOrder === "sell_desc" ? "selected" : ""}>🏁 賣出日 新→舊</option>
+              <option value="settle_desc" ${(txSortOrder === "settle_desc" || txSortOrder === "sell_desc") ? "selected" : ""}>🏁 結算／到期日 新→舊</option>
+              <option value="settle_asc" ${txSortOrder === "settle_asc" ? "selected" : ""}>🏁 結算／到期日 舊→新</option>
               <option value="amt_desc" ${txSortOrder === "amt_desc" ? "selected" : ""}>💰 投入金額 大→小</option>
               <option value="pnl_desc" ${txSortOrder === "pnl_desc" ? "selected" : ""}>📈 損益 高→低</option>
               <option value="pnl_asc" ${txSortOrder === "pnl_asc" ? "selected" : ""}>📉 損益 低→高</option>
@@ -2470,7 +3055,7 @@
             <button type="button" class="pill ${txStatusFilter === "all" ? "active" : ""}" data-txst="all">📋 全部 (${nonLedgerTxs.length})</button>
           </div>
           <div class="pill-bar" style="padding-bottom:${showQuickSyms ? "6px" : "0"};">
-            ${[["all", "全部類型"], ...Object.entries(TX_LABELS).filter(([k]) => !["income", "expense"].includes(k) && (nonLedgerTxs.some(x => x.tx_type === k) || ["us_stock", "tw_stock", "bond", "twd_cd", "fx_cd", "dividend", "cashflow"].includes(k)))].map(([k, v]) => `<button type="button" class="pill sub ${txTypeFilter === k ? "active" : ""}" data-txf="${k}">${v}</button>`).join("")}
+            ${[["all", "全部類型"], ...Object.entries(TX_LABELS).filter(([k]) => !["income", "expense", "cashflow", "dividend"].includes(k) && (nonLedgerTxs.some(x => x.tx_type === k) || ["us_stock", "tw_stock", "bond", "option", "twd_cd", "fx_cd"].includes(k)))].map(([k, v]) => `<button type="button" class="pill sub ${txTypeFilter === k ? "active" : ""}" data-txf="${k}">${v}</button>`).join("")}
           </div>
           ${showQuickSyms ? `
           <div class="pill-bar" style="padding-bottom:0;border-top:1px dashed var(--border);padding-top:6px;">
@@ -2536,7 +3121,16 @@
                       : `${CV.esc(tx.tx_date)}${tx.sell_date && tx.tx_type !== "cashflow" ? " → " + CV.esc(tx.sell_date) : (m.open ? ` → 持有 ${m.days} 天` : "")}・${CV.esc(tx.broker)}${!["twd_cd", "fx_cd", "insurance", "cashflow"].includes(tx.tx_type) ? `・${tx.shares} × ${tx.currency} ${tx.price}` : ""}`}
                   </div>
                   ${tx.tx_type === "option" && m.optInfo ? `<div style="font-size:10.5px;color:var(--primary);font-weight:700;">💰 權利金 ${m.optInfo.premium >= 0 ? "+" : ""}$${CV.fmt(m.optInfo.premium)}・${m.open ? `未平倉價值 ${m.optInfo.openVal >= 0 ? "+" : ""}$${CV.fmt(m.optInfo.openVal)}` : `平倉價值 ${m.optInfo.closeVal >= 0 ? "+" : ""}$${CV.fmt(m.optInfo.closeVal)}`}</div>` : ""}
-                  ${m.effDiv > 0 && !["dividend", "cashflow", "ipo"].includes(tx.tx_type) ? `<div style="font-size:10.5px;color:var(--gold);font-weight:700;">💰 已配息 ${tx.currency} ${CV.fmt(m.effDiv)}${m.divEvents && m.divEvents.length ? `（${m.divEvents.length}次除息・計入XIRR）` : ""}</div>` : ""}
+                  ${m.effDiv > 0 && !["dividend", "cashflow", "ipo"].includes(tx.tx_type) ? (
+                    m.divEvents && m.divEvents.length
+                      ? `<details style="margin-top:2px;font-size:10.5px;">
+                           <summary style="color:var(--gold);font-weight:700;cursor:pointer;list-style:none;">💰 已配息 ${tx.currency} ${CV.fmt(m.effDiv)}（${m.divEvents.length}次・點看明細 ▾）</summary>
+                           <div style="margin-top:3px;padding:4px 7px;background:var(--surface-soft);border-radius:7px;border:1px solid var(--border);color:var(--muted);line-height:1.5;">
+                             ${m.divEvents.map((ev, i) => `<div>第 ${i + 1} 次 (${CV.esc(ev.date)})：${ev.dps ? `${tx.currency} ${ev.dps}/股${ev.netPct < 1 ? ` × ${Math.round(ev.netPct * 100)}%` : ""}・` : ""}共 <b style="color:var(--ink);">${tx.currency} ${CV.fmt(ev.amount)}</b></div>`).join("")}
+                           </div>
+                         </details>`
+                      : `<div style="font-size:10.5px;color:var(--gold);font-weight:700;">💰 已配息 ${tx.currency} ${CV.fmt(m.effDiv)}</div>`
+                  ) : ""}
                   ${m.accruedInfo ? `<div style="font-size:10.5px;color:var(--primary);font-weight:700;">💧 內含利息 +USD ${CV.fmt(m.accruedInfo.accruedUsd)}（${m.accruedInfo.lastCouponDate.slice(5)}起 ${m.accruedInfo.accruedDays}天）</div>` : ""}
                   ${tx.note ? `<div class="small-muted" style="font-size:10.5px;">${CV.esc(tx.note)}</div>` : ""}
                 </div>
@@ -2740,13 +3334,33 @@
     mount.querySelectorAll("[data-ea-save]").forEach(b => b.addEventListener("click", async () => {
       const a = W.accounts.find(x => x.id === b.dataset.eaSave);
       if (!a) return;
+      const nextMeta = Object.assign({}, a.meta || {});
+      const capEl = document.getElementById("eaCap");
+      const intDayEl = document.getElementById("eaIntDay");
+      if (capEl) nextMeta.cap = Math.max(0, parseFloat(capEl.value) || 0);
+      if (intDayEl) nextMeta.interest_day = intDayEl.value.trim();
       await upsertRow("fin_accounts", "accounts", Object.assign({}, a, {
         name: document.getElementById("eaName").value.trim() || a.name,
         balance: parseFloat(document.getElementById("eaBal").value) || 0,
         institution: document.getElementById("eaInst").value.trim(),
-        rate: parseFloat(document.getElementById("eaRate").value) || 0
+        rate: parseFloat(document.getElementById("eaRate").value) || 0,
+        meta: nextMeta
       }));
       editingAcctId = null; CV.renderAll(); CV.toast("已更新帳戶 ✓");
+    }));
+    const openFxCalcBtn = document.getElementById("openFxCalcBtn");
+    if (openFxCalcBtn) openFxCalcBtn.addEventListener("click", () => openFxCalcModal());
+    const openAddEtfTgtBtn = document.getElementById("openAddEtfTgtBtn");
+    if (openAddEtfTgtBtn) openAddEtfTgtBtn.addEventListener("click", () => openEtfTargetModal(null));
+    mount.querySelectorAll("[data-etf-edit]").forEach(b => b.addEventListener("click", () => {
+      const tx = W.transactions.find(x => x.id === b.dataset.etfEdit);
+      if (tx) openEtfTargetModal(tx);
+    }));
+    const openAddPolicyBtn = document.getElementById("openAddPolicyBtn");
+    if (openAddPolicyBtn) openAddPolicyBtn.addEventListener("click", () => openPolicyCovModal(null));
+    mount.querySelectorAll("[data-pol-edit]").forEach(b => b.addEventListener("click", () => {
+      const tx = W.transactions.find(x => x.id === b.dataset.polEdit);
+      if (tx) openPolicyCovModal(tx);
     }));
     mount.querySelectorAll("[data-ea-del]").forEach(b => b.addEventListener("click", async () => {
       if (!confirm("確定刪除此帳戶？")) return;
@@ -3182,8 +3796,9 @@
 
         <div class="card">
           <div class="row-btns" style="margin-top:0;margin-bottom:10px;">
-            <button id="openSnapModalBtn" type="button" class="primary-btn" style="flex:1;padding:9px 10px;font-size:13px;">📸 建立／更新本月快照</button>
-            <button id="openRsuModalBtn" type="button" class="ghost-btn" style="flex:0 0 auto;padding:9px 11px;">✨ RSU 預估</button>
+            <button id="openSnapWizardBtn" type="button" class="primary-btn" style="flex:1;padding:9px 10px;font-size:13px;">📸 月底結算精靈</button>
+            <button id="openSnapModalBtn" type="button" class="ghost-btn" style="flex:0 0 auto;padding:9px 10px;font-size:12px;">✏️ 手動快照</button>
+            <button id="openRsuModalBtn" type="button" class="ghost-btn" style="flex:0 0 auto;padding:9px 10px;font-size:12px;">✨ RSU</button>
           </div>
           <div class="pill-bar" style="padding-bottom:6px;">
             <button type="button" class="pill sub ${pnlChartMode === "invest" ? "active" : ""}" data-pcm="invest">📈 投資總資產</button>
@@ -3332,6 +3947,157 @@
               </details>`;
           }).join("") : `<div class="small-muted" style="text-align:center;padding:14px;">尚無快照紀錄。</div>`}
           </div>` : ""}
+        </div>`;
+    } else if (pnlSub === "fire") {
+      // P0: FIRE Retirement Planning Dashboard (5Y / 7.5Y / 10Y Tracks vs Live Net Worth & Liquid Assets!)
+      const t = computeTotals();
+      const liveNwWan = Number((t.netWorth / 10000).toFixed(1));
+      const liveLiqWan = Number((t.liquidAssets / 10000).toFixed(1));
+      const liveMtgWan = Number((t.fixedDebt / 10000).toFixed(1));
+      const liveLoanWan = Number((t.loanDebt / 10000).toFixed(1));
+      const fireTx = W.transactions.find(x => x.tx_type === "fire_plan");
+      const fm = (fireTx && fireTx.meta) || {};
+      const quarters = Array.isArray(fm.quarters) ? fm.quarters : [];
+      const plans = Array.isArray(fm.plans) ? fm.plans : [
+        { key: "p5", label: "5年計畫 (40歲)", target_q: 20, target_nw_wan: 13000, target_liq_wan: 11125 },
+        { key: "p75", label: "7.5年計畫 (42.5歲)", target_q: 30, target_nw_wan: 13000, target_liq_wan: 10736 },
+        { key: "p10", label: "10年計畫 (45歲)", target_q: 40, target_nw_wan: 12994, target_liq_wan: 10339 }
+      ];
+      const today = CV.localToday();
+      let curQIdx = 0;
+      quarters.forEach((q, idx) => { if (q.d && q.d <= today) curQIdx = idx; });
+      const curQ = quarters[curQIdx] || {};
+      const isLiq = fireChartMetric === "liq";
+      const curValWan = isLiq ? liveLiqWan : liveNwWan;
+
+      let fireChartHtml = `<div class="small-muted" style="text-align:center;padding:18px;">尚未匯入退休規劃表，請點擊下方按鈕新增或編輯目標。</div>`;
+      if (quarters.length >= 2) {
+        const W_S = 480, H_S = 205, pL = 52, pR = 14, pT = 16, pB = 26;
+        const plotW = W_S - pL - pR, plotH = H_S - pT - pB;
+        const k5 = isLiq ? "p5_liq" : "p5_nw";
+        const k75 = isLiq ? "p75_liq" : "p75_nw";
+        const k10 = isLiq ? "p10_liq" : "p10_nw";
+        const kAct = isLiq ? "act_liq" : "act_nw";
+        const allVals = [curValWan];
+        quarters.forEach(q => {
+          [q[k5], q[k75], q[k10], q[kAct]].forEach(v => { if (Number(v) > 0) allVals.push(Number(v)); });
+        });
+        const { niceMin, niceMax, ticks } = calcNiceTicks(Math.min(...allVals) * 0.92, Math.max(...allVals) * 1.03, 4);
+        const xAt = i => pL + (i / (quarters.length - 1)) * plotW;
+        const yAt = v => pT + (1 - (v - niceMin) / (niceMax - niceMin)) * plotH;
+        const pathOf = key => {
+          const pts = quarters.map((q, i) => Number(q[key]) > 0 ? { i, v: Number(q[key]) } : null).filter(Boolean);
+          return pts.map((p, k) => `${k === 0 ? "M" : "L"}${xAt(p.i).toFixed(1)},${yAt(p.v).toFixed(1)}`).join(" ");
+        };
+        const actPts = quarters.map((q, i) => Number(q[kAct]) > 0 ? { i, v: Number(q[kAct]), q: q.q, d: q.d } : null).filter(Boolean);
+        let grid = `<line x1="${pL}" y1="${pT}" x2="${pL}" y2="${H_S - pB}" stroke="var(--border)" />`;
+        ticks.forEach(tv => {
+          const y = yAt(tv);
+          grid += `<line x1="${pL}" y1="${y.toFixed(1)}" x2="${W_S - pR}" y2="${y.toFixed(1)}" stroke="var(--border)" stroke-dasharray="3 3" opacity="0.7" />`;
+          grid += `<text x="${pL - 5}" y="${(y + 3.5).toFixed(1)}" text-anchor="end" font-size="9" font-weight="700" fill="var(--muted)">${tv >= 10000 ? (tv / 10000).toFixed(2).replace(/\.?0+$/, "") + "億" : tv + "萬"}</text>`;
+        });
+        const p5Path = pathOf(k5), p75Path = pathOf(k75), p10Path = pathOf(k10);
+        const actPath = actPts.map((p, k) => `${k === 0 ? "M" : "L"}${xAt(p.i).toFixed(1)},${yAt(p.v).toFixed(1)}`).join(" ");
+        const xMarks = [0, 8, 20, 30, quarters.length - 1].filter((v, idx, arr) => v < quarters.length && arr.indexOf(v) === idx);
+        fireChartHtml = `
+          <div style="display:flex;gap:10px;flex-wrap:wrap;font-size:10.5px;color:var(--muted);margin-bottom:4px;">
+            <span><b style="color:#10B981;">━━</b> 5年計畫</span>
+            <span><b style="color:#2563EB;">━━</b> 7.5年計畫</span>
+            <span><b style="color:#F59E0B;">┅┅</b> 10年計畫</span>
+            <span><b style="color:#EF4444;">●</b> 實際進度</span>
+          </div>
+          <svg viewBox="0 0 ${W_S} ${H_S}" style="width:100%;height:auto;display:block;">
+            ${grid}
+            ${p10Path ? `<path d="${p10Path}" fill="none" stroke="#F59E0B" stroke-width="1.8" stroke-dasharray="4 3" />` : ""}
+            ${p75Path ? `<path d="${p75Path}" fill="none" stroke="#2563EB" stroke-width="2" />` : ""}
+            ${p5Path ? `<path d="${p5Path}" fill="none" stroke="#10B981" stroke-width="2.2" />` : ""}
+            ${actPts.length > 1 ? `<path d="${actPath}" fill="none" stroke="#EF4444" stroke-width="2.6" stroke-linecap="round" />` : ""}
+            ${actPts.map(p => `<circle cx="${xAt(p.i).toFixed(1)}" cy="${yAt(p.v).toFixed(1)}" r="3.4" fill="#EF4444" stroke="var(--surface)" stroke-width="1.2"><title>${p.q} (${p.d}): ${p.v}萬</title></circle>`).join("")}
+            <circle cx="${xAt(Math.min(quarters.length - 1, curQIdx + 0.3)).toFixed(1)}" cy="${yAt(curValWan).toFixed(1)}" r="5" fill="#EF4444" stroke="#fff" stroke-width="1.8"><title>即時 (${today}): ${curValWan}萬</title></circle>
+            ${xMarks.map((idx, k) => `<text x="${xAt(idx).toFixed(1)}" y="${H_S - 6}" text-anchor="${k === 0 ? "start" : (k === xMarks.length - 1 ? "end" : "middle")}" font-size="9" fill="var(--muted)">${quarters[idx].d.slice(0, 7)}</text>`).join("")}
+          </svg>`;
+      }
+
+      const initDebtWan = quarters.length ? ((Number(quarters[0].mtg) || 0) + (Number(quarters[0].loan) || 0)) : (liveMtgWan + liveLoanWan);
+      const curDebtWan = liveMtgWan + liveLoanWan;
+      const debtPaidWan = Math.max(0, Number((initDebtWan - curDebtWan).toFixed(1)));
+      const debtRedPct = initDebtWan > 0 ? Math.min(100, Math.max(0, (debtPaidWan / initDebtWan) * 100)) : 0;
+
+      bodyHtml = `
+        <div class="card vault-hero" style="background:linear-gradient(135deg,#0F172A,#1E3A8A 60%,#065F46);">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+            <span style="font-size:12px;opacity:0.9;font-weight:700;">🔥 FIRE 退休規劃儀表板</span>
+            <button type="button" id="fireRecordQBtn" class="badge badge-glass" style="border:none;cursor:pointer;font-family:inherit;padding:4px 9px;">📝 紀錄本季檢核</button>
+          </div>
+          <div class="kpi-strip" style="margin:10px 0 6px;">
+            <div class="hero-box">💎 即時總淨值<b>${CV.fmt(liveNwWan)} 萬</b><small style="opacity:0.8;">目標 ${CV.fmt(fm.target_nw_wan || 13000)} 萬 (${((liveNwWan / (fm.target_nw_wan || 13000)) * 100).toFixed(1)}%)</small></div>
+            <div class="hero-box">💧 即時總流動資產<b style="color:#A7F3D0;">${CV.fmt(liveLiqWan)} 萬</b><small style="opacity:0.8;">檢核點：${CV.esc(curQ.q || "—")} (${CV.esc(curQ.d || today)})</small></div>
+          </div>
+          <div style="font-size:11px;opacity:0.88;display:flex;justify-content:space-between;flex-wrap:wrap;gap:4px;">
+            <span>🏡 剩餘房貸 ${CV.fmt(liveMtgWan)}萬・💳 信貸 ${CV.fmt(liveLoanWan)}萬</span>
+            <span>已去槓桿 ${CV.fmt(debtPaidWan)}萬 (${debtRedPct.toFixed(1)}%)</span>
+          </div>
+        </div>
+
+        <div class="card" style="padding:11px 13px;">
+          <div class="sec-title" style="margin-bottom:8px;">
+            <span>🎯 三賽道進度對比（${CV.esc(curQ.q || "即時")}）</span>
+            <div style="display:flex;gap:4px;">
+              <button type="button" class="pill sub ${!isLiq ? "active" : ""}" data-firem="nw" style="padding:2px 8px;font-size:11px;">總淨值</button>
+              <button type="button" class="pill sub ${isLiq ? "active" : ""}" data-firem="liq" style="padding:2px 8px;font-size:11px;">流動資產</button>
+            </div>
+          </div>
+          ${plans.map(pl => {
+            const qKey = `${pl.key}_${isLiq ? "liq" : "nw"}`;
+            const finalTarget = isLiq ? Number(pl.target_liq_wan) : Number(pl.target_nw_wan);
+            const curPlanTarget = Number(curQ[qKey]) || 0;
+            const diffWan = curPlanTarget > 0 ? Number((curValWan - curPlanTarget).toFixed(1)) : null;
+            const pct = finalTarget > 0 ? Math.min(100, (curValWan / finalTarget) * 100) : 0;
+            const barClr = pl.key === "p5" ? "#10B981" : (pl.key === "p75" ? "#2563EB" : "#F59E0B");
+            return `
+              <div style="padding:7px 9px;background:var(--surface-soft);border-radius:10px;border:1px solid var(--border);margin-bottom:7px;">
+                <div style="display:flex;justify-content:space-between;align-items:center;font-size:12px;margin-bottom:4px;gap:6px;">
+                  <b>${CV.esc(pl.label)}</b>
+                  <span style="font-size:11px;font-weight:800;color:${(diffWan ?? 0) >= 0 ? "var(--emerald)" : "var(--rose)"};">
+                    ${diffWan !== null ? `${diffWan >= 0 ? "領先" : "落後"} ${CV.fmt(Math.abs(diffWan))}萬（本季目標 ${CV.fmt(curPlanTarget)}萬）` : `終極目標 ${CV.fmt(finalTarget)}萬`}
+                  </span>
+                </div>
+                <div class="prog-track" style="margin:0 0 3px;"><div class="prog-fill" style="width:${pct.toFixed(1)}%;background:${barClr};"></div></div>
+                <div style="display:flex;justify-content:space-between;font-size:10.5px;color:var(--muted);">
+                  <span>目前 ${CV.fmt(curValWan)}萬 / 目標 ${CV.fmt(finalTarget)}萬</span>
+                  <b>${pct.toFixed(1)}%</b>
+                </div>
+              </div>`;
+          }).join("")}
+          <div class="chart-box" style="margin-top:8px;">${fireChartHtml}</div>
+        </div>
+
+        <div class="card" style="padding:11px 13px;">
+          <button type="button" class="fold-hdr-btn" data-pnl-fold="fireTable">
+            <span style="font-size:13.5px;font-weight:800;">📋 退休規劃季度檢核表（共 ${quarters.length} 季）</span>
+            <span style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
+              <span class="small-muted" style="font-size:11.5px;">${foldPref.fireTable ? "收合" : "展開"}</span>
+              <span style="color:var(--muted);font-size:12px;">${foldPref.fireTable ? "▴" : "▾"}</span>
+            </span>
+          </button>
+          ${foldPref.fireTable ? `
+            <div style="margin-top:8px;padding-top:8px;border-top:1px solid var(--border);overflow-x:auto;">
+              <table class="ins-tbl">
+                <thead><tr><th>季度</th><th>日期</th><th>歲</th><th>實際淨值</th><th>5年目標</th><th>7.5年目標</th><th>10年目標</th></tr></thead>
+                <tbody>
+                  ${quarters.map((q, idx) => `
+                    <tr style="${idx === curQIdx ? "background:var(--primary-soft);font-weight:800;" : ""}">
+                      <td><b>${CV.esc(q.q)}</b></td>
+                      <td>${CV.esc(q.d)}</td>
+                      <td>${q.age || ""}</td>
+                      <td style="color:${Number(q.act_nw) > 0 ? "var(--primary)" : "var(--muted)"};font-weight:700;">${Number(q.act_nw) > 0 ? CV.fmt(q.act_nw) + "萬" : "—"}</td>
+                      <td>${q.p5_nw ? CV.fmt(q.p5_nw) + "萬" : "—"}</td>
+                      <td>${q.p75_nw ? CV.fmt(q.p75_nw) + "萬" : "—"}</td>
+                      <td>${q.p10_nw ? CV.fmt(q.p10_nw) + "萬" : "—"}</td>
+                    </tr>`).join("")}
+                </tbody>
+              </table>
+            </div>` : ""}
         </div>`;
     } else if (pnlSub === "incexp") {
       // Full Monthly Income & Expense Ledger (Linked to Snapshot details.inc / details.exp!)
@@ -3618,14 +4384,34 @@
     mount.innerHTML = `
       <div class="seg-tabs">
         <button type="button" class="seg-btn ${pnlSub === "summary" ? "active" : ""}" data-psub="summary">📊 損益與基準</button>
-        <button type="button" class="seg-btn ${pnlSub === "incexp" ? "active" : ""}" data-psub="incexp">💵 收支記帳</button>
         <button type="button" class="seg-btn ${pnlSub === "cashflow" ? "active" : ""}" data-psub="cashflow">💸 資金調度</button>
+        <button type="button" class="seg-btn ${pnlSub === "fire" ? "active" : ""}" data-psub="fire">🔥 退休規劃</button>
       </div>
       ${bodyHtml}
     `;
 
     mount.querySelectorAll("[data-psub]").forEach(b => b.addEventListener("click", () => { pnlSub = b.dataset.psub; renderPnl(); }));
+    mount.querySelectorAll("[data-firem]").forEach(b => b.addEventListener("click", () => { fireChartMetric = b.dataset.firem; renderPnl(); }));
+    const frBtn = document.getElementById("fireRecordQBtn");
+    if (frBtn) frBtn.addEventListener("click", async () => {
+      const fireTx = W.transactions.find(x => x.tx_type === "fire_plan");
+      if (!fireTx || !fireTx.meta || !Array.isArray(fireTx.meta.quarters)) { CV.toast("找不到退休規劃設定"); return; }
+      const tNow = computeTotals();
+      const nwWan = Math.round(tNow.netWorth / 10000);
+      const liqWan = Math.round(tNow.liquidAssets / 10000);
+      const today = CV.localToday();
+      const qs = fireTx.meta.quarters.map(q => Object.assign({}, q));
+      let idx = 0;
+      qs.forEach((q, i) => { if (q.d && q.d <= today) idx = i; });
+      if (!confirm(`將最新即時數據寫入「${qs[idx].q} (${qs[idx].d})」檢核點？\n・總淨值：${nwWan} 萬\n・總流動資產：${liqWan} 萬`)) return;
+      qs[idx].act_nw = nwWan;
+      qs[idx].act_liq = liqWan;
+      await upsertRow("fin_transactions", "transactions", Object.assign({}, fireTx, { meta: Object.assign({}, fireTx.meta, { quarters: qs }) }));
+      CV.renderAll();
+      CV.toast(`已紀錄 ${qs[idx].q} 檢核點（淨值 ${nwWan} 萬 / 流動 ${liqWan} 萬）✓`);
+    });
     mount.querySelectorAll("[data-ann-yr]").forEach(b => b.addEventListener("click", () => { annualViewYear = b.dataset.annYr; renderPnl(); }));
+    const oswBtn = document.getElementById("openSnapWizardBtn"); if (oswBtn) oswBtn.addEventListener("click", openMonthCloseWizard);
     const osBtn = document.getElementById("openSnapModalBtn"); if (osBtn) osBtn.addEventListener("click", openSnapshotModal);
     const orBtn = document.getElementById("openRsuModalBtn"); if (orBtn) orBtn.addEventListener("click", openRsuModal);
     mount.querySelectorAll("[data-pcm]").forEach(b => b.addEventListener("click", () => {
@@ -3936,17 +4722,18 @@
       if (!confirm(syncPnl ? "確定刪除此筆收支並扣回該月統計？" : "確定刪除此筆歷史匯入記帳？（不會變動已匯入的歷史月損益快照）")) return;
       const targetYm = (tx.tx_date || "").slice(0, 7);
       const snap = syncPnl ? W.snapshots.find(s => s.ym === targetYm && !s.is_forecast) : null;
-      if (snap) {
-        const d = ensureSnapDetails(snap);
-        const k = tx.symbol;
-        if (tx.tx_type === "income") d.inc[k] = Math.max(0, Math.round((Number(d.inc[k]) || 0) - Number(tx.amount)));
-        else d.exp[k] = Math.max(0, Math.round((Number(d.exp[k]) || 0) - Number(tx.amount)));
-      }
       if (tx.meta && tx.meta.cc_log_id && CV.deleteLog) {
         try { await CV.deleteLog(tx.meta.cc_log_id); } catch (e) {}
       }
       await deleteRow("fin_transactions", "transactions", tx.id);
-      if (snap) await recalcAllSnapshots(true, new Set([targetYm]));
+      if (snap) {
+        const d = ensureSnapDetails(snap);
+        const k = tx.symbol;
+        if (tx.tx_type === "income") d.inc[k] = Math.max(0, Math.round((Number(d.inc[k]) || 0) - Number(tx.amount)));
+        else if (LOAN_PNL_KEYS.has(k)) d.exp[k] = sumMonthBookkeeping(targetYm).exp[k];
+        else d.exp[k] = Math.max(0, Math.round((Number(d.exp[k]) || 0) - Number(tx.amount)));
+        await recalcAllSnapshots(true, new Set([targetYm]));
+      }
       CV.renderAll(); CV.toast(syncPnl ? "已刪除並重算 ✓" : "已刪除此筆歷史記帳 ✓");
     }));
 
@@ -4227,6 +5014,23 @@
           </div>` : ""}
         ${filtBills.length ? filtBills.map(b => {
           const isPaid = Number(b.unpaid_amount) <= 0;
+          const amt = Number(b.amount) || 0;
+          const unpaid = Math.max(0, Number(b.unpaid_amount) || 0);
+          const today = CV.localToday();
+          const dueDd = b.due_date ? daysBetween(today, b.due_date) : null;
+          let duePill = "";
+          if (b.due_date) {
+            const md = b.due_date.slice(5).replace("-", "/");
+            if (!isPaid && dueDd !== null && dueDd < 0) {
+              duePill = `<span class="badge badge-rose" style="font-size:10px;padding:1px 6px;">⚠️ 逾期${Math.abs(dueDd)}天・${md}</span>`;
+            } else if (!isPaid && dueDd !== null && dueDd <= 7) {
+              duePill = `<span class="badge badge-rose" style="font-size:10px;padding:1px 6px;">📅 ${md} 繳（剩${dueDd}天）</span>`;
+            } else if (!isPaid) {
+              duePill = `<span class="badge badge-gold" style="font-size:10px;padding:1px 6px;">📅 ${md} 繳</span>`;
+            } else {
+              duePill = `<span style="font-size:10px;padding:1px 6px;border-radius:999px;background:var(--surface-2);color:var(--muted);font-weight:700;">${md} 繳</span>`;
+            }
+          }
           if (editingBillId === b.id) {
             return `
               <div class="inline-edit" style="margin-bottom:8px;">
@@ -4249,19 +5053,31 @@
                 </div>
               </div>`;
           }
+          const subParts = [];
+          if (b.statement_date) subParts.push(`結帳 ${b.statement_date.slice(5).replace("-", "/")}`);
+          if (unpaid > 0 && unpaid !== amt) subParts.push(`<b style="color:var(--rose);">尚欠 $${CV.fmt(unpaid)}</b>`);
+          else if (unpaid > 0) subParts.push(`<b style="color:var(--rose);">尚未繳款</b>`);
+          else if (amt > 0) subParts.push(`<span style="color:var(--emerald);font-weight:700;">已繳清</span>`);
+          if (b.note) subParts.push(CV.esc(b.note));
           return `
-            <div class="pos-row">
+            <div class="pos-row" style="align-items:flex-start;gap:8px;padding:9px 0;">
               <div style="min-width:0;flex:1;">
-                <div style="font-weight:700;font-size:13.5px;${isPaid && b.amount > 0 ? "text-decoration:line-through;color:var(--muted);" : ""}">
-                  ${CV.esc(b.bank)} ${CV.esc(b.card_name)}
+                <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;">
+                  <span style="font-weight:800;font-size:13.5px;${isPaid && amt > 0 ? "text-decoration:line-through;color:var(--muted);" : ""}">${CV.esc(b.bank)} ${CV.esc(b.card_name)}</span>
                   ${b.autopay ? `<span class="badge badge-primary" style="font-size:9.5px;padding:1px 5px;">自扣</span>` : ""}
+                  ${duePill}
                 </div>
-                <div class="small-muted">${b.due_date ? `截止 ${b.due_date.slice(5)}` : ""}${b.statement_date ? `・結帳 ${b.statement_date.slice(5)}` : ""}${b.unpaid_amount > 0 ? `・<b style="color:var(--rose);">尚欠 $${CV.fmt(b.unpaid_amount)}</b>` : ""}</div>
+                <div class="small-muted" style="margin-top:3px;">${subParts.join("・") || "—"}</div>
               </div>
-              <div style="display:flex;align-items:center;gap:5px;flex-shrink:0;">
-                <b style="font-size:13.5px;">$${CV.fmt(b.amount)}</b>
-                ${b.amount > 0 ? `<button type="button" class="mini-btn" data-bill-toggle="${b.id}" style="color:${isPaid ? "var(--muted)" : "var(--emerald)"};">${isPaid ? "↺" : "✅ 已繳"}</button>` : ""}
-                <button type="button" class="del-btn" data-ebill-edit="${b.id}">✏️</button>
+              <div style="display:flex;align-items:flex-start;gap:6px;flex-shrink:0;">
+                <div style="text-align:right;min-width:74px;">
+                  <div style="font-weight:800;font-size:14px;font-variant-numeric:tabular-nums;line-height:1.25;color:${unpaid > 0 ? "var(--rose)" : (amt > 0 ? "var(--ink)" : "var(--muted)")};">$${CV.fmt(amt)}</div>
+                  ${amt > 0 ? `
+                    <div style="margin-top:4px;">
+                      <button type="button" class="mini-btn" data-bill-toggle="${b.id}" style="padding:2px 7px;font-size:10.5px;font-weight:700;${isPaid ? "color:var(--muted);" : "background:var(--emerald-soft,rgba(16,185,129,.12));color:var(--emerald);"}">${isPaid ? "↺ 改未繳" : "✅ 已繳"}</button>
+                    </div>` : ""}
+                </div>
+                <button type="button" class="del-btn" data-ebill-edit="${b.id}" style="margin-top:-1px;" title="編輯帳單">✏️</button>
               </div>
             </div>`;
         }).join("") : `<div class="small-muted" style="text-align:center;padding:16px;">${list.length ? "查無符合篩選條件的帳單。" : `${CV.esc(ym)} 尚無帳單紀錄。可用頂部 ◀▶ 切換月份，或點「📋 複製上月帳單清單」快速建立！`}</div>`}
@@ -5070,13 +5886,27 @@
       const info = getLotDividendEvents({ tx_type: tp, symbol: sym, tx_date: dt1, sell_date: "", shares: sh, currency: ccy, dividend: 0 }, dt2);
       if (!info.events.length) { box.innerHTML = ""; return; }
       const taxLbl = info.netPct < 1 ? `稅後${Math.round(info.netPct * 100)}%` : "免預扣";
+      const curDivVal = parseFloat(document.getElementById("etxDiv").value) || 0;
+      if (curDivVal === 0 && info.total > 0) {
+        document.getElementById("etxDiv").value = Number(info.total.toFixed(2));
+      }
       box.innerHTML = `
-        <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;padding-top:4px;border-top:1px dashed var(--border);">
-          <span style="color:var(--primary);font-weight:700;">💰 除息試算 (${taxLbl})：${info.events.length} 次共 ${ccy} ${CV.fmt(info.total)}</span>
-          <button type="button" id="etxPullDivBtn" class="mini-btn" style="color:var(--primary);padding:2px 7px;font-size:10.5px;">➕ 帶入已配息並重算</button>
-        </div>`;
+        <details style="margin-top:4px;padding:6px 8px;background:var(--surface);border:1px solid var(--border);border-radius:8px;">
+          <summary style="cursor:pointer;list-style:none;display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">
+            <span style="color:var(--primary);font-weight:700;">💰 除息試算 (${taxLbl})：${info.events.length} 次共 ${ccy} ${CV.fmt(info.total)} <span style="font-size:10px;opacity:0.75;">▾明細</span></span>
+            <button type="button" id="etxPullDivBtn" class="mini-btn" style="color:var(--primary);padding:2px 7px;font-size:10.5px;">➕ 帶入已配息並重算</button>
+          </summary>
+          <div style="margin-top:6px;padding-top:5px;border-top:1px dashed var(--border);font-size:11px;line-height:1.6;color:var(--muted);">
+            ${info.events.map((ev, i) => `
+              <div style="display:flex;justify-content:space-between;gap:6px;">
+                <span>第 ${i + 1} 次 (${CV.esc(ev.date)})：<b>${ccy} ${ev.dps}/股</b> × ${sh}股${ev.netPct < 1 ? ` × ${Math.round(ev.netPct * 100)}%` : ""}</span>
+                <b style="color:var(--ink);white-space:nowrap;">共 ${ccy} ${CV.fmt(ev.amount)}</b>
+              </div>`).join("")}
+          </div>
+        </details>`;
       const pb = document.getElementById("etxPullDivBtn");
-      if (pb) pb.addEventListener("click", () => {
+      if (pb) pb.addEventListener("click", e => {
+        e.preventDefault(); e.stopPropagation();
         document.getElementById("etxDiv").value = Number(info.total.toFixed(2));
         userEditedPnl = false;
         recalcTxForm(true);
@@ -5683,7 +6513,7 @@
       <details style="margin:6px 0 10px;background:var(--surface-soft);padding:8px;border-radius:10px;">
         <summary style="font-size:12px;">💵 展開編輯本月收入＆支出細項</summary>
         <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-top:8px;margin-bottom:6px;flex-wrap:wrap;">
-          <span class="small-muted" style="font-size:11px;">可一鍵從「記帳中心」同步該月收支細項</span>
+          <span class="small-muted" style="font-size:11px;">以「記帳中心」為單一來源（覆寫同步，房信貸不重複計算）</span>
           <button type="button" id="esPullBkBtn" class="mini-btn" style="background:var(--primary-soft);color:var(--primary);font-size:11px;padding:2px 8px;">📒 從記帳同步收支 (${monthBkPreview.count}筆)</button>
         </div>
         <div class="form-2" style="margin-top:4px;">
@@ -5994,6 +6824,154 @@
     document.getElementById("wsCfPen").value = useLed ? led.pension_twd : (d.cf.pension_twd || led.pension_twd || 0);
     updateSnapModalPreview();
   }
+  // ---- P1: Guided Month-End Closing Wizard (Quotes -> Cashflows -> Bookkeeping -> Commit Snapshot!) ----
+  function openMonthCloseWizard() {
+    const ym = CV.getUi().ym;
+    const renderWiz = () => {
+      const t = computeTotals();
+      const fx = fxRate("USD");
+      const rsuPos = W.transactions.filter(x => x.tx_type === "rsu" && isTxOpen(x));
+      const googPos = W.positions.find(p => normSym(p.symbol) === "GOOG");
+      const googPx = googPos && Number(googPos.last_price) > 0 ? Number(googPos.last_price) : 0;
+      const rsuLiveUsd = rsuPos.reduce((s, x) => s + (Number(x.shares) || 0) * (googPx || Number(x.price) || 0), 0);
+      const led = sumMonthCashflows(ym);
+      const bk = sumMonthBookkeeping(ym);
+      const loan = getLoanScheduleForMonth(ym);
+      const existSnap = W.snapshots.find(s => s.ym === ym && !s.is_forecast);
+
+      document.getElementById("waTitle").textContent = `📸 ${ym} 月底一鍵結算精靈`;
+      document.getElementById("waBody").innerHTML = `
+        <div class="small-muted" style="margin-bottom:9px;line-height:1.45;">
+          3 步驟完成本月結算：自動整合即時市值、資金調度、記帳收支與房信貸攤還，寫入月快照並連鎖重算隔月！
+        </div>
+
+        <div style="background:var(--surface-soft);border:1px solid var(--border);border-radius:11px;padding:9px 11px;margin-bottom:8px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:6px;">
+            <b style="font-size:12.5px;">① 即時股價與匯率（USD ${fx}）</b>
+            <button type="button" id="wizRefreshBtn" class="mini-btn" style="color:var(--primary);">🔄 更新市價</button>
+          </div>
+          <div class="form-2" style="margin-bottom:4px;font-size:11.5px;">
+            <div>🇺🇸 美股含債/RSU：<b>$${CV.fmt(t.usStockUsd + t.usBondUsd)}</b></div>
+            <div>🏦 美債含息：<b>$${CV.fmt(t.usBondUsd)}</b></div>
+            <div>🎁 RSU 即時市值：<b>$${CV.fmt(rsuLiveUsd)}</b></div>
+            <div>📉 期貨權益：<b>NT$${CV.fmt(t.futuresMargin + t.futFloatTwd)}</b></div>
+          </div>
+          <label style="font-size:11.5px;display:inline-flex;align-items:center;gap:5px;cursor:pointer;font-weight:700;">
+            <input type="checkbox" id="wizSyncValChk" checked /> 套用以上最新市值、匯率與總淨資產（NT$${CV.fmt(t.netWorth)}）
+          </label>
+        </div>
+
+        <div style="background:var(--surface-soft);border:1px solid var(--border);border-radius:11px;padding:9px 11px;margin-bottom:8px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:5px;">
+            <b style="font-size:12.5px;">② 資金調度現金流（${ym} 共 ${led.count} 筆）</b>
+            <span class="badge badge-primary">美股 $${CV.fmt(led.us_stock_usd)}・RSU $${CV.fmt(led.rsu_usd)}</span>
+          </div>
+          <div class="small-muted" style="font-size:11px;margin-bottom:5px;">
+            美債 $${CV.fmt(led.us_bond_usd)}・台股 NT$${CV.fmt(led.tw_stock_twd)}・期貨 NT$${CV.fmt(led.tw_futures_twd)}・福儲 NT$${CV.fmt(led.pension_twd)}
+          </div>
+          <label style="font-size:11.5px;display:inline-flex;align-items:center;gap:5px;cursor:pointer;font-weight:700;">
+            <input type="checkbox" id="wizSyncCfChk" ${led.count > 0 ? "checked" : ""} /> 同步本月資金調度至月快照現金流
+          </label>
+        </div>
+
+        <div style="background:var(--surface-soft);border:1px solid var(--border);border-radius:11px;padding:9px 11px;margin-bottom:10px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:5px;">
+            <b style="font-size:12.5px;">③ 記帳收支 ＆ 房信貸本息（${bk.count} 筆記帳）</b>
+            <span class="badge badge-emerald">收 NT$${CV.fmt(bk.incTot)} / 支 NT$${CV.fmt(bk.expTot)}</span>
+          </div>
+          <div class="small-muted" style="font-size:11px;margin-bottom:5px;">
+            ${loan.items.length ? `房信貸自動攤還：還本 NT$${CV.fmt(loan.mortgage_prin + loan.loan_prin)} ＋ 利息 NT$${CV.fmt(loan.mortgage_int + loan.loan_int)}` : "無待攤還貸款"}
+          </div>
+          <label style="font-size:11.5px;display:inline-flex;align-items:center;gap:5px;cursor:pointer;font-weight:700;">
+            <input type="checkbox" id="wizSyncBkChk" ${(bk.count > 0 || loan.items.length > 0) ? "checked" : ""} /> 同步記帳分類收支與房信貸攤還本息
+          </label>
+        </div>
+
+        <div class="row-btns">
+          <button type="button" id="wizCommitBtn" class="primary-btn" style="flex:1;">✅ 一鍵完成 ${ym} 結算並重算損益</button>
+          ${existSnap ? `<button type="button" id="wizAdvEditBtn" class="ghost-btn" style="flex:0 0 auto;font-size:12px;">✏️ 進階逐欄</button>` : ""}
+        </div>`;
+
+      const rb = document.getElementById("wizRefreshBtn");
+      if (rb) rb.addEventListener("click", async () => {
+        rb.textContent = "更新中...";
+        await refreshLiveQuotes();
+        renderWiz();
+      });
+      const adv = document.getElementById("wizAdvEditBtn");
+      if (adv && existSnap) adv.addEventListener("click", () => openEditSnapModal(existSnap));
+      document.getElementById("wizCommitBtn").addEventListener("click", async () => {
+        const syncVal = document.getElementById("wizSyncValChk").checked;
+        const syncCf = document.getElementById("wizSyncCfChk").checked;
+        const syncBk = document.getElementById("wizSyncBkChk").checked;
+        let s = W.snapshots.find(x => x.ym === ym && !x.is_forecast);
+        if (!s) {
+          s = {
+            id: CV.uuid(), ym, snap_date: `${ym}-28`, is_forecast: false, fx_usd: fx,
+            net_worth: Math.round(t.netWorth), total_assets: Math.round(t.totalAssets), total_debt: Math.round(t.totalDebt),
+            us_stock_usd: 0, us_bond_usd: 0, rsu_usd: 0, tw_stock_twd: 0, tw_futures_twd: 0, pension_twd: 0,
+            invest_pnl_twd: 0, income_twd: 0, expense_twd: 0, savings_twd: 0, details: { us_includes_bond_rsu: true }
+          };
+          W.snapshots.push(s);
+        }
+        const d = ensureSnapDetails(s);
+        d.us_includes_bond_rsu = true;
+        if (syncVal) {
+          s.fx_usd = fx;
+          s.us_stock_usd = Number((t.usStockUsd + t.usBondUsd).toFixed(2));
+          s.us_bond_usd = Number(t.usBondUsd.toFixed(2));
+          if (rsuLiveUsd > 0) s.rsu_usd = Number(rsuLiveUsd.toFixed(2));
+          s.tw_stock_twd = Math.round(t.twStockTwd);
+          s.tw_futures_twd = Math.round(t.futuresMargin + t.futFloatTwd);
+          s.pension_twd = Math.round(t.pensionTwd);
+          s.net_worth = Math.round(t.netWorth);
+          s.total_assets = Math.round(t.totalAssets);
+          s.total_debt = Math.round(t.totalDebt);
+        }
+        if (syncCf && led.count > 0) {
+          d.cf.us_stock_usd = led.us_stock_usd;
+          d.cf.us_stock_twd = led.us_stock_twd || Math.round(led.us_stock_usd * s.fx_usd);
+          d.cf.us_bond_usd = led.us_bond_usd;
+          d.cf.rsu_usd = led.rsu_usd;
+          d.cf.tw_stock_twd = led.tw_stock_twd;
+          d.cf.tw_futures_twd = led.tw_futures_twd;
+          if (led.pension_twd !== 0) d.cf.pension_twd = led.pension_twd;
+          if (led.rsu_usd > 0) d.inc.rsu = led.rsu_twd || Math.round(led.rsu_usd * s.fx_usd);
+        }
+        if (syncBk) {
+          if (bk.inc.salary > 0) d.inc.salary = bk.inc.salary;
+          if (bk.inc.rsu > 0) d.inc.rsu = bk.inc.rsu;
+          if (bk.inc.pension_match > 0) { d.inc.pension_match = bk.inc.pension_match; d.cf.pension_twd = bk.inc.pension_match; }
+          if (bk.intSum > 0) d.inc.int_cash = bk.intSum;
+          if (bk.inc.int_card > 0) d.inc.int_card = bk.inc.int_card;
+          if (bk.expCnt > 0) {
+            d.exp.living = bk.exp.living;
+            d.exp.travel = bk.exp.travel;
+            d.exp.tax = bk.exp.tax;
+            d.exp.insurance = bk.exp.insurance;
+            if (bk.exp.withholding > 0) d.exp.withholding = bk.exp.withholding;
+            if (bk.exp.mortgage_int > 0) d.exp.mortgage_int = bk.exp.mortgage_int;
+            if (bk.exp.mortgage_prin > 0) d.exp.mortgage_prin = bk.exp.mortgage_prin;
+            if (bk.exp.loan_int > 0) d.exp.loan_int = bk.exp.loan_int;
+            if (bk.exp.loan_prin > 0) d.exp.loan_prin = bk.exp.loan_prin;
+          }
+          if (loan.items.length) {
+            if (!Number(d.exp.mortgage_prin) && loan.mortgage_prin > 0) d.exp.mortgage_prin = loan.mortgage_prin;
+            if (!Number(d.exp.mortgage_int) && loan.mortgage_int > 0) d.exp.mortgage_int = loan.mortgage_int;
+            if (!Number(d.exp.loan_prin) && loan.loan_prin > 0) d.exp.loan_prin = loan.loan_prin;
+            if (!Number(d.exp.loan_int) && loan.loan_int > 0) d.exp.loan_int = loan.loan_int;
+          }
+        }
+        await recalcAllSnapshots(true, new Set([ym, nextYmOf(ym)]));
+        wAddModal.classList.remove("open");
+        CV.renderAll();
+        CV.toast(`🎉 ${ym} 月底結算完成並已連鎖重算損益 ✓`);
+      });
+    };
+    renderWiz();
+    wAddModal.classList.add("open");
+  }
+
   function openSnapshotModal() {
     const ym = CV.getUi().ym;
     document.getElementById("wsYm").value = ym;
@@ -6562,7 +7540,7 @@
               if (error) throw error;
             } else {
               // Preserve existing daily bookkeeping & RSU grant schedules!
-              const { error } = await sb.from("fin_transactions").delete().eq("owner_id", uid).not("tx_type", "in", "(income,expense,transfer,bk_recurring,rsu_grant)");
+              const { error } = await sb.from("fin_transactions").delete().eq("owner_id", uid).not("tx_type", "in", "(income,expense,transfer,bk_recurring,rsu_grant,fire_plan,etf_target,policy_cov)");
               if (error) throw error;
             }
             await batchUpsert("fin_accounts", accounts);
@@ -7141,13 +8119,14 @@
   async function runDueRecurringRules(silent = false) {
     if (recRunning) return 0;
     const rules = W.transactions.filter(tx => tx.tx_type === "bk_recurring" && (!tx.meta || tx.meta.active !== false));
-    if (!rules.length) {
-      if (!silent) CV.toast("目前沒有啟用中的固定收支規則");
-      return 0;
-    }
     recRunning = true;
     try {
       const today = CV.localToday();
+      const loanPosted = await syncLoanScheduleToBookkeeping(today.slice(0, 7), { onlyDueUpToToday: true, silent: true }).catch(() => 0);
+      if (!rules.length) {
+        if (!silent) CV.toast(loanPosted > 0 ? `🏦 已自動補入本月到期房信貸 ${loanPosted} 筆 ✓` : "目前沒有到期固定收支或房信貸需補入");
+        return loanPosted;
+      }
       const existingDedup = new Set(W.transactions.map(x => x.dedup_key).filter(Boolean));
       const newRows = [];
       const dirtyYms = new Set();
@@ -7229,8 +8208,8 @@
       }
 
       if (!newRows.length) {
-        if (!silent) CV.toast("✅ 所有到期固定收支皆已入帳，無需補帳");
-        return 0;
+        if (!silent) CV.toast(loanPosted > 0 ? `🏦 已自動補入本月到期房信貸 ${loanPosted} 筆 ✓` : "✅ 所有到期固定收支與房信貸皆已入帳，無需補帳");
+        return loanPosted;
       }
 
       if (CV.isCloud()) {
@@ -7239,18 +8218,19 @@
       W.transactions = newRows.concat(W.transactions);
       saveW();
 
-      // Update affected monthly snapshots
+      // Update affected monthly snapshots (loan keys use exact overwrite from bookkeeping to prevent double-counting!)
       for (const r of newRows) {
         const snap = W.snapshots.find(s => s.ym === r.broker && !s.is_forecast);
         if (!snap) continue;
         const d = ensureSnapDetails(snap);
         if (r.tx_type === "income") d.inc[r.symbol] = Math.round((Number(d.inc[r.symbol]) || 0) + r.amount);
+        else if (LOAN_PNL_KEYS.has(r.symbol)) d.exp[r.symbol] = sumMonthBookkeeping(r.broker).exp[r.symbol];
         else d.exp[r.symbol] = Math.round((Number(d.exp[r.symbol]) || 0) + r.amount);
       }
       if (dirtyYms.size) await recalcAllSnapshots(true, dirtyYms);
       CV.renderAll();
-      CV.toast(`🔁 已自動產生 ${newRows.length} 筆到期固定收支並同步月損益 ✓`);
-      return newRows.length;
+      CV.toast(`🔁 已自動產生 ${newRows.length + loanPosted} 筆到期排程並同步月損益 ✓`);
+      return newRows.length + loanPosted;
     } finally {
       recRunning = false;
     }
@@ -7700,23 +8680,6 @@
       const oldPnl = tx.symbol;
       const dirtyYms = new Set();
 
-      if (syncPnl) {
-        const oldSnap = W.snapshots.find(s => s.ym === oldYm && !s.is_forecast);
-        if (oldSnap) {
-          const od = ensureSnapDetails(oldSnap);
-          if (oldMode === "income") od.inc[oldPnl] = Math.max(0, Math.round((Number(od.inc[oldPnl]) || 0) - oldAmt));
-          else od.exp[oldPnl] = Math.max(0, Math.round((Number(od.exp[oldPnl]) || 0) - oldAmt));
-          dirtyYms.add(oldYm);
-        }
-        const newSnap = W.snapshots.find(s => s.ym === newYm && !s.is_forecast);
-        if (newSnap) {
-          const nd = ensureSnapDetails(newSnap);
-          if (newMode === "income") nd.inc[newCat.pnlKey] = Math.round((Number(nd.inc[newCat.pnlKey]) || 0) + newAmt);
-          else nd.exp[newCat.pnlKey] = Math.round((Number(nd.exp[newCat.pnlKey]) || 0) + newAmt);
-          dirtyYms.add(newYm);
-        }
-      }
-
       const matchedAcct = allAccts.find(a => a.name === newAcctName);
       const newMeta = Object.assign({}, m, {
         cat_id: newCat.id,
@@ -7740,6 +8703,25 @@
         note: newNote,
         meta: newMeta
       }));
+
+      if (syncPnl) {
+        const oldSnap = W.snapshots.find(s => s.ym === oldYm && !s.is_forecast);
+        if (oldSnap) {
+          const od = ensureSnapDetails(oldSnap);
+          if (oldMode === "income") od.inc[oldPnl] = Math.max(0, Math.round((Number(od.inc[oldPnl]) || 0) - oldAmt));
+          else if (LOAN_PNL_KEYS.has(oldPnl)) od.exp[oldPnl] = sumMonthBookkeeping(oldYm).exp[oldPnl];
+          else od.exp[oldPnl] = Math.max(0, Math.round((Number(od.exp[oldPnl]) || 0) - oldAmt));
+          dirtyYms.add(oldYm);
+        }
+        const newSnap = W.snapshots.find(s => s.ym === newYm && !s.is_forecast);
+        if (newSnap) {
+          const nd = ensureSnapDetails(newSnap);
+          if (newMode === "income") nd.inc[newCat.pnlKey] = Math.round((Number(nd.inc[newCat.pnlKey]) || 0) + newAmt);
+          else if (LOAN_PNL_KEYS.has(newCat.pnlKey)) nd.exp[newCat.pnlKey] = sumMonthBookkeeping(newYm).exp[newCat.pnlKey];
+          else nd.exp[newCat.pnlKey] = Math.round((Number(nd.exp[newCat.pnlKey]) || 0) + newAmt);
+          dirtyYms.add(newYm);
+        }
+      }
 
       if (dirtyYms.size) await recalcAllSnapshots(true, dirtyYms);
       wAddModal.classList.remove("open");
@@ -8183,6 +9165,19 @@
             <span>週日</span><span>週一</span><span>週二</span><span>週三</span><span>週四</span><span>週五</span><span>週六</span>
           </div>
           <div class="bk-cal-grid">${calCellsHtml}</div>
+          ${(() => {
+            const pendLoans = getPendingLoanBkItems(bkState.calYm, false);
+            if (!pendLoans.length) return "";
+            const desc = pendLoans.map(x => `${x.dueDate.slice(5).replace("-", "/")} ${x.isMort ? "房貸" : "信貸"} NT$${CV.fmt(x.totalAmt)}`).join("・");
+            return `
+              <div style="margin-top:9px;padding:8px 10px;border-radius:10px;background:var(--primary-soft);display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+                <div style="font-size:11.5px;min-width:0;flex:1;">
+                  <b>🏦 ${CV.esc(bkState.calYm)} 攤還表待入帳</b>
+                  <div class="small-muted" style="font-size:10.5px;">${CV.esc(desc)}（直接覆寫同步月損益・不重複計）</div>
+                </div>
+                <button type="button" id="bkImportLoansBtn" class="mini-btn" style="background:var(--primary);color:#fff;font-weight:700;padding:4px 9px;white-space:nowrap;">⚡ 帶入記帳</button>
+              </div>`;
+          })()}
         </div>
 
         <div class="card" style="padding:12px 14px;">
@@ -8829,7 +9824,10 @@
             <div class="roi-box"><small>進行中分期</small><b>${instActiveCnt} 筆</b><small>未繳餘額 ${fmtWan(instRemainTotal)}</small></div>
             <div class="roi-box"><small>啟用規則</small><b style="color:var(--primary);">${activeRecCnt} / ${recRules.length}</b><small>雲端跨裝置同步</small></div>
           </div>
-          <button type="button" id="recRunNowBtn" class="ghost-btn" style="width:100%;padding:8px 10px;font-size:12.5px;">⚡ 立即檢查並補入到期排程</button>
+          <div class="row-btns" style="gap:6px;">
+            <button type="button" id="recRunNowBtn" class="ghost-btn" style="flex:1;padding:8px 8px;font-size:12px;">⚡ 補入到期排程</button>
+            <button type="button" id="recSyncLoansBtn" class="ghost-btn" style="flex:1;padding:8px 8px;font-size:12px;color:var(--primary);">🏦 預填本月房信貸</button>
+          </div>
         </div>
         <div class="card" style="padding:11px 13px;">
           <button type="button" class="fold-hdr-btn" data-bk-fold="bkRecList">
@@ -8917,6 +9915,8 @@
         bkState.calcOpen = true;
         renderBookkeeping();
       });
+      const bkImpLoans = document.getElementById("bkImportLoansBtn");
+      if (bkImpLoans) bkImpLoans.addEventListener("click", () => syncLoanScheduleToBookkeeping(bkState.calYm, { onlyDueUpToToday: false, silent: false }));
 
     // ---- Entry Sub-tab Events ----
     } else if (bkState.sub === "entry") {
@@ -9130,6 +10130,9 @@
         if (bkState.mode === "income") {
           d.inc[pnlKey] = Math.round((Number(d.inc[pnlKey]) || 0) + amtTwd);
           if (pnlKey === "rsu" && ccy === "USD") d.cf.rsu_usd = Number(((Number(d.cf.rsu_usd) || 0) + rawAmt).toFixed(2));
+        } else if (LOAN_PNL_KEYS.has(pnlKey)) {
+          // Single Source of Truth: overwrite loan key from bookkeeping sum so pre-filled schedule never double-counts!
+          d.exp[pnlKey] = sumMonthBookkeeping(targetYm).exp[pnlKey];
         } else {
           d.exp[pnlKey] = Math.round((Number(d.exp[pnlKey]) || 0) + amtTwd);
         }
@@ -9164,7 +10167,7 @@
       const syncBtn = document.getElementById("bkSyncPnlBtn");
       if (syncBtn) syncBtn.addEventListener("click", () => syncMonthBkToPnl(bkState.viewYm));
       const jpBtn = document.getElementById("bkJumpPnlBtn");
-      if (jpBtn) jpBtn.addEventListener("click", () => { pnlSub = "incexp"; CV.switchTab("pnl"); });
+      if (jpBtn) jpBtn.addEventListener("click", () => { pnlSub = "summary"; CV.switchTab("pnl"); });
 
       mount.querySelectorAll("[data-bk-scope]").forEach(b => b.addEventListener("click", () => {
         bkState.viewScope = b.dataset.bkScope; bkState.showLimit = 60; renderBookkeeping();
@@ -9219,6 +10222,8 @@
       if (addRec) addRec.addEventListener("click", () => openRecurringModal(null));
       const runRec = document.getElementById("recRunNowBtn");
       if (runRec) runRec.addEventListener("click", () => runDueRecurringRules(false));
+      const syncLoansBtn = document.getElementById("recSyncLoansBtn");
+      if (syncLoansBtn) syncLoansBtn.addEventListener("click", () => syncLoanScheduleToBookkeeping(CV.getUi().ym, { onlyDueUpToToday: false, silent: false }));
       mount.querySelectorAll("[data-rec-toggle]").forEach(chk => chk.addEventListener("change", async () => {
         const rule = W.transactions.find(x => x.id === chk.dataset.recToggle);
         if (!rule) return;
@@ -9260,24 +10265,230 @@
       if (!confirm(syncPnl ? "確定刪除此筆記帳？（會同步扣回月損益與連動的信用卡額度）" : "確定刪除此筆紀錄？（不會變動歷史月損益快照）")) return;
       const targetYm = (tx.tx_date || "").slice(0, 7);
       const snap = syncPnl ? W.snapshots.find(s => s.ym === targetYm && !s.is_forecast) : null;
-      if (snap) {
-        const d = ensureSnapDetails(snap);
-        const k = tx.symbol;
-        if (tx.tx_type === "income") d.inc[k] = Math.max(0, Math.round((Number(d.inc[k]) || 0) - Number(tx.amount)));
-        else d.exp[k] = Math.max(0, Math.round((Number(d.exp[k]) || 0) - Number(tx.amount)));
-      }
       if (tx.meta && tx.meta.cc_log_id && CV.deleteLog) {
         try { await CV.deleteLog(tx.meta.cc_log_id); } catch (e) {}
       }
       await deleteRow("fin_transactions", "transactions", tx.id);
-      if (snap) await recalcAllSnapshots(true, new Set([targetYm]));
+      if (snap) {
+        const d = ensureSnapDetails(snap);
+        const k = tx.symbol;
+        if (tx.tx_type === "income") d.inc[k] = Math.max(0, Math.round((Number(d.inc[k]) || 0) - Number(tx.amount)));
+        else if (LOAN_PNL_KEYS.has(k)) d.exp[k] = sumMonthBookkeeping(targetYm).exp[k];
+        else d.exp[k] = Math.max(0, Math.round((Number(d.exp[k]) || 0) - Number(tx.amount)));
+        await recalcAllSnapshots(true, new Set([targetYm]));
+      }
       CV.renderAll();
       CV.toast(syncPnl ? "已刪除記帳並同步扣回月損益與額度 ✓" : "已刪除此筆紀錄 ✓");
     }));
   }
 
+  // ---- P1/P2 Modals: ETF Target, Risk Insurance Policy, FX & Foreign CD Calculator ----
+  function openEtfTargetModal(existingTx) {
+    const isEdit = !!existingTx;
+    const m = (existingTx && existingTx.meta) || {};
+    document.getElementById("waTitle").textContent = isEdit ? `🎯 編輯 ETF 目標：${existingTx.symbol}` : "🎯 新增 ETF 目標配置";
+    document.getElementById("waBody").innerHTML = `
+      <div class="form-2">
+        <div><label class="lbl">標的代號 *</label><input id="etfTgtSym" class="inp" type="text" placeholder="例: QQQ" value="${CV.esc(existingTx ? existingTx.symbol : "")}" /></div>
+        <div><label class="lbl">加碼優先順序 (1最高)</label><input id="etfTgtPrio" class="inp" type="number" min="1" max="20" value="${Number(m.priority) || 1}" /></div>
+      </div>
+      <div class="form-2" style="margin-top:8px;">
+        <div><label class="lbl">目標股數 *</label><input id="etfTgtSh" class="inp" type="number" step="any" value="${existingTx ? (Number(existingTx.shares) || 0) : 100}" /></div>
+        <div><label class="lbl">參考單價 (USD，若有持股自動帶現價)</label><input id="etfTgtPx" class="inp" type="number" step="any" value="${existingTx ? (Number(existingTx.price) || 0) : 0}" /></div>
+      </div>
+      <div style="margin-top:8px;">
+        <label class="lbl">投資主題 / 說明</label>
+        <input id="etfTgtTheme" class="inp" type="text" placeholder="例: AI 算力與科技龍頭" value="${CV.esc(m.theme || (existingTx && existingTx.name) || "")}" />
+      </div>
+      <div class="row-btns" style="margin-top:12px;">
+        <button id="saveEtfTgtBtn" type="button" class="primary-btn" style="flex:1;">💾 儲存目標</button>
+        ${isEdit ? `<button id="delEtfTgtBtn" type="button" class="ghost-btn" style="color:var(--rose);">🗑️ 刪除</button>` : ""}
+      </div>`;
+    document.getElementById("saveEtfTgtBtn").addEventListener("click", async () => {
+      const sym = document.getElementById("etfTgtSym").value.trim().toUpperCase();
+      const prio = Math.max(1, parseInt(document.getElementById("etfTgtPrio").value, 10) || 1);
+      const tgtSh = parseFloat(document.getElementById("etfTgtSh").value) || 0;
+      const px = parseFloat(document.getElementById("etfTgtPx").value) || 0;
+      const theme = document.getElementById("etfTgtTheme").value.trim();
+      if (!sym || tgtSh <= 0) { CV.toast("請輸入標的代號與目標股數"); return; }
+      const row = Object.assign({}, existingTx || {
+        id: CV.uuid(),
+        tx_date: CV.localToday(),
+        tx_type: "etf_target",
+        currency: "USD",
+        dedup_key: `etf_target|${sym}`
+      }, {
+        symbol: sym,
+        name: theme || `${sym} 目標配置`,
+        shares: tgtSh,
+        price: px,
+        amount: Math.round(tgtSh * px),
+        meta: Object.assign({}, m, { priority: prio, theme })
+      });
+      await upsertRow("fin_transactions", "transactions", row);
+      wAddModal.classList.remove("open");
+      CV.renderAll();
+      CV.toast(`已儲存 ${sym} 目標配置 ✓`);
+    });
+    const delBtn = document.getElementById("delEtfTgtBtn");
+    if (delBtn) delBtn.addEventListener("click", async () => {
+      if (!confirm(`確定刪除 ${existingTx.symbol} 的 ETF 目標？`)) return;
+      await deleteRow("fin_transactions", "transactions", existingTx.id);
+      wAddModal.classList.remove("open");
+      CV.renderAll();
+      CV.toast("已刪除 ETF 目標");
+    });
+    wAddModal.classList.add("open");
+  }
+
+  function openPolicyCovModal(existingTx) {
+    const isEdit = !!existingTx;
+    const m = (existingTx && existingTx.meta) || {};
+    document.getElementById("waTitle").textContent = isEdit ? `🛡️ 編輯保障型保單：${existingTx.name || existingTx.symbol}` : "🛡️ 新增風險保障型保單";
+    document.getElementById("waBody").innerHTML = `
+      <div class="form-2">
+        <div><label class="lbl">保險公司 / 保單名稱 *</label><input id="polName" class="inp" type="text" placeholder="例: 富邦(安泰)" value="${CV.esc(existingTx ? (existingTx.name || existingTx.symbol) : "")}" /></div>
+        <div><label class="lbl">備註</label><input id="polNote" class="inp" type="text" placeholder="例: 終身壽險＋意外附約" value="${CV.esc(existingTx ? (existingTx.note || "") : "")}" /></div>
+      </div>
+      <div class="form-2" style="margin-top:8px;">
+        <div><label class="lbl">自然身故保額 (NT$)</label><input id="polNat" class="inp" type="number" step="10000" value="${Number(m.natural) || 0}" /></div>
+        <div><label class="lbl">意外身故保額 (NT$)</label><input id="polAcc" class="inp" type="number" step="10000" value="${Number(m.accident) || 0}" /></div>
+      </div>
+      <div class="form-2" style="margin-top:8px;">
+        <div><label class="lbl">癌症身故保額 (NT$)</label><input id="polCan" class="inp" type="number" step="10000" value="${Number(m.cancer) || 0}" /></div>
+        <div><label class="lbl">大眾運輸保額 (NT$)</label><input id="polTrn" class="inp" type="number" step="10000" value="${Number(m.transit) || 0}" /></div>
+      </div>
+      <div class="row-btns" style="margin-top:12px;">
+        <button id="savePolBtn" type="button" class="primary-btn" style="flex:1;">💾 儲存保單</button>
+        ${isEdit ? `<button id="delPolBtn" type="button" class="ghost-btn" style="color:var(--rose);">🗑️ 刪除</button>` : ""}
+      </div>`;
+    document.getElementById("savePolBtn").addEventListener("click", async () => {
+      const name = document.getElementById("polName").value.trim();
+      if (!name) { CV.toast("請輸入保單名稱"); return; }
+      const natural = parseFloat(document.getElementById("polNat").value) || 0;
+      const accident = parseFloat(document.getElementById("polAcc").value) || 0;
+      const cancer = parseFloat(document.getElementById("polCan").value) || 0;
+      const transit = parseFloat(document.getElementById("polTrn").value) || 0;
+      const note = document.getElementById("polNote").value.trim();
+      const row = Object.assign({}, existingTx || {
+        id: CV.uuid(),
+        tx_date: CV.localToday(),
+        tx_type: "policy_cov",
+        currency: "TWD",
+        dedup_key: `policy_cov|${name}`
+      }, {
+        symbol: name,
+        name,
+        amount: Math.max(natural, accident, cancer, transit),
+        note,
+        meta: Object.assign({}, m, { natural, accident, cancer, transit })
+      });
+      await upsertRow("fin_transactions", "transactions", row);
+      wAddModal.classList.remove("open");
+      CV.renderAll();
+      CV.toast(`已儲存保單「${name}」 ✓`);
+    });
+    const delBtn = document.getElementById("delPolBtn");
+    if (delBtn) delBtn.addEventListener("click", async () => {
+      if (!confirm(`確定刪除保單「${existingTx.name || existingTx.symbol}」？`)) return;
+      await deleteRow("fin_transactions", "transactions", existingTx.id);
+      wAddModal.classList.remove("open");
+      CV.renderAll();
+      CV.toast("已刪除保單");
+    });
+    wAddModal.classList.add("open");
+  }
+
+  function openFxCalcModal() {
+    const defRate = ccy => {
+      const base = fxRate(ccy);
+      const spread = ccy === "JPY" ? 0.002 : (ccy === "AUD" ? 0.12 : 0.10);
+      return { buy: +(base).toFixed(4), sell: +(base + spread).toFixed(4) };
+    };
+    const init = defRate("USD");
+    document.getElementById("waTitle").textContent = "💱 換匯與外幣定存損益試算器";
+    document.getElementById("waBody").innerHTML = `
+      <div class="small-muted" style="margin-bottom:8px;">快速比較「銀行賣出價換匯 → 承作外幣定存 → 到期依銀行買入價換回台幣」的實質台幣報酬與損益兩平匯率。</div>
+      <div class="form-2">
+        <div>
+          <label class="lbl">幣別</label>
+          <select id="fxcCcy" class="sel">
+            <option value="USD" selected>🇺🇸 USD 美元</option>
+            <option value="AUD">🇦🇺 AUD 澳幣</option>
+            <option value="JPY">🇯🇵 JPY 日圓</option>
+          </select>
+        </div>
+        <div><label class="lbl">外幣本金</label><input id="fxcAmt" class="inp" type="number" step="any" value="10000" /></div>
+      </div>
+      <div class="form-2" style="margin-top:8px;">
+        <div><label class="lbl">進場換匯成本 (銀行賣出價)</label><input id="fxcEntry" class="inp" type="number" step="0.0001" value="${init.sell}" /></div>
+        <div><label class="lbl">預估到期結匯 (銀行買入價)</label><input id="fxcExit" class="inp" type="number" step="0.0001" value="${init.buy}" /></div>
+      </div>
+      <div class="form-2" style="margin-top:8px;">
+        <div><label class="lbl">外幣定存年利率 (%)</label><input id="fxcRate" class="inp" type="number" step="0.05" value="4.2" /></div>
+        <div><label class="lbl">存期 (個月)</label><input id="fxcMonths" class="inp" type="number" step="1" min="1" max="60" value="6" /></div>
+      </div>
+      <div id="fxcRes" class="card" style="margin-top:10px;padding:11px 13px;background:var(--surface-2);"></div>`;
+
+    const calc = () => {
+      const ccy = document.getElementById("fxcCcy").value;
+      const amt = parseFloat(document.getElementById("fxcAmt").value) || 0;
+      const entry = parseFloat(document.getElementById("fxcEntry").value) || 0;
+      const exit = parseFloat(document.getElementById("fxcExit").value) || 0;
+      const ratePct = parseFloat(document.getElementById("fxcRate").value) || 0;
+      const months = Math.max(0.1, parseFloat(document.getElementById("fxcMonths").value) || 1);
+      const yrs = months / 12;
+      const costTwd = amt * entry;
+      const intForeign = amt * (ratePct / 100) * yrs;
+      const endForeign = amt + intForeign;
+      const endTwd = endForeign * exit;
+      const netPnlTwd = endTwd - costTwd;
+      const twdTotRet = costTwd > 0 ? (netPnlTwd / costTwd) : 0;
+      const twdAnnRet = costTwd > 0 ? (twdTotRet / yrs) : 0;
+      const breakevenFx = endForeign > 0 ? (costTwd / endForeign) : 0;
+      const resEl = document.getElementById("fxcRes");
+      if (!resEl) return;
+      resEl.innerHTML = `
+        <div class="roi-grid" style="margin:0 0 8px;">
+          <div class="roi-box"><small>投入台幣成本</small><b>NT$ ${CV.fmt(Math.round(costTwd))}</b></div>
+          <div class="roi-box"><small>到期換回台幣</small><b>NT$ ${CV.fmt(Math.round(endTwd))}</b></div>
+          <div class="roi-box"><small>淨台幣損益</small><b style="color:${netPnlTwd >= 0 ? "var(--emerald)" : "var(--rose)"};">${netPnlTwd >= 0 ? "+" : ""}NT$ ${CV.fmt(Math.round(netPnlTwd))}</b></div>
+        </div>
+        <div style="display:flex;justify-content:space-between;font-size:12px;padding:4px 0;border-top:1px solid var(--border);">
+          <span class="small-muted">到期外幣本息（含息 ${ccy} ${CV.fmt(Math.round(intForeign * 100) / 100)}）</span>
+          <b>${ccy} ${CV.fmt(Math.round(endForeign * 100) / 100)}</b>
+        </div>
+        <div style="display:flex;justify-content:space-between;font-size:12px;padding:4px 0;">
+          <span class="small-muted">實質台幣年化報酬率</span>
+          <b style="color:${twdAnnRet >= 0 ? "var(--emerald)" : "var(--rose)"};">${(twdAnnRet * 100).toFixed(2)}%（區間 ${(twdTotRet * 100).toFixed(2)}%）</b>
+        </div>
+        <div style="display:flex;justify-content:space-between;font-size:12px;padding:4px 0;">
+          <span class="small-muted">損益兩平結匯匯率（跌破即虧損）</span>
+          <b style="color:var(--primary);">${breakevenFx.toFixed(4)}</b>
+        </div>`;
+    };
+    document.getElementById("fxcCcy").addEventListener("change", e => {
+      const r = defRate(e.target.value);
+      document.getElementById("fxcEntry").value = r.sell;
+      document.getElementById("fxcExit").value = r.buy;
+      calc();
+    });
+    ["fxcAmt", "fxcEntry", "fxcExit", "fxcRate", "fxcMonths"].forEach(id => {
+      document.getElementById(id).addEventListener("input", calc);
+    });
+    calc();
+    wAddModal.classList.add("open");
+  }
+
   window.__WEALTH = {
     cloudLoad,
+    focusQuickAdd: () => {
+      bkState.sub = "entry";
+      bkState.date = CV.localToday();
+      bkState.calcOpen = true;
+      renderBookkeeping();
+      try { window.scrollTo({ top: 0, behavior: "smooth" }); } catch {}
+    },
     clearMemory: () => {
       W = emptyWealth();
       ["ovWealthMount", "bookkeepingMount", "assetsMount", "pnlMount", "walletBillsPanel", "settingsFxMount"].forEach(id => {

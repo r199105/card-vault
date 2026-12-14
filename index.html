@@ -453,16 +453,27 @@
       background: color-mix(in srgb, var(--surface) 95%, transparent);
       backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
       border-top: 1px solid var(--border);
-      display: grid; grid-template-columns: repeat(6, 1fr);
-      padding: 6px 3px calc(8px + env(safe-area-inset-bottom)); gap: 2px; z-index: 40;
+      display: grid; grid-template-columns: repeat(5, 1fr);
+      padding: 6px 4px calc(8px + env(safe-area-inset-bottom)); gap: 3px; z-index: 40;
     }
     .nav-btn {
       border: none; background: transparent; color: var(--muted);
       display: flex; flex-direction: column; align-items: center; gap: 2px;
-      padding: 5px 1px; border-radius: 11px; cursor: pointer; font-family: inherit; font-size: 10.5px; font-weight: 700;
+      padding: 6px 2px; border-radius: 12px; cursor: pointer; font-family: inherit; font-size: 11px; font-weight: 700;
     }
-    .nav-btn .ic { font-size: 17px; line-height: 1.1; }
+    .nav-btn .ic { font-size: 18px; line-height: 1.1; }
     .nav-btn.active { color: var(--primary); background: var(--primary-soft); }
+    .icon-btn.active { color: var(--primary); background: var(--primary-soft); border-color: var(--primary); }
+    .quick-fab {
+      position: fixed; right: max(14px, calc(50% - 266px)); bottom: calc(74px + env(safe-area-inset-bottom));
+      z-index: 38; border: none; border-radius: 999px;
+      background: linear-gradient(135deg, var(--primary), #4338CA); color: #fff;
+      font-family: inherit; font-size: 12.5px; font-weight: 800; padding: 10px 15px;
+      box-shadow: 0 8px 20px rgba(30, 64, 175, 0.34); cursor: pointer;
+      display: none; align-items: center; gap: 4px; transition: transform 0.14s ease, opacity 0.14s ease;
+    }
+    .quick-fab.show { display: inline-flex; }
+    .quick-fab:active { transform: scale(0.95); }
 
     /* Bookkeeping Tab: 4-Col Category Grid + Calculator Keypad */
     .bk-cat-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 7px; }
@@ -823,7 +834,8 @@
       <div class="topbar-right">
         <button id="cloudBtn" type="button" class="sync-btn">☁️ 雲端</button>
         <button id="privacyBtn" type="button" class="icon-btn" aria-label="隱私遮罩" title="隱藏／顯示金額">👁️</button>
-        <button id="themeBtn" type="button" class="icon-btn" aria-label="切換外觀">🌓</button>
+        <button id="themeBtn" type="button" class="icon-btn" aria-label="切換外觀" title="深淺外觀">🌓</button>
+        <button id="settingsHeaderBtn" type="button" class="icon-btn" aria-label="系統設定" title="系統設定與匯入">⚙️</button>
       </div>
     </header>
 
@@ -1207,13 +1219,13 @@
     </main>
 
     <!-- Bottom Nav (6 Tabs) -->
+    <button id="quickBkFab" type="button" class="quick-fab show" aria-label="快速記一筆">＋ 記一筆</button>
     <nav class="bottom-nav" aria-label="主導覽列">
       <button type="button" class="nav-btn active" data-tab="overview"><span class="ic">📊</span>總覽</button>
       <button type="button" class="nav-btn" data-tab="bookkeeping"><span class="ic">📒</span>記帳</button>
       <button type="button" class="nav-btn" data-tab="assets"><span class="ic">💰</span>資產</button>
-      <button type="button" class="nav-btn" data-tab="pnl"><span class="ic">📅</span>月損益</button>
-      <button type="button" class="nav-btn" data-tab="cards"><span class="ic">💳</span>信用卡</button>
-      <button type="button" class="nav-btn" data-tab="settings"><span class="ic">⚙️</span>設定</button>
+      <button type="button" class="nav-btn" data-tab="pnl"><span class="ic">📈</span>損益</button>
+      <button type="button" class="nav-btn" data-tab="cards"><span class="ic">💳</span>卡庫</button>
     </nav>
   </div>
 
@@ -2147,11 +2159,22 @@
       }
       ui.tab = tab; saveUi();
       document.querySelectorAll(".nav-btn").forEach(b => b.classList.toggle("active", b.dataset.tab === tab));
+      const setBtn = document.getElementById("settingsHeaderBtn");
+      if (setBtn) setBtn.classList.toggle("active", tab === "settings");
+      const fab = document.getElementById("quickBkFab");
+      if (fab) fab.classList.toggle("show", tab === "overview");
       document.querySelectorAll(".view").forEach(v => v.classList.toggle("active", v.id === "view-" + tab));
       window.scrollTo({ top: 0, behavior: "smooth" });
       renderAll();
     }
     document.querySelectorAll(".nav-btn").forEach(b => b.addEventListener("click", () => switchTab(b.dataset.tab)));
+    const settingsHeaderBtn = document.getElementById("settingsHeaderBtn");
+    if (settingsHeaderBtn) settingsHeaderBtn.addEventListener("click", () => switchTab(ui.tab === "settings" ? "overview" : "settings"));
+    const quickBkFab = document.getElementById("quickBkFab");
+    if (quickBkFab) quickBkFab.addEventListener("click", () => {
+      switchTab("bookkeeping");
+      if (window.__WEALTH && window.__WEALTH.focusQuickAdd) window.__WEALTH.focusQuickAdd();
+    });
     document.querySelectorAll("[data-jump]").forEach(b => b.addEventListener("click", () => {
       if (b.dataset.jcat) benCatFilter = b.dataset.jcat;
       switchTab(b.dataset.jump);
