@@ -1379,34 +1379,105 @@
   function getEffectiveLoanInfo(acct, ym, nextYm) {
     const rawBal = Number(acct.balance || 0);
     if (acct.acct_type !== "mortgage" && acct.acct_type !== "loan") {
-      return { effectiveBal: rawBal, deductedPrin: 0, targetYm: ym, note: "" };
+      return { effectiveBal: rawBal, actualBal: rawBal, deductedPrin: 0, targetYm: ym, note: "" };
     }
-    const sched = Array.isArray(acct.meta && acct.meta.amortization_schedule) ? acct.meta.amortization_schedule : [];
+    const m = acct.meta || {};
+    const sched = Array.isArray(m.amortization_schedule) ? m.amortization_schedule : [];
+    const prinKey = acct.acct_type === "mortgage" ? "mortgage_prin" : "loan_prin";
+    const bkPrinByYm = new Map();
+    W.transactions.forEach(tx => {
+      if (tx.tx_type !== "expense" || tx.symbol !== prinKey || !tx.tx_date) return;
+      const tym = String(tx.tx_date).slice(0, 7);
+      bkPrinByYm.set(tym, Math.round((bkPrinByYm.get(tym) || 0) + (Number(tx.amount) || 0)));
+    });
+
     const curRow = sched.find(r => r.ym === ym);
     const nextRow = sched.find(r => r.ym === nextYm);
+    const curBilled = hasUnpaidLoanBillInMonth(ym, acct.acct_type);
     const nextBilled = hasUnpaidLoanBillInMonth(nextYm, acct.acct_type);
+    const curBkPrin = bkPrinByYm.get(ym) || 0;
+    const curSchedPrin = curRow ? Math.round(Number(curRow.principal) || 0) : 0;
 
+    // Anchor mode: start from verified base_balance (as of base_ym) and deduct actual bookkeeping principal (supports offset mortgages!)
+    const baseBal = Number(m.base_balance) || 0;
+    const baseYm = String(m.base_ym || "");
+    if (baseBal > 0 && /^\d{4}-\d{2}$/.test(baseYm)) {
+      const monthSet = new Set();
+      sched.forEach(r => { if (r.ym && r.ym > baseYm && r.ym <= ym) monthSet.add(r.ym); });
+      bkPrinByYm.forEach((_, tym) => { if (tym > baseYm && tym <= ym) monthSet.add(tym); });
+      const months = Array.from(monthSet).sort();
+
+      let paidPrinCum = 0;
+      let extraPrinCum = 0;
+      let curUnpaidBillDed = 0;
+      months.forEach(my => {
+        const bkP = bkPrinByYm.get(my) || 0;
+        const sr = sched.find(r => r.ym === my);
+        const scP = sr ? Math.round(Number(sr.principal) || 0) : 0;
+        if (bkP > 0) {
+          paidPrinCum += bkP;
+          if (scP > 0) extraPrinCum += (bkP - scP);
+        } else if (my < ym && scP > 0) {
+          paidPrinCum += scP;
+        } else if (my === ym && curBilled && scP > 0) {
+          curUnpaidBillDed = scP;
+        }
+      });
+
+      const actualBal = Math.max(0, Math.round(baseBal - paidPrinCum));
+      const nextBkPrin = bkPrinByYm.get(nextYm) || 0;
+      const nextSchedPrin = nextRow ? Math.round(Number(nextRow.principal) || 0) : 0;
+      let nextDed = 0;
+      if (nextBkPrin > 0) nextDed = nextBkPrin;
+      else if (nextBilled && nextSchedPrin > 0) nextDed = nextSchedPrin;
+
+      const totalBillDed = curUnpaidBillDed + nextDed;
+      const effectiveBal = Math.max(0, actualBal - totalBillDed);
+      const notes = [];
+      if (curUnpaidBillDed > 0) notes.push(`已扣除已計入 ${ym} 帳單本金 NT$${CV.fmt(curUnpaidBillDed)}`);
+      if (nextDed > 0) notes.push(`已自動扣除已計入 ${nextYm} 帳單之本金 NT$${CV.fmt(nextDed)}（防重複計負債）`);
+      return {
+        effectiveBal,
+        actualBal,
+        deductedPrin: Math.round(totalBillDed),
+        curBkPrin,
+        curSchedPrin,
+        paidPrinCum,
+        extraPrinCum,
+        baseYm,
+        baseBal,
+        targetYm: nextDed > 0 ? nextYm : ym,
+        note: notes.join("；")
+      };
+    }
+
+    // Legacy fallback (when no base_balance/base_ym anchor is configured)
     if (nextBilled && nextRow) {
       const nextRem = Number(nextRow.remaining) || 0;
       const nextPrin = Number(nextRow.principal) || 0;
-      // 若帳面餘額仍停在「本月(ym)還完後」而尚未扣除已計入帳單的「次月(nextYm)本金」，自動扣除次月本金防重複計負債！
       if (rawBal > nextRem + Math.max(50, nextPrin * 0.5)) {
         const ded = Math.min(nextPrin, Math.max(0, rawBal - nextRem));
         return {
           effectiveBal: Math.max(0, rawBal - ded),
+          actualBal: rawBal,
           deductedPrin: Math.round(ded),
+          curBkPrin,
+          curSchedPrin,
           targetYm: nextYm,
           note: `已自動扣除已計入 ${nextYm} 帳單之本金 NT$${CV.fmt(ded)}（防重複計負債）`
         };
       }
       return {
         effectiveBal: rawBal,
+        actualBal: rawBal,
         deductedPrin: 0,
+        curBkPrin,
+        curSchedPrin,
         targetYm: nextYm,
         note: `已反映扣除 ${nextYm} 帳單本金後餘額`
       };
     }
-    return { effectiveBal: rawBal, deductedPrin: 0, targetYm: ym, note: "" };
+    return { effectiveBal: rawBal, actualBal: rawBal, deductedPrin: 0, curBkPrin, curSchedPrin, targetYm: ym, note: "" };
   }
 
   // ---- Balance Sheet Totals (Matches 綜覽: Current + Next Month Bills & Standalone 信貸!) ----
@@ -2703,11 +2774,13 @@
         const twd = displayBal * fxRate(a.currency);
         const m = a.meta || {};
         if (editingAcctId === a.id) {
+          const isLoanAcct = a.acct_type === "mortgage" || a.acct_type === "loan";
+          const editBalVal = isLoanAcct && effLoan ? effLoan.actualBal : a.balance;
           return `
             <div class="inline-edit" style="margin-bottom:8px;">
               <div class="form-2">
                 <div><label class="lbl">名稱</label><input id="eaName" class="inp" type="text" value="${CV.esc(a.name)}" /></div>
-                <div><label class="lbl">餘額 (${a.currency})</label><input id="eaBal" class="inp" type="number" step="any" value="${a.balance}" /></div>
+                <div><label class="lbl">${isLoanAcct ? `實際剩餘本金 (${t.ym}還款後)` : `餘額 (${a.currency})`}</label><input id="eaBal" class="inp" type="number" step="any" value="${editBalVal}" /></div>
               </div>
               <div class="form-2">
                 <div><label class="lbl">機構</label><input id="eaInst" class="inp" type="text" value="${CV.esc(a.institution || "")}" /></div>
@@ -2807,9 +2880,17 @@
             const upcoming = sched.filter(r => r.ym >= curYm);
             const previewRows = upcoming.slice(0, 12);
             const curRow = sched.find(r => r.ym === curYm);
+            const curDiff = effLoan && effLoan.curBkPrin > 0 && effLoan.curSchedPrin > 0 ? (effLoan.curBkPrin - effLoan.curSchedPrin) : 0;
             extraHtml = `
-              ${effLoan && effLoan.note ? `<div style="font-size:11px;margin-top:2px;color:${effLoan.deductedPrin > 0 ? "var(--emerald)" : "var(--muted)"};font-weight:700;">🛡️ ${effLoan.note}</div>` : ""}
-              ${curRow ? `<div style="font-size:11px;margin-top:2px;color:var(--primary);font-weight:700;">📅 ${curYm}（第 ${curRow.period} 期）：還本 NT$${CV.fmt(curRow.principal)} ＋ 利息 NT$${CV.fmt(curRow.interest)} ＝ NT$${CV.fmt(curRow.payment)}</div>` : ""}
+              ${effLoan && effLoan.baseYm ? `
+                <div style="font-size:11px;margin-top:2px;color:var(--ink);font-weight:700;">
+                  🏦 實際剩餘本金 NT$${CV.fmt(effLoan.actualBal)}
+                  ${effLoan.extraPrinCum > 0 ? `<span class="badge badge-emerald" style="font-size:9.5px;padding:1px 5px;margin-left:3px;">✨ 抵利累計多還 +NT$${CV.fmt(effLoan.extraPrinCum)}</span>` : ""}
+                </div>` : ""}
+              ${effLoan && effLoan.curBkPrin > 0
+                ? `<div style="font-size:11px;margin-top:2px;color:var(--emerald);font-weight:700;">✅ ${curYm} 記帳實還本金 NT$${CV.fmt(effLoan.curBkPrin)}${curDiff !== 0 ? `（原攤還表 NT$${CV.fmt(effLoan.curSchedPrin)}，${curDiff > 0 ? `抵利多還 +NT$${CV.fmt(curDiff)}` : `少還 NT$${CV.fmt(Math.abs(curDiff))}`}）` : "（與攤還表一致）"}</div>`
+                : (curRow ? `<div style="font-size:11px;margin-top:2px;color:var(--primary);font-weight:700;">📅 ${curYm}（第 ${curRow.period} 期預估）：還本 NT$${CV.fmt(curRow.principal)} ＋ 利息 NT$${CV.fmt(curRow.interest)} ＝ NT$${CV.fmt(curRow.payment)}</div>` : "")}
+              ${effLoan && effLoan.note ? `<div style="font-size:11px;margin-top:2px;color:${effLoan.deductedPrin > 0 ? "var(--primary)" : "var(--muted)"};font-weight:700;">🛡️ ${effLoan.note}</div>` : ""}
               <details style="margin-top:6px;background:var(--surface-soft);padding:6px 8px;border-radius:9px;">
                 <summary style="font-size:11.5px;color:var(--primary);">📋 本息攤還明細表（剩餘 ${upcoming.length} 期／共 ${sched.length} 期・顯示未來 12 期）</summary>
                 <div style="overflow-x:auto;">
@@ -3449,11 +3530,16 @@
     mount.querySelectorAll("[data-quick-acct-bal]").forEach(b => b.addEventListener("click", async () => {
       const a = W.accounts.find(x => x.id === b.dataset.quickAcctBal);
       if (!a) return;
-      const ans = prompt(`修改「${a.name}」最新餘額 (${a.currency})：`, String(a.balance || 0));
+      const isLoan = a.acct_type === "mortgage" || a.acct_type === "loan";
+      const curYm = CV.getUi().ym;
+      const curDisp = isLoan ? getEffectiveLoanInfo(a, curYm, nextYmOf(curYm)).actualBal : (a.balance || 0);
+      const ans = prompt(isLoan ? `校準「${a.name}」截至 ${curYm} 還款後的實際剩餘本金 (${a.currency})：` : `修改「${a.name}」最新餘額 (${a.currency})：`, String(curDisp));
       if (ans === null) return;
       const val = parseFloat(ans.replace(/,/g, ""));
       if (!Number.isFinite(val)) { CV.toast("請輸入有效數字"); return; }
-      await upsertRow("fin_accounts", "accounts", Object.assign({}, a, { balance: val }));
+      const nextMeta = Object.assign({}, a.meta || {});
+      if (isLoan) { nextMeta.base_balance = val; nextMeta.base_ym = curYm; }
+      await upsertRow("fin_accounts", "accounts", Object.assign({}, a, { balance: val, meta: nextMeta }));
       CV.renderAll();
       CV.toast(`已更新「${a.name}」餘額為 ${a.currency} ${CV.fmt(val)} ✓`);
     }));
@@ -3466,9 +3552,19 @@
       const intDayEl = document.getElementById("eaIntDay");
       if (capEl) nextMeta.cap = Math.max(0, parseFloat(capEl.value) || 0);
       if (intDayEl) nextMeta.interest_day = intDayEl.value.trim();
+      const newBal = parseFloat(document.getElementById("eaBal").value) || 0;
+      const isLoan = a.acct_type === "mortgage" || a.acct_type === "loan";
+      if (isLoan) {
+        const curYm = CV.getUi().ym;
+        const curInfo = getEffectiveLoanInfo(a, curYm, nextYmOf(curYm));
+        if (Math.abs(newBal - curInfo.actualBal) > 0.5) {
+          nextMeta.base_balance = newBal;
+          nextMeta.base_ym = curYm;
+        }
+      }
       await upsertRow("fin_accounts", "accounts", Object.assign({}, a, {
         name: document.getElementById("eaName").value.trim() || a.name,
-        balance: parseFloat(document.getElementById("eaBal").value) || 0,
+        balance: newBal,
         institution: document.getElementById("eaInst").value.trim(),
         rate: parseFloat(document.getElementById("eaRate").value) || 0,
         meta: nextMeta
