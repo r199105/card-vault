@@ -242,6 +242,10 @@
     if (!p) return false;
     return !!(p.meta && p.meta.exclude_from_net_worth) || /媽媽/.test(p.broker || "") || /媽媽/.test(p.name || "");
   }
+  function isBrokerCashPos(p) {
+    if (!p) return false;
+    return Boolean((p.meta && p.meta.is_broker_cash) || normSym(p.symbol) === "USD-CASH");
+  }
   function isThirdPartyTx(tx) {
     if (!tx) return false;
     return !!(tx.meta && tx.meta.is_third_party) || /媽媽/.test(tx.broker || "") || /媽媽/.test(tx.name || "");
@@ -2432,7 +2436,7 @@
       const posQ = posSearchQ.trim().toLowerCase();
       const list = W.positions.filter(p => {
         if (posMarketFilter !== "all" && p.market !== posMarketFilter) return false;
-        if (posHideZero && Number(p.shares) === 0) return false;
+        if (posHideZero && Number(p.shares) === 0 && !isBrokerCashPos(p)) return false;
         if (posHideThirdParty && isThirdPartyPos(p)) return false;
         if (posQ && !`${p.symbol || ""} ${p.name || ""} ${p.broker || ""}`.toLowerCase().includes(posQ)) return false;
         return true;
@@ -2511,6 +2515,24 @@
             const openRet = openCostNat > 0 ? openPnlNat / openCostNat : null;
 
             if (editingPosId === p.id) {
+              if (isBrokerCashPos(p)) {
+                return `
+                  <div class="inline-edit" style="margin-bottom:8px;">
+                    <div style="font-weight:800;font-size:13px;margin-bottom:6px;">💵 編輯券商交割現金：${CV.esc(p.name)}</div>
+                    <div class="form-2">
+                      <div><label class="lbl">美元現金餘額 (${CV.esc(p.currency)})</label><input id="epShares" class="inp" type="number" step="0.01" value="${p.shares}" /></div>
+                      <div><label class="lbl">券商歸屬</label><input id="epQsym" class="inp" type="text" value="${CV.esc(p.broker || "嘉信(個股)")}" /></div>
+                    </div>
+                    <input id="epPrice" type="hidden" value="1" />
+                    <input id="epCost" type="hidden" value="1" />
+                    <input id="epManual" type="checkbox" checked style="display:none;" />
+                    <div class="small-muted" style="font-size:11px;margin-bottom:7px;">自動併入「美股總資產 (USD)」與總淨資產，賣股／領配息留在嘉信的美元直接更新此餘額即可。</div>
+                    <div class="row-btns">
+                      <button type="button" class="primary-btn" style="flex:1;" data-ep-save="${p.id}">💾 儲存餘額</button>
+                      <button type="button" class="ghost-btn" data-ep-cancel>取消</button>
+                    </div>
+                  </div>`;
+              }
               const isBondPos = p.market === "BOND";
               const curveQuote = isBondPos && p.meta && Number(p.meta.curve_price) > 0 ? bondDisplayQuote(p.meta.curve_price) : 0;
               return `
@@ -2604,6 +2626,26 @@
                     ${closedLots.length ? `<button type="button" class="mini-btn" data-pos-closed="${p.id}">${showClosed ? "▴ 隱藏已平倉" : `⚪ 已平倉歷史 (${closedLots.length})`}</button>` : ""}
                   </div>
                   ${closedHtml}
+                </div>`;
+            }
+
+            if (isBrokerCashPos(p)) {
+              return `
+                <div style="border-bottom:1px solid var(--border);padding:4px 0;background:color-mix(in srgb,var(--emerald) 5%,transparent);border-radius:8px;margin:2px 0;padding-left:6px;padding-right:4px;">
+                  <div class="pos-row" style="border-bottom:none;">
+                    <div style="min-width:0;flex:1;">
+                      <div style="font-weight:800;font-size:13.5px;display:flex;align-items:center;gap:5px;flex-wrap:wrap;">
+                        <span>💵 ${CV.esc(p.name)}</span>
+                        <span class="badge badge-emerald" style="font-size:10px;padding:1px 6px;">券商交割現金</span>
+                      </div>
+                      <div class="small-muted">${CV.esc(p.broker || "嘉信(個股)")}・${p.currency} ${CV.fmt(Number(p.shares || 0))}（併入美股總資產・不隨股價覆寫）</div>
+                    </div>
+                    <div style="text-align:right;flex-shrink:0;">
+                      <div style="font-weight:800;font-size:13.5px;color:${twd < 0 ? "var(--rose)" : "var(--ink)"};">NT$ ${CV.fmt(twd)}</div>
+                      <div class="small-muted">${p.currency} ${CV.fmt(nat)}</div>
+                    </div>
+                    <button type="button" class="del-btn" data-ep-edit="${p.id}" title="修改美元現金餘額">✏️</button>
+                  </div>
                 </div>`;
             }
 
@@ -3494,6 +3536,19 @@
     mount.querySelectorAll("[data-ep-save]").forEach(b => b.addEventListener("click", async () => {
       const p = W.positions.find(x => x.id === b.dataset.epSave);
       if (!p) return;
+      if (isBrokerCashPos(p)) {
+        const cashAmt = Number((parseFloat(document.getElementById("epShares").value) || 0).toFixed(2));
+        const brk = (document.getElementById("epQsym").value || "").trim() || p.broker || "嘉信(個股)";
+        await upsertRow("fin_positions", "positions", Object.assign({}, p, {
+          shares: cashAmt,
+          last_price: 1,
+          avg_cost: 1,
+          broker: brk,
+          manual_price: true
+        }));
+        editingPosId = null; CV.renderAll(); CV.toast(`已更新「${p.name}」餘額為 ${p.currency} ${CV.fmt(cashAmt)} ✓`);
+        return;
+      }
       const isBondPos = p.market === "BOND";
       const rawPx = parseFloat(document.getElementById("epPrice").value) || 0;
       const rawCost = parseFloat(document.getElementById("epCost").value) || 0;
@@ -6492,34 +6547,53 @@
     wAddModal.classList.add("open");
   }
 
-  // ---- Batch Dividend Distribution Modal (Default 30% US Tax = 70% Net across ALL Open Lots!) ----
+  // ---- Batch Dividend Distribution Modal (Ex-Date Eligibility Filter + 30% US Tax + Schedule Sync!) ----
+  function getEligibleLotsForDiv(lots, divDate) {
+    const dt = String(divDate || "").slice(0, 10);
+    const eligible = [];
+    const excluded = [];
+    (lots || []).forEach(lot => {
+      const buyDt = String(lot.tx_date || "").slice(0, 10);
+      const sellDt = String(lot.sell_date || "").slice(0, 10);
+      // Must be held strictly BEFORE ex-dividend date (buy_date < divDate) and not sold before divDate!
+      if (buyDt && dt && buyDt < dt && (!sellDt || sellDt >= dt)) {
+        eligible.push(lot);
+      } else {
+        excluded.push(lot);
+      }
+    });
+    return { eligible, excluded };
+  }
+
   function openBatchDivModal(defaultSym) {
-    // Gather all symbols that have open stock/ETF/RSU lots
-    const openStockTxs = W.transactions.filter(tx => isTxOpen(tx) && ["us_stock", "us_etf", "rsu", "tw_stock"].includes(tx.tx_type) && Number(tx.shares) > 0);
+    // Gather all symbols that have stock/ETF/RSU lots (open OR closed, filtered dynamically by ex-div date!)
+    const stockTxs = W.transactions.filter(tx => ["us_stock", "us_etf", "rsu", "tw_stock"].includes(tx.tx_type) && Number(tx.shares) > 0);
     const symMap = new Map();
-    openStockTxs.forEach(tx => {
+    stockTxs.forEach(tx => {
       const ns = normSym(tx.symbol);
       if (!ns) return;
       if (!symMap.has(ns)) symMap.set(ns, { sym: ns, name: tx.name || ns, currency: tx.currency || "USD", tx_type: tx.tx_type, lots: [] });
       symMap.get(ns).lots.push(tx);
     });
-    const syms = Array.from(symMap.values()).sort((a, b) => a.sym.localeCompare(b.sym));
+    const syms = Array.from(symMap.values())
+      .filter(s => s.lots.some(isTxOpen))
+      .sort((a, b) => a.sym.localeCompare(b.sym));
     if (!syms.length) { CV.toast("目前沒有持有中的股票／ETF 明細可供批次配息"); return; }
 
     const initSym = (defaultSym && symMap.has(normSym(defaultSym))) ? normSym(defaultSym) : syms[0].sym;
-    document.getElementById("waTitle").textContent = "💵 批次配息（一鍵分攤至所有持有明細）";
+    document.getElementById("waTitle").textContent = "💵 批次配息（依除息日前持有部位分攤）";
     document.getElementById("waBody").innerHTML = `
       <div class="form-2">
         <div>
           <label class="lbl">配息標的 *</label>
           <select id="bdSym" class="sel">
-            ${syms.map(s => `<option value="${CV.esc(s.sym)}" ${s.sym === initSym ? "selected" : ""}>${CV.esc(s.sym)}（${s.lots.length}筆・共${CV.fmt(s.lots.reduce((a, x) => a + Number(x.shares || 0), 0))}股）</option>`).join("")}
+            ${syms.map(s => `<option value="${CV.esc(s.sym)}" ${s.sym === initSym ? "selected" : ""}>${CV.esc(s.sym)}</option>`).join("")}
           </select>
         </div>
-        <div><label class="lbl">配息日期</label><input id="bdDate" class="inp" type="date" value="${CV.localToday()}" /></div>
+        <div><label class="lbl">除息／配息日期 *</label><input id="bdDate" class="inp" type="date" value="${CV.localToday()}" /></div>
       </div>
       <div class="form-2">
-        <div><label class="lbl">每股配息（稅前 DPS）*</label><input id="bdDps" class="inp" type="number" step="any" placeholder="例：0.1" /></div>
+        <div><label class="lbl">每股配息（稅前 DPS）*</label><input id="bdDps" class="inp" type="number" step="any" placeholder="例：0.22" /></div>
         <div>
           <label class="lbl" style="display:flex;justify-content:space-between;"><span>稅後實拿比例 (%)</span><span id="bdTaxHint" style="color:var(--rose);font-size:10.5px;">預扣30%稅</span></label>
           <input id="bdNetPct" class="inp" type="number" step="1" min="1" max="100" value="70" />
@@ -6530,8 +6604,8 @@
         <button type="button" class="mini-btn" data-bd-pct="85">🇮🇪 愛爾蘭ETF 85%（扣15%稅）</button>
         <button type="button" class="mini-btn" data-bd-pct="100">🇹🇼 台股 100%（免扣）</button>
       </div>
-      <div id="bdPreviewBox" style="background:var(--surface-soft);border:1px solid var(--border);border-radius:10px;padding:9px 11px;font-size:11.5px;max-height:210px;overflow-y:auto;margin-bottom:10px;"></div>
-      <button id="bdCommitBtn" type="button" class="primary-btn">✅ 一鍵套用到全部持有明細</button>
+      <div id="bdPreviewBox" style="background:var(--surface-soft);border:1px solid var(--border);border-radius:10px;padding:9px 11px;font-size:11.5px;max-height:230px;overflow-y:auto;margin-bottom:10px;"></div>
+      <button id="bdCommitBtn" type="button" class="primary-btn">✅ 一鍵套用到符合資格的持有明細</button>
     `;
 
     function syncDefaultTaxBySym() {
@@ -6540,11 +6614,12 @@
       const pctEl = document.getElementById("bdNetPct");
       if (info.currency === "TWD" || info.tx_type === "tw_stock") pctEl.value = 100;
       else if (info.sym === "CSPX" || info.sym === "VWRA") pctEl.value = 85;
-      else pctEl.value = 70; // 美股預設扣 30% 稅、實拿 70%！
+      else pctEl.value = 70;
     }
 
     function updateBdPreview() {
       const info = symMap.get(document.getElementById("bdSym").value);
+      const dt = document.getElementById("bdDate").value || CV.localToday();
       const dps = parseFloat(document.getElementById("bdDps").value) || 0;
       const netPct = Math.max(0, Math.min(100, parseFloat(document.getElementById("bdNetPct").value) || 70));
       const taxPct = Math.round((100 - netPct) * 10) / 10;
@@ -6552,21 +6627,34 @@
       if (hint) hint.textContent = taxPct > 0 ? `預扣 ${taxPct}% 稅` : "免預扣稅";
       const box = document.getElementById("bdPreviewBox");
       if (!info) return;
-      const totSh = info.lots.reduce((s, x) => s + Number(x.shares || 0), 0);
+
+      const { eligible, excluded } = getEligibleLotsForDiv(info.lots, dt);
+      const futureExcl = excluded.filter(l => String(l.tx_date || "").slice(0, 10) >= dt && isTxOpen(l));
+      const totSh = eligible.reduce((s, x) => s + Number(x.shares || 0), 0);
+      const exclSh = futureExcl.reduce((s, x) => s + Number(x.shares || 0), 0);
       const gross = totSh * dps;
       const net = gross * (netPct / 100);
+      const exclHtml = futureExcl.length
+        ? `<div style="margin:5px 0;padding:5px 8px;border-radius:8px;background:var(--gold-soft);color:var(--ink);font-size:11px;">⏭️ 已自動排除 <b>${futureExcl.length}</b> 筆（共 <b>${CV.fmt(exclSh)} 股</b>）於 <b>${CV.esc(dt)}</b> 當天或之後才歸屬／買入之預估 RSU／部位。</div>`
+        : "";
+
+      if (!eligible.length) {
+        box.innerHTML = `<div style="color:var(--rose);font-weight:700;">⚠️ 在 ${CV.esc(dt)} 之前沒有任何持有中的 <b>${CV.esc(info.sym)}</b> 部位可配息！</div>${exclHtml}`;
+        return;
+      }
       if (dps <= 0) {
-        box.innerHTML = `偵測到 <b>${CV.esc(info.sym)}</b> 共有 <b>${info.lots.length}</b> 筆持有中明細（合計 <b>${CV.fmt(totSh)} 股</b>）。輸入每股配息金額即可預覽每一筆分攤的稅後配息！`;
+        box.innerHTML = `<div>符合資格（<b>${CV.esc(dt)}</b> 前已持有）：<b>${CV.esc(info.sym)}</b> 共 <b>${eligible.length}</b> 筆（合計 <b>${CV.fmt(totSh)} 股</b>）。輸入每股配息金額即可預覽分攤！</div>${exclHtml}`;
         return;
       }
       box.innerHTML = `
-        <div style="font-weight:800;margin-bottom:6px;color:var(--emerald);">
-          合計稅後實領：+${info.currency} ${CV.fmt(net)}（稅前 ${CV.fmt(gross)} × ${netPct}%）
+        <div style="font-weight:800;margin-bottom:4px;color:var(--emerald);">
+          符合 ${eligible.length} 筆（${CV.fmt(totSh)} 股）合計稅後實領：+${info.currency} ${CV.fmt(net)}（稅前 ${CV.fmt(gross)} × ${netPct}%）
         </div>
-        ${info.lots.map(l => {
+        ${exclHtml}
+        ${eligible.map(l => {
           const lNet = Number((Number(l.shares || 0) * dps * (netPct / 100)).toFixed(4));
           return `<div class="tl-row" style="padding:3px 0;font-size:11.5px;">
-            <span>${CV.esc(l.tx_date)}・${l.shares} 股 (${CV.esc(l.broker)})</span>
+            <span>${CV.esc(l.tx_date)}${l.tx_type === "rsu" ? " [RSU]" : ""}・${l.shares} 股 (${CV.esc(l.broker || "")})</span>
             <b style="color:var(--emerald);">+${info.currency} ${lNet.toFixed(2)}</b>
           </div>`;
         }).join("")}
@@ -6574,6 +6662,8 @@
     }
 
     document.getElementById("bdSym").addEventListener("change", () => { syncDefaultTaxBySym(); updateBdPreview(); });
+    document.getElementById("bdDate").addEventListener("change", updateBdPreview);
+    document.getElementById("bdDate").addEventListener("input", updateBdPreview);
     document.getElementById("bdDps").addEventListener("input", updateBdPreview);
     document.getElementById("bdNetPct").addEventListener("input", updateBdPreview);
     document.querySelectorAll("[data-bd-pct]").forEach(b => b.addEventListener("click", () => {
@@ -6590,27 +6680,57 @@
       const netPct = Math.max(0, Math.min(100, parseFloat(document.getElementById("bdNetPct").value) || 70));
       if (!info || dps <= 0) { CV.toast("請輸入大於 0 的每股配息金額"); return; }
 
+      const { eligible, excluded } = getEligibleLotsForDiv(info.lots, dt);
+      if (!eligible.length) {
+        CV.toast(`${dt} 前沒有符合資格的 ${info.sym} 持有明細`);
+        return;
+      }
+
+      // 1) Upsert per-share ex-dividend schedule row so collapsible breakdown & XIRR stay 100% synced!
+      const schedDedup = `div_sched|${info.sym}|${dt}`;
+      const existingSched = W.transactions.find(d => d.tx_type === "dividend" && (d.dedup_key === schedDedup || (divSymKey(d.symbol) === divSymKey(info.sym) && String(d.tx_date || "").slice(0, 10) === dt && (Number(d.shares) || 1) === 1)));
+      await upsertRow("fin_transactions", "transactions", Object.assign({}, existingSched || {
+        id: CV.uuid(),
+        tx_type: "dividend",
+        symbol: info.sym,
+        name: `${info.sym} 除息 ($${dps}/股)`,
+        currency: info.currency,
+        shares: 1,
+        dedup_key: schedDedup
+      }, {
+        tx_date: dt,
+        sell_date: dt,
+        price: dps,
+        amount: dps,
+        dividend: dps,
+        meta: Object.assign({}, (existingSched && existingSched.meta) || {}, { net_pct: netPct })
+      }));
+
+      // 2) Update ONLY eligible lots (held strictly BEFORE dt; never touches future/same-day RSU lots!)
       const updatedRows = [];
       let totalNet = 0;
-      for (const lot of info.lots) {
+      for (const lot of eligible) {
         const addNet = Number((Number(lot.shares || 0) * dps * (netPct / 100)).toFixed(2));
         if (addNet <= 0) continue;
         totalNet += addNet;
         const oldMeta = Object.assign({}, lot.meta || {});
-        const dLogs = Array.isArray(oldMeta.div_logs) ? oldMeta.div_logs.slice() : [];
+        const dLogs = Array.isArray(oldMeta.div_logs) ? oldMeta.div_logs.filter(x => x.date !== dt) : [];
         dLogs.push({ date: dt, dps, net_pct: netPct, amount: addNet });
         oldMeta.div_logs = dLogs;
+        const effAfter = getLotDividendEvents(lot, CV.localToday()).total;
+        const nextDiv = Math.max(Number(effAfter.toFixed(2)), Number(((Number(lot.dividend) || 0) + (existingSched ? 0 : addNet)).toFixed(2)));
         const updated = Object.assign({}, lot, {
-          dividend: Number(((Number(lot.dividend) || 0) + addNet).toFixed(2)),
+          dividend: nextDiv,
           meta: oldMeta
         });
         await upsertRow("fin_transactions", "transactions", updated);
         updatedRows.push(updated);
       }
 
+      const skippedCnt = excluded.filter(l => String(l.tx_date || "").slice(0, 10) >= dt && isTxOpen(l)).length;
       wAddModal.classList.remove("open");
       CV.renderAll();
-      CV.toast(`已將 ${info.sym} 配息（稅後 ${netPct}% 共 ${info.currency} ${CV.fmt(totalNet)}）一鍵分攤至 ${updatedRows.length} 筆明細 ✓`);
+      CV.toast(`已將 ${info.sym} 配息（稅後 ${netPct}% 共 ${info.currency} ${CV.fmt(totalNet)}）套用至 ${updatedRows.length} 筆明細${skippedCnt ? `（排除 ${skippedCnt} 筆未屆期部位）` : ""} ✓`);
     });
     wAddModal.classList.add("open");
   }
