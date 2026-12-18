@@ -5236,6 +5236,14 @@
   }
 
   // ---- View 4 Sub-Tab 3: Monthly Credit Card & Loan Bills (#walletBillsPanel) ----
+  function isBillSettled(b) {
+    if (!b) return false;
+    const amt = Number(b.amount) || 0;
+    const unpaid = Math.max(0, Number(b.unpaid_amount) || 0);
+    if (amt > 0) return unpaid <= 0;
+    return Boolean(b.paid_date && String(b.paid_date).trim() !== "");
+  }
+
   function renderBillsPanel() {
     const box = document.getElementById("walletBillsPanel");
     if (!box) return;
@@ -5244,11 +5252,11 @@
     const totAmt = list.reduce((s, b) => s + (Number(b.amount) || 0), 0);
     const totPaid = list.reduce((s, b) => s + (Number(b.paid_amount) || 0) + (Number(b.prepaid_amount) || 0), 0);
     const totUnpaid = list.reduce((s, b) => s + Math.max(0, Number(b.unpaid_amount) || 0), 0);
-    const unpaidCnt = list.filter(b => Number(b.unpaid_amount) > 0).length;
+    const unpaidCnt = list.filter(b => !isBillSettled(b)).length;
     const paidCnt = list.length - unpaidCnt;
     const bq = billSearchQ.trim().toLowerCase();
     const filtBills = list.filter(b => {
-      const isPaid = Number(b.unpaid_amount) <= 0;
+      const isPaid = isBillSettled(b);
       if (billStatusFilter === "unpaid" && isPaid) return false;
       if (billStatusFilter === "paid" && !isPaid) return false;
       if (bq && !`${b.bank || ""} ${b.card_name || ""} ${b.note || ""} ${b.due_date || ""}`.toLowerCase().includes(bq)) return false;
@@ -5259,7 +5267,7 @@
       <div class="card">
         <div class="sec-title">
           <span>🧾 ${CV.esc(ym)} 月帳單總表</span>
-          <span class="badge ${totUnpaid > 0 ? "badge-rose" : "badge-emerald"}">${totUnpaid > 0 ? `尚欠 NT$${CV.fmt(totUnpaid)}` : "已全數繳清 ✓"}</span>
+          <span class="badge ${totUnpaid > 0 ? "badge-rose" : (unpaidCnt > 0 ? "badge-gold" : "badge-emerald")}">${totUnpaid > 0 ? `尚欠 NT$${CV.fmt(totUnpaid)}` : (unpaidCnt > 0 ? `待確認 ${unpaidCnt} 筆` : "已全數繳清 ✓")}</span>
         </div>
         <div class="roi-grid">
           <div class="roi-box"><small>本月應繳</small><b>NT$ ${CV.fmt(totAmt)}</b></div>
@@ -5289,11 +5297,11 @@
           </div>
           <div class="pill-bar" style="padding-bottom:6px;">
             <button type="button" class="pill sub ${billStatusFilter === "all" ? "active" : ""}" data-billf="all">全部 (${list.length})</button>
-            <button type="button" class="pill sub ${billStatusFilter === "unpaid" ? "active" : ""}" data-billf="unpaid">🔴 尚欠 (${unpaidCnt})</button>
+            <button type="button" class="pill sub ${billStatusFilter === "unpaid" ? "active" : ""}" data-billf="unpaid">🔴 未繳／待確認 (${unpaidCnt})</button>
             <button type="button" class="pill sub ${billStatusFilter === "paid" ? "active" : ""}" data-billf="paid">✅ 已繳清 (${paidCnt})</button>
           </div>` : ""}
         ${filtBills.length ? filtBills.map(b => {
-          const isPaid = Number(b.unpaid_amount) <= 0;
+          const isPaid = isBillSettled(b);
           const amt = Number(b.amount) || 0;
           const unpaid = Math.max(0, Number(b.unpaid_amount) || 0);
           const today = CV.localToday();
@@ -5301,9 +5309,9 @@
           let duePill = "";
           if (b.due_date) {
             const md = b.due_date.slice(5).replace("-", "/");
-            if (!isPaid && dueDd !== null && dueDd < 0) {
+            if (!isPaid && amt > 0 && dueDd !== null && dueDd < 0) {
               duePill = `<span class="badge badge-rose" style="font-size:10px;padding:1px 6px;">⚠️ 逾期${Math.abs(dueDd)}天・${md}</span>`;
-            } else if (!isPaid && dueDd !== null && dueDd <= 7) {
+            } else if (!isPaid && amt > 0 && dueDd !== null && dueDd <= 7) {
               duePill = `<span class="badge badge-rose" style="font-size:10px;padding:1px 6px;">📅 ${md} 繳（剩${dueDd}天）</span>`;
             } else if (!isPaid) {
               duePill = `<span class="badge badge-gold" style="font-size:10px;padding:1px 6px;">📅 ${md} 繳</span>`;
@@ -5337,13 +5345,15 @@
           if (b.statement_date) subParts.push(`結帳 ${b.statement_date.slice(5).replace("-", "/")}`);
           if (unpaid > 0 && unpaid !== amt) subParts.push(`<b style="color:var(--rose);">尚欠 $${CV.fmt(unpaid)}</b>`);
           else if (unpaid > 0) subParts.push(`<b style="color:var(--rose);">尚未繳款</b>`);
-          else if (amt > 0) subParts.push(`<span style="color:var(--emerald);font-weight:700;">已繳清</span>`);
+          else if (isPaid && amt > 0) subParts.push(`<span style="color:var(--emerald);font-weight:700;">已繳清</span>`);
+          else if (isPaid) subParts.push(`<span style="color:var(--emerald);font-weight:700;">已確認 $0 繳清</span>`);
+          else subParts.push(`<span style="color:var(--gold);font-weight:700;">未出帳／待確認</span>`);
           if (b.note) subParts.push(CV.esc(b.note));
           return `
             <div class="pos-row" style="align-items:flex-start;gap:8px;padding:9px 0;">
               <div style="min-width:0;flex:1;">
                 <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;">
-                  <span style="font-weight:800;font-size:13.5px;${isPaid && amt > 0 ? "text-decoration:line-through;color:var(--muted);" : ""}">${CV.esc(b.bank)} ${CV.esc(b.card_name)}</span>
+                  <span style="font-weight:800;font-size:13.5px;${isPaid ? "text-decoration:line-through;color:var(--muted);" : ""}">${CV.esc(b.bank)} ${CV.esc(b.card_name)}</span>
                   ${b.autopay ? `<span class="badge badge-primary" style="font-size:9.5px;padding:1px 5px;">自扣</span>` : ""}
                   ${duePill}
                 </div>
@@ -5352,10 +5362,9 @@
               <div style="display:flex;align-items:flex-start;gap:6px;flex-shrink:0;">
                 <div style="text-align:right;min-width:74px;">
                   <div style="font-weight:800;font-size:14px;font-variant-numeric:tabular-nums;line-height:1.25;color:${unpaid > 0 ? "var(--rose)" : (amt > 0 ? "var(--ink)" : "var(--muted)")};">$${CV.fmt(amt)}</div>
-                  ${amt > 0 ? `
-                    <div style="margin-top:4px;">
-                      <button type="button" class="mini-btn" data-bill-toggle="${b.id}" style="padding:2px 7px;font-size:10.5px;font-weight:700;${isPaid ? "color:var(--muted);" : "background:var(--emerald-soft,rgba(16,185,129,.12));color:var(--emerald);"}">${isPaid ? "↺ 改未繳" : "✅ 已繳"}</button>
-                    </div>` : ""}
+                  <div style="margin-top:4px;">
+                    <button type="button" class="mini-btn" data-bill-toggle="${b.id}" style="padding:2px 7px;font-size:10.5px;font-weight:700;${isPaid ? "color:var(--muted);" : "background:var(--emerald-soft,rgba(16,185,129,.12));color:var(--emerald);"}">${isPaid ? "↺ 未繳清" : "✅ 已繳清"}</button>
+                  </div>
                 </div>
                 <button type="button" class="del-btn" data-ebill-edit="${b.id}" style="margin-top:-1px;" title="編輯帳單">✏️</button>
               </div>
@@ -5409,13 +5418,17 @@
     box.querySelectorAll("[data-bill-toggle]").forEach(btn => btn.addEventListener("click", async () => {
       const b = W.bills.find(x => x.id === btn.dataset.billToggle);
       if (!b) return;
-      const markPaid = Number(b.unpaid_amount) > 0;
+      const markPaid = !isBillSettled(b);
+      const amt = Number(b.amount) || 0;
       await upsertRow("fin_monthly_bills", "bills", Object.assign({}, b, {
-        paid_amount: markPaid ? b.amount : 0,
-        unpaid_amount: markPaid ? 0 : Math.max(0, b.amount - (b.prepaid_amount || 0)),
+        paid_amount: markPaid ? amt : 0,
+        unpaid_amount: markPaid ? 0 : Math.max(0, amt - (b.prepaid_amount || 0)),
         paid_date: markPaid ? CV.localToday() : ""
       }));
-      CV.renderAll(); CV.toast(markPaid ? `${b.bank} ${b.card_name} 已標記繳清 ✓` : "已改回未繳");
+      CV.renderAll();
+      CV.toast(markPaid
+        ? (amt > 0 ? `${b.bank} ${b.card_name} 已標記繳清 ✓` : `${b.bank} ${b.card_name} 已確認 $0 繳清 ✓`)
+        : `${b.bank} ${b.card_name} 已改回未繳清`);
     }));
     box.querySelectorAll("[data-ebill-edit]").forEach(b => b.addEventListener("click", () => { editingBillId = b.dataset.ebillEdit; renderBillsPanel(); }));
     box.querySelectorAll("[data-ebill-cancel]").forEach(b => b.addEventListener("click", () => { editingBillId = null; renderBillsPanel(); }));
@@ -5424,10 +5437,14 @@
       if (!item) return;
       const amt = parseFloat(document.getElementById("ebillAmt").value) || 0;
       const paid = parseFloat(document.getElementById("ebillPaid").value) || 0;
+      const newUnpaid = Math.max(0, amt - paid - (item.prepaid_amount || 0));
+      const nextPaidDate = amt > 0
+        ? (newUnpaid <= 0 ? (item.paid_date || CV.localToday()) : "")
+        : (item.paid_date || "");
       await upsertRow("fin_monthly_bills", "bills", Object.assign({}, item, {
         bank: document.getElementById("ebillBank").value.trim(),
         card_name: document.getElementById("ebillCard").value.trim(),
-        amount: amt, paid_amount: paid, unpaid_amount: Math.max(0, amt - paid - (item.prepaid_amount || 0)),
+        amount: amt, paid_amount: paid, unpaid_amount: newUnpaid, paid_date: nextPaidDate,
         due_date: document.getElementById("ebillDue").value, note: document.getElementById("ebillNote").value.trim()
       }));
       editingBillId = null; CV.renderAll(); CV.toast("已更新帳單 ✓");

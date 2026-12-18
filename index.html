@@ -2518,7 +2518,7 @@
       const box = document.getElementById("benefitsList");
       if (!filtered.length) { box.innerHTML = `<div class="card small-muted" style="text-align:center;">此分類尚無福利項目</div>`; return; }
 
-      box.innerHTML = filtered.map(b => {
+      const renderBenCard = (b, compactDonePromo = false) => {
         const c = cardById(b.card_id);
         const win = getCycleWindow(b.cycle, c);
         const used = getBenefitUsed(b);
@@ -2562,6 +2562,24 @@
 
         const bMeta = getMeta(b);
         const promoDtLabel = bMeta.promo_dt ? bMeta.promo_dt.replace("T", " ") : "";
+        if (compactDonePromo) {
+          return `
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:7px 2px;border-top:1px solid var(--border);font-size:12.5px;">
+              <div style="min-width:0;flex:1;">
+                <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;">
+                  <span class="badge badge-primary" style="font-size:9.5px;padding:1px 5px;">${esc(c.name)}</span>
+                  <span style="font-weight:700;text-decoration:line-through;color:var(--muted);">${esc(b.title)}</span>
+                </div>
+                <div class="small-muted" style="font-size:10.5px;">${esc(win.label)}・已登錄 ✓</div>
+              </div>
+              <div style="display:flex;align-items:center;gap:4px;flex-shrink:0;">
+                <button type="button" class="mini-btn" data-undo-ben="${b.id}" style="padding:2px 7px;font-size:10.5px;">↺ 撤銷</button>
+                <button type="button" class="del-btn" data-ben-edit="${b.id}" title="編輯">✏️</button>
+              </div>
+            </div>`;
+        }
+
+        const isPromo = b.category === "promo";
         return `
           <div class="ben-card">
             <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:5px;">
@@ -2581,13 +2599,13 @@
             ${quota > 0 ? `
               <div style="display:flex;justify-content:space-between;font-size:12px;font-weight:700;margin-top:6px;">
                 <span>${esc(win.label)}｜已用 ${used} / ${quota} ${esc(b.unit)}</span>
-                <span style="color:${used >= quota ? "var(--rose)" : "var(--emerald)"};">${used >= quota ? (b.category === "promo" ? "已登錄 ✓" : "已用完") : `剩 ${Math.max(0, quota - used)} ${esc(b.unit)}`}</span>
+                <span style="color:${used >= quota ? "var(--rose)" : "var(--emerald)"};">${used >= quota ? (isPromo ? "已登錄 ✓" : "已用完") : `剩 ${Math.max(0, quota - used)} ${esc(b.unit)}`}</span>
               </div>
               <div class="prog-track"><div class="prog-fill ${fillCls}" style="width:${pct}%"></div></div>
             ` : `<div class="small-muted" style="margin-top:5px;font-weight:700;color:var(--emerald);">♾️ 不限次權益｜${esc(win.label)} 已使用 ${used} ${esc(b.unit)}</div>`}
             <div class="ben-actions">
-              <button type="button" class="step-btn plus" data-open-use-modal="${b.id}">📝 填寫使用</button>
-              <button type="button" class="step-btn" data-use-ben="${b.id}" data-amt="1">${b.category === "promo" ? "✅ 已登錄" : `⚡ +1 ${esc(b.unit)}`}</button>
+              ${!isPromo ? `<button type="button" class="step-btn plus" data-open-use-modal="${b.id}">📝 填寫使用</button>` : ""}
+              <button type="button" class="step-btn ${isPromo ? "plus" : ""}" data-use-ben="${b.id}" data-amt="1">${isPromo ? "✅ 標記已登錄" : `⚡ +1 ${esc(b.unit)}`}</button>
               ${b.unit === "小時" ? `<button type="button" class="step-btn" data-use-ben="${b.id}" data-amt="2">+2hr</button><button type="button" class="step-btn" data-use-ben="${b.id}" data-amt="4">+4hr</button>` : ""}
               ${bMeta.promo_url ? `<a class="step-btn" href="${esc(bMeta.promo_url)}" target="_blank" rel="noopener" style="text-decoration:none;">🔗 前往登錄</a>` : ""}
               ${bMeta.promo_dt ? `<button type="button" class="step-btn" data-ben-ics="${b.id}">📅 加到行事曆</button>` : ""}
@@ -2595,7 +2613,47 @@
             </div>
           </div>
         `;
-      }).join("");
+      };
+
+      const promoItems = filtered.filter(b => b.category === "promo");
+      const perkItems = filtered.filter(b => b.category !== "promo");
+      const activePromos = promoItems.filter(b => {
+        if (editingBenId === b.id) return true;
+        const qNum = Number(b.quota) || 0;
+        return qNum <= 0 || getBenefitUsed(b) < qNum;
+      });
+      const donePromos = promoItems.filter(b => {
+        if (editingBenId === b.id) return false;
+        const qNum = Number(b.quota) || 0;
+        return qNum > 0 && getBenefitUsed(b) >= qNum;
+      });
+
+      let htmlOut = "";
+      if (promoItems.length) {
+        htmlOut += `
+          <div style="display:flex;justify-content:space-between;align-items:center;margin:4px 2px 7px;">
+            <span style="font-size:13px;font-weight:900;color:var(--ink);">🔔 活動搶登錄（待登錄 ${activePromos.length}${donePromos.length ? `・已完成 ${donePromos.length}` : ""}）</span>
+          </div>
+          ${activePromos.length ? activePromos.map(b => renderBenCard(b, false)).join("") : `<div class="card small-muted" style="padding:10px 12px;text-align:center;color:var(--emerald);font-weight:700;">🎉 本期搶登錄活動已全數完成！</div>`}
+          ${donePromos.length ? `
+            <details style="margin:6px 0 12px;background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:8px 12px;">
+              <summary style="font-size:12px;font-weight:800;color:var(--emerald);cursor:pointer;list-style:none;display:flex;justify-content:space-between;align-items:center;">
+                <span>✅ 已登錄完成（${donePromos.length} 項・已收合不佔版面）</span>
+                <span class="small-muted" style="font-size:11px;">展開／撤銷 ▾</span>
+              </summary>
+              <div style="margin-top:6px;">
+                ${donePromos.map(b => renderBenCard(b, true)).join("")}
+              </div>
+            </details>` : ""}
+        `;
+      }
+      if (perkItems.length) {
+        if (promoItems.length) {
+          htmlOut += `<div style="font-size:13px;font-weight:900;color:var(--ink);margin:10px 2px 7px;">🎁 卡片權益與福利（${perkItems.length} 項）</div>`;
+        }
+        htmlOut += perkItems.map(b => renderBenCard(b, false)).join("");
+      }
+      box.innerHTML = htmlOut;
 
       if (editingBenId) {
         const eb = store.benefits.find(x => x.id === editingBenId);
@@ -4187,6 +4245,6 @@
     boot();
   })();
   </script>
-  <script src="./wealth.js?v=41"></script>
+  <script src="./wealth.js?v=42"></script>
 </body>
 </html>
