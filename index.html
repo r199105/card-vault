@@ -666,16 +666,34 @@
       display: flex; align-items: center; justify-content: space-between; gap: 12px;
       padding: 8px 4px 10px;
     }
+    .bk-pie-wrap.stacked {
+      flex-direction: column; align-items: center; gap: 10px;
+    }
     .bk-pie-svg { width: 156px; height: 156px; flex-shrink: 0; }
+    .bk-pie-wrap.stacked .bk-pie-svg { width: 164px; height: 164px; }
     .bk-pie-legend {
-      flex: 1; min-width: 0; max-height: 168px; overflow-y: auto;
+      flex: 1; min-width: 0;
       display: flex; flex-direction: column; gap: 4px; font-size: 11.5px;
     }
+    .bk-pie-legend.wrap {
+      width: 100%; flex: none;
+      flex-direction: row; flex-wrap: wrap; justify-content: center; gap: 5px;
+      font-size: 11px;
+    }
     .bk-pie-leg-item {
-      display: flex; align-items: center; gap: 6px; cursor: pointer; padding: 1px 4px; border-radius: 6px;
+      display: flex; align-items: center; gap: 5px; cursor: pointer; padding: 2px 6px; border-radius: 7px;
+      border: 1px solid transparent; transition: background 0.12s, border-color 0.12s;
+    }
+    .bk-pie-legend.wrap .bk-pie-leg-item {
+      background: var(--surface-soft); border-color: var(--border); border-radius: 999px; padding: 3px 8px;
     }
     .bk-pie-leg-item:hover { background: var(--surface-soft); }
-    .bk-pie-leg-dot { width: 9px; height: 9px; border-radius: 999px; flex-shrink: 0; }
+    .bk-pie-leg-item.active-filt {
+      background: var(--primary-soft); border-color: var(--primary); color: var(--primary);
+    }
+    .bk-pie-leg-dot { width: 8px; height: 8px; border-radius: 999px; flex-shrink: 0; }
+    .bk-pie-leg-pct { font-size: 10px; color: var(--muted); font-weight: 700; font-variant-numeric: tabular-nums; flex-shrink: 0; }
+    .bk-pie-leg-item.active-filt .bk-pie-leg-pct { color: var(--primary); }
     .bk-pie-summary {
       display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 6px;
       padding: 8px 10px; border-radius: 10px; background: var(--surface-soft);
@@ -4245,6 +4263,6 @@
     boot();
   })();
   </script>
-  <script src="./wealth.js?v=42"></script>
+  <script src="./wealth.js?v=43"></script>
 </body>
 </html>

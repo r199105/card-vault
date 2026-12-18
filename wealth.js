@@ -8327,7 +8327,8 @@
   const BK_PIE_COLORS = [
     "#0A84FF", "#EF4444", "#F59E0B", "#EAB308", "#84CC16",
     "#22C55E", "#10B981", "#14B8A6", "#EC4899", "#C084FC",
-    "#8B5CF6", "#6366F1", "#06B6D4", "#F97316", "#64748B"
+    "#8B5CF6", "#6366F1", "#06B6D4", "#F97316", "#64748B",
+    "#E11D48", "#0284C7", "#D97706", "#059669", "#7C3AED"
   ];
   function buildBkPieSvg(items, total) {
     if (!items.length || total <= 0) return "";
@@ -10347,14 +10348,22 @@
           </div>
 
           ${allRanks.length ? `
-            <div class="bk-pie-wrap">
+            <div class="bk-pie-wrap${allRanks.length > 7 ? " stacked" : ""}">
               ${buildBkPieSvg(allRanks, pExpTot)}
-              <div class="bk-pie-legend">
-                ${allRanks.map(rk => `
-                  <div class="bk-pie-leg-item" data-bk-rank="${CV.esc(rk.key)}">
+              <div class="bk-pie-legend${allRanks.length > 7 ? " wrap" : ""}">
+                ${allRanks.map(rk => {
+                  const pct = pExpTot > 0 ? (rk.sum / pExpTot) * 100 : 0;
+                  const pctTxt = pct >= 1 ? `${Math.round(pct)}%` : (pct > 0 ? "<1%" : "0%");
+                  const isAct = (bkState.statTab === "cat" && bkState.filterCat === rk.key) ||
+                                (bkState.statTab === "acct" && bkState.filterAcct === rk.key) ||
+                                (bkState.statTab === "member" && bkState.filterMember === rk.key);
+                  return `
+                  <div class="bk-pie-leg-item${isAct ? " active-filt" : ""}" data-bk-rank="${CV.esc(rk.key)}">
                     <span class="bk-pie-leg-dot" style="background:${rk.color};"></span>
-                    <span style="font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${CV.esc(rk.key)}</span>
-                  </div>`).join("")}
+                    <span style="font-weight:700;${allRanks.length > 7 ? "white-space:nowrap;" : "flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"}">${CV.esc(rk.key)}</span>
+                    <span class="bk-pie-leg-pct">${pctTxt}</span>
+                  </div>`;
+                }).join("")}
               </div>
             </div>
             <div class="bk-pie-summary">
