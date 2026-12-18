@@ -958,6 +958,11 @@
             <div><label class="lbl">刷哪張卡</label><select id="spCard" class="sel"></select></div>
             <div><label class="lbl">消費日期</label><input id="spDate" class="inp" type="date" /></div>
           </div>
+          <div id="spPoolWrap" style="display:none;margin-bottom:8px;">
+            <label class="lbl">🎯 計入哪個場景額度池（獨立計算上限）</label>
+            <select id="spPoolSel" class="sel"></select>
+            <div id="spMinTxWarn" style="display:none;margin-top:4px;font-size:11.5px;color:var(--rose);font-weight:700;"></div>
+          </div>
           <div class="fx-bar">
             <span style="font-weight:700;">幣別</span>
             <select id="spCurr">
@@ -1493,7 +1498,8 @@
       const clean = String(cleanText || "").trim();
       const filtered = {};
       Object.entries(metaObj || {}).forEach(([k, v]) => {
-        if (v !== undefined && v !== null && String(v).trim() !== "") filtered[k] = typeof v === "string" ? v.trim() : v;
+        if (Array.isArray(v)) { if (v.length) filtered[k] = v; }
+        else if (v !== undefined && v !== null && String(v).trim() !== "") filtered[k] = typeof v === "string" ? v.trim() : v;
       });
       return Object.keys(filtered).length ? `${clean}${META_MARKER}${JSON.stringify(filtered)}` : clean;
     }
@@ -2074,6 +2080,50 @@
       }).reduce((s, l) => s + (Number(l.amount) || 0), 0);
     }
 
+    function getCardCapPools(cardOrId) {
+      const c = typeof cardOrId === "string" ? cardById(cardOrId) : cardOrId;
+      if (!c) return [];
+      const m = getMeta(c);
+      if (Array.isArray(m.cap_pools) && m.cap_pools.length) {
+        return m.cap_pools.map((p, idx) => ({
+          id: String(p.id || `pool_${idx}`),
+          name: String(p.name || `額度池 ${idx + 1}`),
+          cap: Number(p.cap) || 0,
+          cycle: String(p.cycle || c.cap_cycle || "monthly"),
+          rate: String(p.rate || ""),
+          min_tx: Number(p.min_tx) || 0,
+          isLegacy: false
+        }));
+      }
+      const cap = Number(c.monthly_cap) || 0;
+      if (cap > 0) {
+        return [{
+          id: "",
+          name: c.active_plan || "一般加碼額度",
+          cap,
+          cycle: c.cap_cycle || "monthly",
+          rate: c.cap_rate || "",
+          min_tx: 0,
+          isLegacy: true
+        }];
+      }
+      return [];
+    }
+
+    function getPoolCapSpend(cardOrId, pool) {
+      const c = typeof cardOrId === "string" ? cardById(cardOrId) : cardOrId;
+      if (!c || !pool) return 0;
+      const win = getCycleWindow(pool.cycle || c.cap_cycle || "monthly", c);
+      return store.logs.filter(l => {
+        if (l.log_type !== "spend" || l.card_id !== c.id) return false;
+        const d = logDateStr(l);
+        if (d < win.start || d > win.end) return false;
+        if (pool.isLegacy) return true;
+        const lm = getMeta(l);
+        return lm.pool_id === pool.id;
+      }).reduce((s, l) => s + (Number(l.amount) || 0), 0);
+    }
+
     function getCardCapSpend(cardOrId) {
       const c = typeof cardOrId === "string" ? cardById(cardOrId) : cardOrId;
       const win = getCycleWindow(c.cap_cycle || "monthly", c);
@@ -2082,6 +2132,11 @@
         const d = logDateStr(l);
         return d >= win.start && d <= win.end;
       }).reduce((s, l) => s + (Number(l.amount) || 0), 0);
+    }
+
+    function getCardAnyCapAlert(c) {
+      const pools = getCardCapPools(c);
+      return pools.some(p => p.cap > 0 && getPoolCapSpend(c, p) / p.cap >= 0.8);
     }
 
     function getCardYearSaved(cardId) {
@@ -2200,7 +2255,7 @@
         .reduce((s, b) => s + Math.max(0, b.quota - getBenefitUsed(b)), 0);
       const loungeLeft = store.benefits.filter(b => b.category === "lounge" && b.quota > 0)
         .reduce((s, b) => s + Math.max(0, b.quota - getBenefitUsed(b)), 0);
-      const alertCnt = store.cards.filter(c => c.monthly_cap > 0 && getCardCapSpend(c) / c.monthly_cap >= 0.8).length;
+      const alertCnt = store.cards.filter(c => getCardAnyCapAlert(c)).length;
 
       document.getElementById("ovParkingLeft").textContent = `${parkLeft} 小時`;
       document.getElementById("ovTransferLeft").textContent = `${transLeft} 次/點`;
@@ -2268,13 +2323,17 @@
         .map(c => {
           const hit = cardMatchesScene(c, curGroup.id, selectedSubScene);
           if (!hit.matched) return null;
-          const used = getCardCapSpend(c);
-          const cap = Number(c.monthly_cap) || 0;
-          const isCapped = cap > 0 && used >= cap;
+          const pools = getCardCapPools(c);
+          const isMulti = pools.length > 0 && !pools[0].isLegacy;
+          const used = isMulti ? pools.reduce((s, p) => s + getPoolCapSpend(c, p), 0) : getCardCapSpend(c);
+          const cap = isMulti ? pools.reduce((s, p) => s + (Number(p.cap) || 0), 0) : (Number(c.monthly_cap) || 0);
+          const isCapped = isMulti
+            ? pools.filter(p => p.cap > 0).length > 0 && pools.filter(p => p.cap > 0).every(p => getPoolCapSpend(c, p) >= p.cap)
+            : (cap > 0 && used >= cap);
           const pct = cap > 0 ? Math.min(100, Math.round((used / cap) * 100)) : 0;
           const rem = cap > 0 ? Math.max(0, cap - used) : null;
           const win = getCycleWindow(c.cap_cycle || "monthly", c);
-          return { card: c, used, cap, pct, isCapped, rem, win, matchedSubs: hit.matchedSubs };
+          return { card: c, pools, isMulti, used, cap, pct, isCapped, rem, win, matchedSubs: hit.matchedSubs };
         })
         .filter(Boolean)
         .sort((a, b) => Number(a.isCapped) - Number(b.isCapped));
@@ -2297,7 +2356,20 @@
               <button type="button" class="mini-btn" data-quick-swipe="${m.card.id}" data-quick-title="${esc(sceneLabel)}" style="flex-shrink:0;background:var(--surface);">＋記刷卡</button>
             </div>
             <div class="rec-bar-wrap">
-              ${m.cap > 0 ? `
+              ${m.isMulti ? m.pools.map((p, pi) => {
+                const pw = getCycleWindow(p.cycle || m.card.cap_cycle || "monthly", m.card);
+                const pu = getPoolCapSpend(m.card, p);
+                const pp = p.cap > 0 ? Math.min(100, Math.round((pu / p.cap) * 100)) : 0;
+                const pCls = pp >= 100 ? "over" : pp >= 80 ? "warn" : "";
+                return `
+                  <div style="${pi > 0 ? "margin-top:6px;padding-top:6px;border-top:1px dashed var(--border);" : ""}">
+                    <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;font-size:11.5px;font-weight:800;">
+                      <span>🎯 ${esc(p.name)} <span class="small-muted">(${esc(pw.shortBadge)})</span></span>
+                      <span style="color:${pp >= 100 ? "var(--rose)" : "var(--ink)"};">${p.cap > 0 ? `剩 NT$${fmt(Math.max(0, p.cap - pu))} (${pp}%)` : `已刷 NT$${fmt(pu)}`}</span>
+                    </div>
+                    ${p.cap > 0 ? `<div class="prog-track" style="margin:4px 0 2px;"><div class="prog-fill ${pCls}" style="width:${pp}%"></div></div>` : ""}
+                  </div>`;
+              }).join("") : (m.cap > 0 ? `
                 <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;font-size:12px;font-weight:800;">
                   <span style="color:${m.isCapped ? "var(--rose)" : "var(--emerald)"};">
                     ${m.isCapped ? "⚠️ 本期已封頂，建議換卡" : `還可刷 NT$ ${fmt(m.rem)}`}
@@ -2314,7 +2386,7 @@
                   <span class="badge badge-emerald" style="font-size:10.5px;">♾️ 無上限／常駐</span>
                   <span class="small-muted">${esc(m.win.label)} 已刷 NT$ ${fmt(m.used)}${m.win.resetHint ? "・" + esc(m.win.resetHint) : ""}</span>
                 </div>
-              `}
+              `)}
             </div>
           </div>
         `;
@@ -2873,7 +2945,63 @@
         if (cust) { cust.style.display = "none"; cust.value = ""; }
       }
     }
-    document.getElementById("spCard").addEventListener("change", e => populateSpTitleOptions(e.target.value));
+    function populateSpPoolOptions(cardId) {
+      const wrap = document.getElementById("spPoolWrap");
+      const sel = document.getElementById("spPoolSel");
+      if (!wrap || !sel) return;
+      const c = cardById(cardId);
+      const pools = getCardCapPools(c).filter(p => !p.isLegacy);
+      if (!pools.length) {
+        wrap.style.display = "none";
+        sel.innerHTML = "";
+        updateSpMinTxWarn();
+        return;
+      }
+      const prev = sel.value;
+      sel.innerHTML = pools.map(p => {
+        const used = getPoolCapSpend(c, p);
+        const rem = Math.max(0, p.cap - used);
+        const minTxt = p.min_tx > 0 ? `・單筆滿$${fmt(p.min_tx)}` : "";
+        return `<option value="${esc(p.id)}">🎯 ${esc(p.name)}（剩 NT$${fmt(rem)}${minTxt}）</option>`;
+      }).join("") + `<option value="__none__">⚪ 一般消費（不計入加碼額度池）</option>`;
+      if (prev && (prev === "__none__" || pools.some(p => p.id === prev))) sel.value = prev;
+      wrap.style.display = "block";
+      updateSpMinTxWarn();
+    }
+
+    function updateSpMinTxWarn() {
+      const warn = document.getElementById("spMinTxWarn");
+      const sel = document.getElementById("spPoolSel");
+      const wrap = document.getElementById("spPoolWrap");
+      if (!warn || !sel || !wrap || wrap.style.display === "none" || sel.value === "__none__") {
+        if (warn) warn.style.display = "none";
+        return;
+      }
+      const c = cardById(document.getElementById("spCard").value);
+      const pool = getCardCapPools(c).find(p => p.id === sel.value);
+      if (!pool || !(pool.min_tx > 0)) { warn.style.display = "none"; return; }
+      const raw = parseFloat(document.getElementById("spAmount").value) || 0;
+      const curr = document.getElementById("spCurr").value;
+      const rate = curr === "TWD" ? 1 : (parseFloat(document.getElementById("spFxRate").value) || fxRates[curr] || 1);
+      const feeMul = (curr !== "TWD" && document.getElementById("spFxFee").checked) ? 1.015 : 1;
+      const twd = Math.round(raw * rate * feeMul);
+      if (twd > 0 && twd < pool.min_tx) {
+        warn.textContent = `⚠️ 「${pool.name}」需單筆滿 NT$ ${fmt(pool.min_tx)}（目前約 NT$ ${fmt(twd)}），未達門檻恐無加碼回饋`;
+        warn.style.display = "block";
+      } else {
+        warn.style.display = "none";
+      }
+    }
+
+    document.getElementById("spCard").addEventListener("change", e => {
+      populateSpTitleOptions(e.target.value);
+      populateSpPoolOptions(e.target.value);
+    });
+    document.getElementById("spPoolSel").addEventListener("change", updateSpMinTxWarn);
+    document.getElementById("spAmount").addEventListener("input", updateSpMinTxWarn);
+    document.getElementById("spCurr").addEventListener("change", updateSpMinTxWarn);
+    document.getElementById("spFxRate").addEventListener("input", updateSpMinTxWarn);
+    document.getElementById("spFxFee").addEventListener("change", updateSpMinTxWarn);
     document.getElementById("spTitleSel").addEventListener("change", e => {
       const cust = document.getElementById("spTitleCustom");
       if (!cust) return;
@@ -2890,6 +3018,7 @@
       spCard.innerHTML = store.cards.map(c => `<option value="${c.id}">${esc(c.name)}</option>`).join("");
       if (prev) spCard.value = prev;
       populateSpTitleOptions(spCard.value);
+      populateSpPoolOptions(spCard.value);
       const spDate = document.getElementById("spDate");
       if (!spDate.value || !spDate.value.startsWith(ui.ym)) {
         const today = localToday();
@@ -2908,8 +3037,41 @@
       if (!sbDate.value) sbDate.value = localToday();
       syncSbBenDefaults();
 
-      const capCards = store.cards.filter(c => c.monthly_cap > 0 || getCardCapSpend(c) > 0);
+      const capCards = store.cards.filter(c => getCardCapPools(c).length > 0 || getCardCapSpend(c) > 0);
       document.getElementById("spendCapsList").innerHTML = capCards.map(c => {
+        const pools = getCardCapPools(c);
+        if (pools.length && !pools[0].isLegacy) {
+          return `
+            <div style="margin-bottom:14px;padding:9px 11px;border-radius:12px;background:var(--surface-soft);border:1px solid var(--border);">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:7px;">
+                <b style="font-size:13.5px;">💳 ${esc(c.name)}</b>
+                <span class="badge badge-primary" style="font-size:10px;">${pools.length} 個獨立額度池</span>
+              </div>
+              ${pools.map((p, idx) => {
+                const win = getCycleWindow(p.cycle || c.cap_cycle || "monthly", c);
+                const used = getPoolCapSpend(c, p);
+                const cap = Number(p.cap) || 0;
+                const pct = cap > 0 ? Math.min(100, Math.round((used / cap) * 100)) : 0;
+                const cls = pct >= 100 ? "over" : pct >= 80 ? "warn" : "";
+                return `
+                  <div style="${idx > 0 ? "margin-top:9px;padding-top:9px;border-top:1px dashed var(--border);" : ""}">
+                    <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;font-size:12.5px;">
+                      <b>🎯 ${esc(p.name)}</b>
+                      <span style="font-weight:800;color:${pct >= 100 ? "var(--rose)" : "var(--ink)"};white-space:nowrap;">
+                        NT$ ${fmt(used)}${cap > 0 ? ` / ${fmt(cap)} (${pct}%)` : "（無上限）"}
+                      </span>
+                    </div>
+                    <div style="display:flex;gap:5px;flex-wrap:wrap;margin-top:3px;">
+                      <span class="badge badge-gold" style="font-size:10px;">${esc(win.shortBadge)}</span>
+                      ${p.min_tx > 0 ? `<span class="badge badge-primary" style="font-size:10px;">單筆滿 $${fmt(p.min_tx)}</span>` : ""}
+                      <span class="small-muted" style="align-self:center;font-size:11px;">${esc(win.label)}</span>
+                    </div>
+                    ${cap > 0 ? `<div class="prog-track"><div class="prog-fill ${cls}" style="width:${pct}%"></div></div>` : ""}
+                    <div class="small-muted" style="font-size:11px;">${cap > 0 ? (used >= cap ? "⚠️ 此場景額度已滿！" : `還可刷 NT$ ${fmt(cap - used)}`) : ""}${p.rate ? `${cap > 0 ? "｜" : ""}${esc(p.rate)}` : ""}</div>
+                  </div>`;
+              }).join("")}
+            </div>`;
+        }
         const win = getCycleWindow(c.cap_cycle || "monthly", c);
         const used = getCardCapSpend(c);
         const cap = Number(c.monthly_cap) || 0;
@@ -2943,6 +3105,9 @@
       }
       logsEl.innerHTML = shownLogs.map(l => {
         const c = cardById(l.card_id);
+        const lm = getMeta(l);
+        const cleanLogNote = plainNote(l.note);
+        const cardPools = getCardCapPools(c).filter(p => !p.isLegacy);
         if (editingLogId === l.id) {
           return `
             <div class="inline-edit">
@@ -2950,11 +3115,18 @@
                 <select id="elCard" class="sel">${store.cards.map(x => `<option value="${x.id}" ${l.card_id === x.id ? "selected" : ""}>${esc(x.name)}</option>`).join("")}</select>
                 <input id="elDate" class="inp" type="date" value="${esc(l.log_date)}" />
               </div>
+              ${l.log_type === "spend" && cardPools.length ? `
+                <div style="margin-bottom:6px;">
+                  <select id="elPool" class="sel">
+                    ${cardPools.map(p => `<option value="${esc(p.id)}" ${lm.pool_id === p.id ? "selected" : ""}>🎯 ${esc(p.name)}</option>`).join("")}
+                    <option value="__none__" ${!lm.pool_id ? "selected" : ""}>⚪ 不計入加碼額度池</option>
+                  </select>
+                </div>` : ""}
               <div class="form-2">
                 <input id="elTitle" class="inp" type="text" value="${esc(l.title)}" />
                 <input id="elAmt" class="inp" type="number" value="${l.amount}" />
               </div>
-              <input id="elNote" class="inp" type="text" value="${esc(l.note || "")}" placeholder="備註" />
+              <input id="elNote" class="inp" type="text" value="${esc(cleanLogNote)}" placeholder="備註" />
               <div class="row-btns">
                 <button type="button" class="primary-btn" style="flex:1;" data-log-save="${l.id}">💾 儲存</button>
                 <button type="button" class="ghost-btn" data-log-cancel>取消</button>
@@ -2965,8 +3137,11 @@
         return `
           <div class="log-row">
             <div style="min-width:0;flex:1;">
-              <div style="font-weight:700;font-size:13.5px;">${l.log_type === "spend" ? "💳" : "🎁"} ${esc(l.title)}</div>
-              <div class="small-muted">${esc(l.log_date)}・${esc(c.name)}${l.note ? "・" + esc(l.note) : ""}</div>
+              <div style="font-weight:700;font-size:13.5px;display:flex;align-items:center;gap:4px;flex-wrap:wrap;">
+                <span>${l.log_type === "spend" ? "💳" : "🎁"} ${esc(l.title)}</span>
+                ${lm.pool_name ? `<span class="badge badge-primary" style="font-size:9.5px;padding:1px 5px;">🎯 ${esc(lm.pool_name)}</span>` : ""}
+              </div>
+              <div class="small-muted">${esc(l.log_date)}・${esc(c.name)}${cleanLogNote ? "・" + esc(cleanLogNote) : ""}</div>
             </div>
             <div style="display:flex;align-items:center;gap:4px;flex-shrink:0;">
               <div style="text-align:right;">
@@ -2987,12 +3162,25 @@
           const item = store.logs.find(x => x.id === b.dataset.logSave);
           if (!item) return;
           const dt = document.getElementById("elDate").value || item.log_date;
+          const newCardId = document.getElementById("elCard").value;
+          const elPool = document.getElementById("elPool");
+          let nextNote = document.getElementById("elNote").value.trim();
+          if (elPool) {
+            const pid = elPool.value;
+            if (pid && pid !== "__none__") {
+              const pObj = getCardCapPools(newCardId).find(p => p.id === pid);
+              nextNote = joinMeta(nextNote, { pool_id: pid, pool_name: pObj ? pObj.name : "" });
+            }
+          } else {
+            const oldMeta = getMeta(item);
+            if (oldMeta.pool_id) nextNote = joinMeta(nextNote, oldMeta);
+          }
           await upsertLog(Object.assign({}, item, {
-            card_id: document.getElementById("elCard").value,
+            card_id: newCardId,
             log_date: dt, period_ym: dt.slice(0, 7),
             title: document.getElementById("elTitle").value.trim() || item.title,
             amount: Number(document.getElementById("elAmt").value) || 0,
-            note: document.getElementById("elNote").value.trim()
+            note: nextNote
           }));
           editingLogId = null; renderAll(); toast("已更新紀錄 ✓");
         });
@@ -3018,8 +3206,15 @@
         userNote = userNote ? `${fxTag}・${userNote}` : fxTag;
       }
       const dt = document.getElementById("spDate").value || `${ui.ym}-01`;
+      const cardId = document.getElementById("spCard").value;
+      const poolSel = document.getElementById("spPoolSel");
+      const poolWrap = document.getElementById("spPoolWrap");
+      if (poolWrap && poolWrap.style.display !== "none" && poolSel && poolSel.value && poolSel.value !== "__none__") {
+        const pObj = getCardCapPools(cardId).find(p => p.id === poolSel.value);
+        userNote = joinMeta(userNote, { pool_id: poolSel.value, pool_name: pObj ? pObj.name : "" });
+      }
       await upsertLog({
-        id: uuid(), card_id: document.getElementById("spCard").value, benefit_id: null,
+        id: uuid(), card_id: cardId, benefit_id: null,
         log_type: "spend", period_ym: dt.slice(0, 7), log_date: dt,
         amount: twdAmt, saved_value: 0, title, note: userNote
       });
@@ -3112,13 +3307,32 @@
             <span>📈 本期額度與年度回本</span>
             <span class="small-muted">${esc(capWin.label)}</span>
           </div>
-          ${cap > 0 ? `
-            <div style="display:flex;justify-content:space-between;font-size:12.5px;font-weight:800;">
-              <span style="color:${capUsed >= cap ? "var(--rose)" : "var(--emerald)"};">${capUsed >= cap ? "⚠️ 已封頂" : `還可刷 NT$ ${fmt(cap - capUsed)}`}</span>
-              <span>NT$ ${fmt(capUsed)} / ${fmt(cap)} (${capPct}%)</span>
-            </div>
-            <div class="prog-track"><div class="prog-fill ${capPct >= 100 ? "over" : capPct >= 80 ? "warn" : ""}" style="width:${capPct}%"></div></div>
-          ` : `<div class="small-muted">♾️ 無回饋上限・本期已刷 NT$ ${fmt(capUsed)}</div>`}
+          ${(() => {
+            const pools = getCardCapPools(c);
+            if (pools.length && !pools[0].isLegacy) {
+              return pools.map((p, idx) => {
+                const pw = getCycleWindow(p.cycle || c.cap_cycle || "monthly", c);
+                const pu = getPoolCapSpend(c, p);
+                const pp = p.cap > 0 ? Math.min(100, Math.round((pu / p.cap) * 100)) : 0;
+                return `
+                  <div style="${idx > 0 ? "margin-top:8px;padding-top:8px;border-top:1px dashed var(--border);" : ""}">
+                    <div style="display:flex;justify-content:space-between;font-size:12px;font-weight:800;">
+                      <span>🎯 ${esc(p.name)} <span class="small-muted">(${esc(pw.shortBadge)})</span></span>
+                      <span style="color:${pp >= 100 ? "var(--rose)" : "var(--ink)"};">NT$ ${fmt(pu)} / ${fmt(p.cap)} (${pp}%)</span>
+                    </div>
+                    ${p.cap > 0 ? `<div class="prog-track"><div class="prog-fill ${pp >= 100 ? "over" : pp >= 80 ? "warn" : ""}" style="width:${pp}%"></div></div>` : ""}
+                    <div class="small-muted" style="font-size:11px;">${p.cap > 0 ? `還可刷 NT$ ${fmt(Math.max(0, p.cap - pu))}` : ""}${p.min_tx > 0 ? `・單筆滿 $${fmt(p.min_tx)}` : ""}${p.rate ? `｜${esc(p.rate)}` : ""}</div>
+                  </div>`;
+              }).join("");
+            }
+            return cap > 0 ? `
+              <div style="display:flex;justify-content:space-between;font-size:12.5px;font-weight:800;">
+                <span style="color:${capUsed >= cap ? "var(--rose)" : "var(--emerald)"};">${capUsed >= cap ? "⚠️ 已封頂" : `還可刷 NT$ ${fmt(cap - capUsed)}`}</span>
+                <span>NT$ ${fmt(capUsed)} / ${fmt(cap)} (${capPct}%)</span>
+              </div>
+              <div class="prog-track"><div class="prog-fill ${capPct >= 100 ? "over" : capPct >= 80 ? "warn" : ""}" style="width:${capPct}%"></div></div>
+            ` : `<div class="small-muted">♾️ 無回饋上限・本期已刷 NT$ ${fmt(capUsed)}</div>`;
+          })()}
           ${c.annual_fee > 0 ? `<div class="small-muted" style="margin-top:4px;">🏆 年費 NT$${fmt(c.annual_fee)}｜今年福利＋估回饋 NT$${fmt(earned)}（回本 <b>${roiPct}%</b>）</div>` : ""}
         </div>
 
@@ -3401,6 +3615,35 @@
                 <div id="ecScenePicker" class="scene-picker"></div>
               </div>
               <input id="ecNote" class="inp" type="text" value="${esc(plainNote(c.note))}" placeholder="備註" style="margin-bottom:6px;" />
+              <details ${Array.isArray(cMeta.cap_pools) && cMeta.cap_pools.length ? "open" : ""} style="margin-bottom:8px;background:var(--primary-soft);border:1px solid color-mix(in srgb,var(--primary) 22%,transparent);padding:8px 10px;border-radius:10px;">
+                <summary style="font-size:12px;font-weight:800;color:var(--primary);cursor:pointer;">🎯 多場景子額度池（${Array.isArray(cMeta.cap_pools) ? cMeta.cap_pools.length : 0} 組・如實體消費／交通卡分開算）</summary>
+                <div style="margin-top:8px;">
+                  <div class="small-muted" style="font-size:11px;margin-bottom:6px;">若卡片不同場景有各自獨立回饋上限（例：富邦J卡 實體6% vs 交通卡10%），請在此建立子額度池；記帳與刷卡時即可指定扣抵！</div>
+                  <div id="ecPoolsBox">
+                    ${(Array.isArray(cMeta.cap_pools) ? cMeta.cap_pools : []).map((p, idx) => `
+                      <div class="ec-pool-row" data-pool-id="${esc(p.id || `pool_${idx}`)}" style="background:var(--surface);border:1px solid var(--border);border-radius:9px;padding:7px 8px;margin-bottom:6px;">
+                        <div class="form-2" style="margin-bottom:4px;">
+                          <div><label class="lbl">場景額度名稱 *</label><input class="inp ec-p-name" type="text" value="${esc(p.name || "")}" placeholder="例：日本實體 6%" /></div>
+                          <div><label class="lbl">刷卡上限 NT$ *</label><input class="inp ec-p-cap" type="number" value="${Number(p.cap) || 0}" placeholder="例：33333" /></div>
+                        </div>
+                        <div class="form-2" style="margin-bottom:4px;">
+                          <div>
+                            <label class="lbl">重置週期</label>
+                            <select class="sel ec-p-cycle">
+                              ${[["monthly","每月"],["billing","帳單期"],["quarterly","每季"],["yearly","每年"]].map(([k, v]) => `<option value="${k}" ${(p.cycle || "monthly") === k ? "selected" : ""}>${v}</option>`).join("")}
+                            </select>
+                          </div>
+                          <div><label class="lbl">單筆低消提醒 NT$ (0=無)</label><input class="inp ec-p-min" type="number" value="${Number(p.min_tx) || 0}" placeholder="例：1000" /></div>
+                        </div>
+                        <div style="display:flex;gap:5px;align-items:center;">
+                          <input class="inp ec-p-rate" type="text" value="${esc(p.rate || "")}" placeholder="回饋與登錄規則（例：加碼3% 上限$1,000/季・20日16:00登錄）" style="flex:1;" />
+                          <button type="button" class="mini-btn ec-p-del" style="color:var(--rose);">✕</button>
+                        </div>
+                      </div>`).join("")}
+                  </div>
+                  <button type="button" id="ecAddPoolBtn" class="mini-btn" style="background:var(--surface);color:var(--primary);font-weight:700;">➕ 新增子額度池</button>
+                </div>
+              </details>
               <details style="margin-bottom:8px;background:var(--surface-soft);padding:8px 10px;border-radius:10px;">
                 <summary style="font-size:12px;">📞 進階資訊（繳款日／客服電話／登錄網址／自扣帳戶）</summary>
                 <div style="margin-top:8px;">
@@ -3441,7 +3684,7 @@
               <div style="font-size:12.5px;opacity:0.95;">${esc(c.cap_rate || "")}</div>
               <div class="cc-chip-bar">
                 ${c.active_plan ? `<span class="badge badge-glass">✨ ${esc(c.active_plan)}</span>` : ""}
-                ${c.monthly_cap > 0 ? `<span class="badge badge-glass">${esc(capWin.shortBadge)}</span>` : ""}
+                ${Array.isArray(cMeta.cap_pools) && cMeta.cap_pools.length ? `<span class="badge badge-glass">🎯 ${cMeta.cap_pools.length}組子額度</span>` : (c.monthly_cap > 0 ? `<span class="badge badge-glass">${esc(capWin.shortBadge)}</span>` : "")}
                 ${normTags.slice(0, 6).map(t => `<span class="badge badge-glass">#${esc(shortTagLabel(t))}</span>`).join("")}
                 ${normTags.length > 6 ? `<span class="badge badge-glass">+${normTags.length - 6}</span>` : ""}
               </div>
@@ -3485,15 +3728,62 @@
       });
       box.querySelectorAll("[data-c-edit]").forEach(b => b.addEventListener("click", e => { e.stopPropagation(); editingCardId = b.dataset.cEdit; renderCardsDeck(); }));
       box.querySelectorAll("[data-c-cancel]").forEach(b => b.addEventListener("click", () => { editingCardId = null; renderCardsDeck(); }));
+      const ecAddPoolBtn = document.getElementById("ecAddPoolBtn");
+      if (ecAddPoolBtn) {
+        const bindPoolDel = () => {
+          document.querySelectorAll(".ec-p-del").forEach(btn => {
+            btn.onclick = () => { const r = btn.closest(".ec-pool-row"); if (r) r.remove(); };
+          });
+        };
+        bindPoolDel();
+        ecAddPoolBtn.addEventListener("click", () => {
+          const boxP = document.getElementById("ecPoolsBox");
+          const div = document.createElement("div");
+          div.className = "ec-pool-row";
+          div.dataset.poolId = `pool_${Date.now()}`;
+          div.style.cssText = "background:var(--surface);border:1px solid var(--border);border-radius:9px;padding:7px 8px;margin-bottom:6px;";
+          div.innerHTML = `
+            <div class="form-2" style="margin-bottom:4px;">
+              <div><label class="lbl">場景額度名稱 *</label><input class="inp ec-p-name" type="text" placeholder="例：日本交通卡 10%" /></div>
+              <div><label class="lbl">刷卡上限 NT$ *</label><input class="inp ec-p-cap" type="number" value="0" placeholder="例：2857" /></div>
+            </div>
+            <div class="form-2" style="margin-bottom:4px;">
+              <div><label class="lbl">重置週期</label><select class="sel ec-p-cycle"><option value="monthly">每月</option><option value="billing">帳單期</option><option value="quarterly">每季</option><option value="yearly">每年</option></select></div>
+              <div><label class="lbl">單筆低消提醒 NT$ (0=無)</label><input class="inp ec-p-min" type="number" value="0" /></div>
+            </div>
+            <div style="display:flex;gap:5px;align-items:center;">
+              <input class="inp ec-p-rate" type="text" placeholder="回饋與登錄規則" style="flex:1;" />
+              <button type="button" class="mini-btn ec-p-del" style="color:var(--rose);">✕</button>
+            </div>`;
+          boxP.appendChild(div);
+          bindPoolDel();
+        });
+      }
+
       box.querySelectorAll("[data-c-save]").forEach(b => {
         b.addEventListener("click", async () => {
           const item = store.cards.find(x => x.id === b.dataset.cSave);
           if (!item) return;
+          const capPools = [];
+          document.querySelectorAll(".ec-pool-row").forEach((row, idx) => {
+            const nm = (row.querySelector(".ec-p-name").value || "").trim();
+            const cp = Number(row.querySelector(".ec-p-cap").value) || 0;
+            if (!nm && cp <= 0) return;
+            capPools.push({
+              id: row.dataset.poolId || `pool_${idx}`,
+              name: nm || `額度池 ${idx + 1}`,
+              cap: cp,
+              cycle: row.querySelector(".ec-p-cycle").value || "monthly",
+              min_tx: Number(row.querySelector(".ec-p-min").value) || 0,
+              rate: (row.querySelector(".ec-p-rate").value || "").trim()
+            });
+          });
           const nextNote = joinMeta(document.getElementById("ecNote").value.trim(), {
             due_day: document.getElementById("ecDue").value ? Number(document.getElementById("ecDue").value) : "",
             hotline: document.getElementById("ecHotline").value.trim(),
             promo_url: document.getElementById("ecPromoUrl").value.trim(),
-            autopay: document.getElementById("ecAutopay").value.trim()
+            autopay: document.getElementById("ecAutopay").value.trim(),
+            cap_pools: capPools
           });
           await upsertCard(Object.assign({}, item, {
             name: document.getElementById("ecName").value.trim() || item.name,
@@ -3503,7 +3793,7 @@
             annual_fee: Number(document.getElementById("ecFee").value) || 0,
             statement_day: Math.max(1, Math.min(28, Number(document.getElementById("ecDay").value) || 15)),
             anniversary_md: document.getElementById("ecAnniv").value.trim(),
-            monthly_cap: Number(document.getElementById("ecCap").value) || 0,
+            monthly_cap: Number(document.getElementById("ecCap").value) || capPools.reduce((s, p) => s + (Number(p.cap) || 0), 0),
             cap_cycle: readCycleSpec("ecCapCycle", "ecCap"),
             active_plan: document.getElementById("ecPlan").value.trim(),
             cap_rate: document.getElementById("ecRate").value.trim(),
@@ -3839,6 +4129,7 @@
       setFx: (map) => { Object.assign(fxRates, map); saveFx(); },
       getTravelUrl: () => travelHubUrl,
       upsertLog, deleteLog, SCENE_TREE,
+      getCardCapPools, getPoolCapSpend, getCycleWindow, joinMeta, plainNote, getMeta,
       expandTags: (arr) => Array.from(normalizeCardTags(arr)),
       esc, fmt, uuid, localToday, localYm, toast, renderAll, switchTab, setWalletSub
     };
@@ -3896,6 +4187,6 @@
     boot();
   })();
   </script>
-  <script src="./wealth.js?v=37"></script>
+  <script src="./wealth.js?v=39"></script>
 </body>
 </html>

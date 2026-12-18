@@ -8292,6 +8292,7 @@
     syncCardCap: false,
     cardId: "",
     cardChannel: "",
+    cardPoolId: "",
     viewScope: "month",     // month | year | all
     viewYm: "",
     viewYear: "",
@@ -10059,7 +10060,16 @@
             </div>`}
 
           <!-- Optional Credit Card Spending Cap Sync Strip (appears cleanly for Expense) -->
-          ${bkState.mode === "expense" && cards.length ? `
+          ${bkState.mode === "expense" && cards.length ? (() => {
+            const selCardPools = (selCard && CV.getCardCapPools) ? CV.getCardCapPools(selCard).filter(p => !p.isLegacy) : [];
+            if (selCardPools.length && bkState.cardPoolId !== "__none__" && !selCardPools.some(p => p.id === bkState.cardPoolId)) {
+              const transitHint = activeCat.id === "transit" || /交通|suica|pasmo|icoca/i.test(`${activeCat.name} ${bkState.note || ""}`);
+              const hit = transitHint ? selCardPools.find(p => /交通|suica|pasmo|icoca/i.test(p.name)) : null;
+              bkState.cardPoolId = (hit || selCardPools[0]).id;
+            }
+            const curPool = selCardPools.find(p => p.id === bkState.cardPoolId) || null;
+            const showMinWarn = Boolean(curPool && curPool.min_tx > 0 && twdPreview > 0 && twdPreview < curPool.min_tx);
+            return `
             <div style="padding:8px 2px;border-bottom:1px solid var(--border);">
               <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
                 <span style="font-size:12.5px;font-weight:700;color:var(--primary);">💳 同步計入信用卡額度追蹤</span>
@@ -10075,8 +10085,22 @@
                     ${cardBestSubs.length ? `<optgroup label="⭐ 此卡適用通路">${cardBestSubs.map(s => `<option value="${CV.esc(s)}" ${defaultChVal === s ? "selected" : ""}>${CV.esc(s)}</option>`).join("")}</optgroup>` : ""}
                     ${sceneGroups.map(g => `<optgroup label="${CV.esc(g.label)}">${g.subs.map(s => `<option value="${CV.esc(s)}" ${defaultChVal === s ? "selected" : ""}>${CV.esc(s)}</option>`).join("")}</optgroup>`).join("")}
                   </select>
-                </div>` : ""}
-            </div>` : ""}
+                </div>
+                ${selCardPools.length ? `
+                  <div style="margin-top:6px;">
+                    <select id="bkCardPoolSel" class="sel" style="font-size:12px;padding:6px 8px;">
+                      ${selCardPools.map(p => {
+                        const used = CV.getPoolCapSpend ? CV.getPoolCapSpend(selCard, p) : 0;
+                        const rem = Math.max(0, p.cap - used);
+                        const minTxt = p.min_tx > 0 ? `・單筆滿$${CV.fmt(p.min_tx)}` : "";
+                        return `<option value="${CV.esc(p.id)}" ${bkState.cardPoolId === p.id ? "selected" : ""}>🎯 ${CV.esc(p.name)}（剩 NT$${CV.fmt(rem)}${minTxt}）</option>`;
+                      }).join("")}
+                      <option value="__none__" ${bkState.cardPoolId === "__none__" ? "selected" : ""}>⚪ 一般消費（不佔加碼額度池）</option>
+                    </select>
+                    ${showMinWarn ? `<div style="margin-top:4px;font-size:11px;color:var(--rose);font-weight:700;">⚠️ 「${CV.esc(curPool.name)}」需單筆滿 NT$${CV.fmt(curPool.min_tx)}（目前約 NT$${CV.fmt(twdPreview)}）</div>` : ""}
+                  </div>` : ""}` : ""}
+            </div>`;
+          })() : ""}
 
           <!-- Row 4: Member -->
           <div class="bk-ios-row" id="bkMemRow">
@@ -10651,9 +10675,11 @@
       const scChk = document.getElementById("bkSyncCcChk");
       if (scChk) scChk.addEventListener("change", e => { bkState.syncCardCap = e.target.checked; renderBookkeeping(); });
       const cSel = document.getElementById("bkCardSel");
-      if (cSel) cSel.addEventListener("change", e => { bkState.cardId = e.target.value; bkState.cardChannel = ""; renderBookkeeping(); });
+      if (cSel) cSel.addEventListener("change", e => { bkState.cardId = e.target.value; bkState.cardChannel = ""; bkState.cardPoolId = ""; renderBookkeeping(); });
       const chSel = document.getElementById("bkCardChSel");
       if (chSel) chSel.addEventListener("change", e => { bkState.cardChannel = e.target.value; });
+      const cpSel = document.getElementById("bkCardPoolSel");
+      if (cpSel) cpSel.addEventListener("change", e => { bkState.cardPoolId = e.target.value; renderBookkeeping(); });
 
       const tagInp = document.getElementById("bkTagInp");
       if (tagInp) tagInp.addEventListener("input", e => { bkState.tag = e.target.value; });
@@ -10747,9 +10773,19 @@
 
         const pnlKey = activeCat.pnlKey;
         let ccLogId = "";
+        let ccPoolId = "";
+        let ccPoolName = "";
         if (bkState.mode === "expense" && bkState.syncCardCap && bkState.cardId && CV.upsertLog) {
           ccLogId = CV.uuid();
           const chTitle = (document.getElementById("bkCardChSel") && document.getElementById("bkCardChSel").value) || `${activeCat.icon} ${activeCat.name}`;
+          const poolSelEl = document.getElementById("bkCardPoolSel");
+          let ccNote = `[記帳] ${bkState.member}${fullNote ? "・" + fullNote : ""}`;
+          if (poolSelEl && poolSelEl.value && poolSelEl.value !== "__none__") {
+            ccPoolId = poolSelEl.value;
+            const pObj = (CV.getCardCapPools && selCard) ? CV.getCardCapPools(selCard).find(p => p.id === ccPoolId) : null;
+            ccPoolName = pObj ? pObj.name : "";
+            if (CV.joinMeta) ccNote = CV.joinMeta(ccNote, { pool_id: ccPoolId, pool_name: ccPoolName });
+          }
           await CV.upsertLog({
             id: ccLogId,
             card_id: bkState.cardId,
@@ -10760,7 +10796,7 @@
             amount: amtTwd,
             saved_value: 0,
             title: chTitle,
-            note: `[記帳] ${bkState.member}${fullNote ? "・" + fullNote : ""}`
+            note: ccNote
           });
         }
 
@@ -10782,6 +10818,7 @@
             member: bkState.member, account_id: activeAcct.id, account_name: activeAcct.name,
             tag: tagTxt, photos: bkState.photos.slice(0, 3),
             card_id: ccLogId ? bkState.cardId : "", cc_log_id: ccLogId,
+            card_pool_id: ccPoolId, card_pool_name: ccPoolName,
             orig_ccy: ccy, orig_amt: rawAmt, fx_rate: fxUsed
           }
         });
