@@ -324,8 +324,9 @@
     const calcPremium = side === "sell"
       ? Number(((100 * sellPrice - feePer) * contracts).toFixed(2))
       : Number(((-100 * buyPrice - feePer) * contracts).toFixed(2));
-    const premium = (params.premiumOverride !== null && params.premiumOverride !== undefined && params.premiumOverride !== "")
-      ? Number(Number(params.premiumOverride).toFixed(2))
+    const rawPremOv = params.premiumOverride !== undefined ? params.premiumOverride : params.premOverride;
+    const premium = (rawPremOv !== null && rawPremOv !== undefined && rawPremOv !== "")
+      ? Number(Number(rawPremOv).toFixed(2))
       : calcPremium;
 
     let openVal = 0;
@@ -2722,6 +2723,7 @@
                             <span>${CV.esc(tx.symbol)}</span>
                             <span class="badge ${oi.side === "sell" ? "badge-gold" : "badge-primary"}" style="font-size:10px;padding:1px 6px;">${oi.side} ${oi.optType}${oi.strike ? ` $${oi.strike}` : ""}</span>
                             <span class="badge badge-emerald" style="font-size:9.5px;padding:1px 5px;">${tx.shares} 口</span>
+                            ${tx.meta && tx.meta.rolled_from ? `<span class="badge badge-primary" style="font-size:9.5px;padding:1px 5px;">🔄 轉倉#${tx.meta.roll_count || 1}</span>` : ""}
                             ${tx.meta && tx.meta.manual_price ? `<span class="badge badge-gold" style="font-size:9.5px;padding:1px 5px;">🔒 手動價</span>` : (tx.meta && tx.meta.quote_source ? `<span class="badge badge-primary" style="font-size:9.5px;padding:1px 5px;">📈 ${tx.meta.quote_source === "cboe_delayed" ? "Cboe延遲" : "Yahoo"}</span>` : "")}
                           </div>
                           <div class="small-muted">開倉 ${CV.esc(tx.tx_date)}${oi.expDate ? `・到期 ${CV.esc(oi.expDate)}` : ""}${underPx > 0 ? `・標的現價 $${CV.fmt(underPx)}` : ""}${tx.meta && (tx.meta.quote_bid > 0 || tx.meta.quote_ask > 0) ? `・Bid ${tx.meta.quote_bid}/Ask ${tx.meta.quote_ask}` : ""}・${CV.esc(tx.broker || "嘉信")}</div>
@@ -2734,6 +2736,7 @@
                           <div class="small-muted">≈ NT$ ${CV.fmt(m.pnlTwd)}</div>
                         </div>
                         <div style="display:flex;align-items:center;gap:2px;flex-shrink:0;">
+                          <button type="button" class="mini-btn" data-opt-roll="${tx.id}" style="padding:2px 6px;font-size:10.5px;color:var(--primary);" title="轉倉 Roll Position">🔄</button>
                           <button type="button" class="del-btn" data-tx-clone="${tx.id}" title="一鍵複製新增">📋</button>
                           <button type="button" class="del-btn" data-tx-edit="${tx.id}" title="編輯／平倉">✏️</button>
                         </div>
@@ -3342,11 +3345,13 @@
                   <div style="font-weight:700;font-size:13px;display:flex;align-items:center;gap:4px;flex-wrap:wrap;">
                     <span>${TX_LABELS[tx.tx_type] || "📝"} ${CV.esc(tx.name || tx.symbol)}</span>
                     ${stBadge}
+                    ${tx.tx_type === "option" && tx.meta && tx.meta.rolled_to ? `<span class="badge" style="background:var(--primary-soft);color:var(--primary);font-size:9.5px;padding:1px 5px;">🔄 已轉倉</span>` : ""}
+                    ${tx.tx_type === "option" && tx.meta && tx.meta.rolled_from ? `<span class="badge badge-primary" style="font-size:9.5px;padding:1px 5px;">🔄 轉倉#${tx.meta.roll_count || 1}</span>` : ""}
                     ${isThirdPartyTx(tx) ? `<span class="badge badge-gold" style="font-size:9.5px;padding:1px 5px;">🏷️ 代買不計入</span>` : ""}
                   </div>
                   <div class="small-muted">
                     ${tx.tx_type === "option" && m.optInfo
-                      ? `${CV.esc(tx.tx_date)}${tx.sell_date ? ` → ${CV.esc(tx.sell_date)}${m.optInfo.expired ? " (到期結算)" : " (平倉)"}` : (m.optInfo.expDate ? `・到期 ${CV.esc(m.optInfo.expDate)}` : ` → 持有 ${m.days} 天`)}・${tx.shares}口・賣$${m.optInfo.sellPrice}／買$${m.optInfo.buyPrice}・${CV.esc(tx.broker)}`
+                      ? `${CV.esc(tx.tx_date)}${tx.sell_date ? ` → ${CV.esc(tx.sell_date)}${tx.meta && tx.meta.rolled_to ? " (轉倉平倉)" : (m.optInfo.expired ? " (到期結算)" : " (平倉)")}` : (m.optInfo.expDate ? `・到期 ${CV.esc(m.optInfo.expDate)}` : ` → 持有 ${m.days} 天`)}・${tx.shares}口・賣$${m.optInfo.sellPrice}／買$${m.optInfo.buyPrice}・${CV.esc(tx.broker)}`
                       : `${CV.esc(tx.tx_date)}${tx.sell_date && tx.tx_type !== "cashflow" ? " → " + CV.esc(tx.sell_date) : (m.open ? ` → 持有 ${m.days} 天` : "")}・${CV.esc(tx.broker)}${!["twd_cd", "fx_cd", "insurance", "cashflow"].includes(tx.tx_type) ? `・${tx.shares} × ${tx.currency} ${tx.price}` : ""}`}
                   </div>
                   ${tx.tx_type === "option" && m.optInfo ? `<div style="font-size:10.5px;color:var(--primary);font-weight:700;">💰 權利金 ${m.optInfo.premium >= 0 ? "+" : ""}$${CV.fmt(m.optInfo.premium)}・${m.open ? `未平倉價值 ${m.optInfo.openVal >= 0 ? "+" : ""}$${CV.fmt(m.optInfo.openVal)}` : `平倉價值 ${m.optInfo.closeVal >= 0 ? "+" : ""}$${CV.fmt(m.optInfo.closeVal)}`}</div>` : ""}
@@ -3370,7 +3375,8 @@
                 </div>
                 <div style="display:flex;align-items:center;gap:2px;flex-shrink:0;">
                   ${tx.tx_type === "bond" && m.open ? `<button type="button" class="mini-btn" data-bond-cpn="${tx.id}" style="padding:2px 6px;font-size:10.5px;color:var(--gold);">💵+息</button>` : ""}
-                  ${m.open && Number(tx.shares) > 0 && !["twd_cd", "fx_cd", "insurance"].includes(tx.tx_type) ? `<button type="button" class="mini-btn" data-tx-partial="${tx.id}" style="padding:2px 6px;font-size:10.5px;color:var(--primary);" title="部分平倉拆單">✂️</button>` : ""}
+                  ${m.open && tx.tx_type === "option" ? `<button type="button" class="mini-btn" data-opt-roll="${tx.id}" style="padding:2px 6px;font-size:10.5px;color:var(--primary);" title="轉倉 Roll Position">🔄</button>` : ""}
+                  ${m.open && Number(tx.shares) > 0 && !["twd_cd", "fx_cd", "insurance", "option"].includes(tx.tx_type) ? `<button type="button" class="mini-btn" data-tx-partial="${tx.id}" style="padding:2px 6px;font-size:10.5px;color:var(--primary);" title="部分平倉拆單">✂️</button>` : ""}
                   <button type="button" class="del-btn" data-tx-clone="${tx.id}" title="一鍵複製新增">📋</button>
                   <button type="button" class="del-btn" data-tx-edit="${tx.id}" title="編輯">✏️</button>
                 </div>
@@ -3467,6 +3473,10 @@
     mount.querySelectorAll("[data-tx-partial]").forEach(b => b.addEventListener("click", () => {
       const tx = W.transactions.find(x => x.id === b.dataset.txPartial);
       if (tx) openPartialCloseModal(tx);
+    }));
+    mount.querySelectorAll("[data-opt-roll]").forEach(b => b.addEventListener("click", () => {
+      const tx = W.transactions.find(x => x.id === b.dataset.optRoll);
+      if (tx) openRollOptionModal(tx);
     }));
     mount.querySelectorAll("[data-batch-div]").forEach(b => b.addEventListener("click", () => {
       openBatchDivModal(b.dataset.batchDiv);
@@ -5787,7 +5797,12 @@
 
   function cloneTxForPrefill(tx) {
     const cleanMeta = Object.assign({}, tx.meta || {});
-    delete cleanMeta.coupon_logs;
+    [
+      "coupon_logs", "rolled_from", "rolled_to", "rolled_date",
+      "rolled_from_label", "rolled_to_label", "rolled_from_pnl",
+      "roll_chain_pnl", "roll_count", "net_roll_cash",
+      "quote_source", "quote_bid", "quote_ask", "quote_occ", "quote_updated_at"
+    ].forEach(k => delete cleanMeta[k]);
     return {
       tx_type: tx.tx_type,
       tx_date: CV.localToday(),
@@ -5805,6 +5820,352 @@
       note: tx.note || "",
       meta: cleanMeta
     };
+  }
+
+  function calcRollExpDate(baseYmd, mode) {
+    const ref = (baseYmd && baseYmd.length >= 10) ? baseYmd.slice(0, 10) : CV.localToday();
+    const [y, m, d] = ref.split("-").map(Number);
+    if (!y || !m || !d) return CV.localToday();
+    const fmtUtc = (dt) => `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, "0")}-${String(dt.getUTCDate()).padStart(2, "0")}`;
+    if (mode === "+1w" || mode === "+2w" || mode === "+4w") {
+      const addDays = mode === "+1w" ? 7 : (mode === "+2w" ? 14 : 28);
+      return fmtUtc(new Date(Date.UTC(y, m - 1, d + addDays)));
+    }
+    if (mode === "next_3fri") {
+      const ny = m === 12 ? y + 1 : y;
+      const nm = m === 12 ? 1 : m + 1;
+      const firstDow = new Date(Date.UTC(ny, nm - 1, 1)).getUTCDay();
+      const thirdFri = 1 + ((5 - firstDow + 7) % 7) + 14;
+      return `${ny}-${String(nm).padStart(2, "0")}-${String(thirdFri).padStart(2, "0")}`;
+    }
+    return ref;
+  }
+
+  // ---- Option Roll Position Modal (Close Old Leg + Open New Leg + Live P&L / Net Credit Preview) ----
+  function openRollOptionModal(tx, prefill = {}) {
+    if (!tx || tx.tx_type !== "option") return;
+    const m = tx.meta || {};
+    const sym = String(tx.symbol || "").trim().toUpperCase();
+    const oldSide = m.side || (/\bbuy\b/i.test(tx.name || "") ? "buy" : "sell");
+    const oldOptType = m.opt_type || (/\bput\b/i.test(tx.name || "") ? "put" : "call");
+    const oldStrike = Number(m.strike) || 0;
+    const oldExp = m.exp_date || "";
+    const oldContracts = Math.max(0, Number(tx.shares) || 1);
+    const oldBuyPx = m.buy_price !== undefined ? Number(m.buy_price) : (Number(tx.price) || 0);
+    const oldSellPx = m.sell_price !== undefined ? Number(m.sell_price) : (Number(tx.sell_price) || 0);
+    const oldOpenPx = oldSide === "sell" ? oldSellPx : oldBuyPx;
+    const initClosePx = prefill.closePx !== undefined ? Number(prefill.closePx) : (oldSide === "sell" ? oldBuyPx : oldSellPx);
+    const initFeeDisc = prefill.feeDiscount !== undefined ? Number(prefill.feeDiscount) : (Number(m.fee_discount) || 0);
+    const oldPremStored = (prefill.premiumOverride !== undefined && prefill.premiumOverride !== null)
+      ? Number(prefill.premiumOverride)
+      : ((m.premium !== undefined && m.premium !== null) ? Number(m.premium) : (Number(tx.amount) || null));
+    const initRollDate = prefill.rollDate || CV.localToday();
+    const expBase = (oldExp && oldExp >= initRollDate) ? oldExp : initRollDate;
+    const initNewExp = calcRollExpDate(expBase, "next_3fri");
+    const priorChainPnl = Number(m.roll_chain_pnl) || 0;
+    const priorRollCount = Number(m.roll_count) || 0;
+    const oldInitOm = calcOptionMetrics({
+      side: oldSide, optType: oldOptType, contracts: oldContracts,
+      buyPrice: oldBuyPx, sellPrice: oldSellPx, feeDiscount: initFeeDisc,
+      isOpen: true, expired: false, premiumOverride: oldPremStored
+    });
+
+    document.getElementById("waTitle").textContent = `🔄 選擇權轉倉 (Roll)：${sym} ${oldSide} ${oldOptType}${oldStrike ? ` $${oldStrike}` : ""}`;
+    document.getElementById("waBody").innerHTML = `
+      <div style="background:var(--surface-soft);border:1px solid var(--border);border-radius:10px;padding:9px 11px;font-size:12px;margin-bottom:9px;line-height:1.55;">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">
+          <b>📌 原持有部位：${CV.esc(sym)} ${oldSide} ${oldOptType}${oldStrike ? ` $${oldStrike}` : ""}（${oldContracts} 口）</b>
+          <button type="button" id="roBackEditBtn" class="mini-btn" style="padding:1px 7px;font-size:10.5px;">← 返回編輯</button>
+        </div>
+        <div class="small-muted" style="margin-top:2px;">
+          開倉 ${CV.esc(tx.tx_date)}${oldExp ? `・原到期 ${CV.esc(oldExp)}` : ""}・原開倉價 $${oldOpenPx}・原權利金 <b style="color:var(--ink);">${oldInitOm.premium >= 0 ? "+" : ""}USD ${CV.fmt(oldInitOm.premium)}</b>・${CV.esc(tx.broker || "嘉信")}
+        </div>
+        ${priorRollCount > 0 ? `<div style="font-size:11px;color:var(--primary);font-weight:700;margin-top:2px;">🔄 此部位已歷經 ${priorRollCount} 次轉倉・前期累計已實現損益 ${priorChainPnl >= 0 ? "+" : ""}USD ${CV.fmt(priorChainPnl)}</div>` : ""}
+      </div>
+
+      <div style="font-size:12px;font-weight:800;color:var(--rose);margin-bottom:6px;">① 🏁 平倉舊部位（Close Old Position）</div>
+      <div class="form-2">
+        <div><label class="lbl">轉倉／平倉日期 *</label><input id="roDate" class="inp" type="date" value="${CV.esc(initRollDate)}" /></div>
+        <div>
+          <label class="lbl">${oldSide === "sell" ? "舊部位平倉買回價 BTC (USD) *" : "舊部位平倉賣出價 STC (USD) *"}</label>
+          <input id="roClosePx" class="inp" type="number" step="any" min="0" value="${initClosePx}" placeholder="例：2.35" />
+        </div>
+      </div>
+      <div class="form-2" style="align-items:center;">
+        <div><label class="lbl">舊部位平倉手續費折扣（USD/口）</label><input id="roOldFeeDisc" class="inp" type="number" step="0.01" value="${initFeeDisc}" /></div>
+        <div style="padding-top:14px;">
+          <label style="font-size:11.5px;display:inline-flex;align-items:center;gap:5px;cursor:pointer;font-weight:700;">
+            <input type="checkbox" id="roOldExpChk" /> 到期歸零結算（免舊部位平倉費）
+          </label>
+        </div>
+      </div>
+
+      <div style="font-size:12px;font-weight:800;color:var(--emerald);margin:8px 0 6px;padding-top:8px;border-top:1px dashed var(--border);">② ⚡ 開倉新部位（Open New Position）</div>
+      <div style="margin-bottom:8px;">
+        <label class="lbl" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:4px;">
+          <span>新到期日 (New Exp) *</span>
+          <span style="display:inline-flex;gap:3px;flex-wrap:wrap;">
+            <button type="button" class="mini-btn" data-ro-exp="+1w" style="padding:0 5px;font-size:10px;color:var(--primary);">+1週</button>
+            <button type="button" class="mini-btn" data-ro-exp="+2w" style="padding:0 5px;font-size:10px;color:var(--primary);">+2週</button>
+            <button type="button" class="mini-btn" data-ro-exp="+4w" style="padding:0 5px;font-size:10px;color:var(--primary);">+4週</button>
+            <button type="button" class="mini-btn" data-ro-exp="next_3fri" style="padding:0 5px;font-size:10px;color:var(--primary);">下月第3週五</button>
+          </span>
+        </label>
+        <input id="roNewExp" class="inp" type="date" value="${CV.esc(initNewExp)}" />
+      </div>
+      <div class="form-2">
+        <div><label class="lbl">新履約價 Strike (USD)</label><input id="roNewStrike" class="inp" type="number" step="any" value="${oldStrike || ""}" placeholder="例：${oldStrike || 500}" /></div>
+        <div><label class="lbl" id="roNewOpenPxLbl">${oldSide === "sell" ? "新賣出開倉價 STO (USD) *" : "新買入開倉價 BTO (USD) *"}</label><input id="roNewOpenPx" class="inp" type="number" step="any" min="0" value="" placeholder="請輸入新開倉價" /></div>
+      </div>
+      <div class="form-2">
+        <div>
+          <label class="lbl">新部位方向 (Side)</label>
+          <select id="roNewSide" class="sel">
+            <option value="sell" ${oldSide === "sell" ? "selected" : ""}>🔴 sell（賣出・收權利金）</option>
+            <option value="buy" ${oldSide === "buy" ? "selected" : ""}>🟢 buy（買入・付權利金）</option>
+          </select>
+        </div>
+        <div>
+          <label class="lbl">Put / Call</label>
+          <select id="roNewType" class="sel">
+            <option value="call" ${oldOptType === "call" ? "selected" : ""}>📈 call（買權）</option>
+            <option value="put" ${oldOptType === "put" ? "selected" : ""}>📉 put（賣權）</option>
+          </select>
+        </div>
+      </div>
+      <div class="form-2">
+        <div><label class="lbl">新部位口數（1口＝100股）</label><input id="roNewContracts" class="inp" type="number" step="any" min="0.01" value="${oldContracts}" /></div>
+        <div><label class="lbl">新部位手續費折扣（USD/口）</label><input id="roNewFeeDisc" class="inp" type="number" step="0.01" value="${initFeeDisc}" /></div>
+      </div>
+      <div style="margin-bottom:8px;">
+        <label class="lbl">新部位備註（選填・留空自動帶入轉倉摘要）</label>
+        <input id="roNote" class="inp" type="text" placeholder="例：Roll out & down 收取額外時間價值" />
+      </div>
+      <label style="font-size:11.5px;display:inline-flex;align-items:center;gap:5px;margin-bottom:9px;cursor:pointer;font-weight:700;">
+        <input type="checkbox" id="roInitMktChk" checked /> 新部位初始市價帶入開倉價（未抓即時報價前避免高估未實現損益）
+      </label>
+
+      <div id="roSummaryBox" style="background:var(--primary-soft);border:1px solid color-mix(in srgb,var(--primary) 25%,transparent);border-radius:10px;padding:10px 11px;margin-bottom:10px;font-size:12px;line-height:1.58;"></div>
+
+      <div class="row-btns">
+        <button id="roCommitBtn" type="button" class="primary-btn" style="flex:1;">🔄 確認轉倉（平倉舊部位＋開倉新部位）</button>
+      </div>`;
+
+    function readRollState() {
+      const rollDate = document.getElementById("roDate").value || CV.localToday();
+      const oldExpired = document.getElementById("roOldExpChk").checked;
+      const closePx = oldExpired ? 0 : (parseFloat(document.getElementById("roClosePx").value) || 0);
+      const oldFeeDisc = parseFloat(document.getElementById("roOldFeeDisc").value) || 0;
+      const newExp = document.getElementById("roNewExp").value || "";
+      const newStrike = parseFloat(document.getElementById("roNewStrike").value) || 0;
+      const newOpenPx = parseFloat(document.getElementById("roNewOpenPx").value) || 0;
+      const newSide = document.getElementById("roNewSide").value;
+      const newOptType = document.getElementById("roNewType").value;
+      const newContracts = parseFloat(document.getElementById("roNewContracts").value) || 0;
+      const newFeeDisc = parseFloat(document.getElementById("roNewFeeDisc").value) || 0;
+      const initMktAsOpen = document.getElementById("roInitMktChk").checked;
+      const customNote = document.getElementById("roNote").value.trim();
+
+      const oldCloseBuyPx = oldSide === "sell" ? closePx : oldBuyPx;
+      const oldCloseSellPx = oldSide === "buy" ? closePx : oldSellPx;
+      const oldOm = calcOptionMetrics({
+        side: oldSide, optType: oldOptType, contracts: oldContracts,
+        buyPrice: oldCloseBuyPx, sellPrice: oldCloseSellPx, feeDiscount: oldFeeDisc,
+        isOpen: false, expired: oldExpired, premiumOverride: oldPremStored
+      });
+
+      const newBuyPx = newSide === "buy" ? newOpenPx : (initMktAsOpen ? newOpenPx : 0);
+      const newSellPx = newSide === "sell" ? newOpenPx : (initMktAsOpen ? newOpenPx : 0);
+      const newOm = calcOptionMetrics({
+        side: newSide, optType: newOptType, contracts: newContracts,
+        buyPrice: newBuyPx, sellPrice: newSellPx, feeDiscount: newFeeDisc,
+        isOpen: true, expired: false
+      });
+
+      const oldCloseFee = oldExpired ? 0 : Number((oldOm.feePer * oldContracts).toFixed(2));
+      const newOpenFee = Number((newOm.feePer * newContracts).toFixed(2));
+      const totalRollFees = Number((oldCloseFee + newOpenFee).toFixed(2));
+      const netRollCash = Number((oldOm.closeVal + newOm.premium).toFixed(2));
+      const combinedIfExpireZero = Number((oldOm.pnl + newOm.premium).toFixed(2));
+      const chainRealizedAfter = Number((priorChainPnl + oldOm.pnl).toFixed(2));
+      const perShareNet = (newSide === oldSide && newContracts === oldContracts && newOpenPx > 0)
+        ? Number((oldSide === "sell" ? (newOpenPx - closePx) : (closePx - newOpenPx)).toFixed(4))
+        : null;
+
+      return {
+        rollDate, oldExpired, closePx, oldFeeDisc, newExp, newStrike, newOpenPx,
+        newSide, newOptType, newContracts, newFeeDisc, initMktAsOpen, customNote,
+        oldCloseBuyPx, oldCloseSellPx, oldOm, newBuyPx, newSellPx, newOm,
+        oldCloseFee, newOpenFee, totalRollFees, netRollCash, combinedIfExpireZero,
+        chainRealizedAfter, perShareNet
+      };
+    }
+
+    function refreshRollPreview() {
+      const s = readRollState();
+      const openLbl = document.getElementById("roNewOpenPxLbl");
+      if (openLbl) openLbl.textContent = s.newSide === "sell" ? "新賣出開倉價 STO (USD) *" : "新買入開倉價 BTO (USD) *";
+      const fx = fxRate("USD");
+      const oldRet = Math.abs(s.oldOm.premium) > 0 ? s.oldOm.pnl / Math.abs(s.oldOm.premium) : null;
+      const netTag = s.netRollCash >= 0 ? "Net Credit 淨收入" : "Net Debit 淨支出";
+      const netColor = s.netRollCash >= 0 ? "var(--emerald)" : "var(--rose)";
+      const box = document.getElementById("roSummaryBox");
+      if (!box) return;
+      box.innerHTML = `
+        <div style="font-weight:800;margin-bottom:4px;color:var(--ink);">📊 轉倉損益與現金流試算</div>
+        <div style="display:flex;justify-content:space-between;gap:8px;">
+          <span>🏁 舊部位平倉價值（${s.oldExpired ? "到期免費" : `含費 $${s.oldCloseFee.toFixed(2)}`}）</span>
+          <b style="color:${s.oldOm.closeVal >= 0 ? "var(--emerald)" : "var(--rose)"};">${s.oldOm.closeVal >= 0 ? "+" : ""}USD ${CV.fmt(s.oldOm.closeVal)}</b>
+        </div>
+        <div style="display:flex;justify-content:space-between;gap:8px;">
+          <span><b>📈 舊部位已實現損益${oldRet !== null ? ` (${fmtPct(oldRet, 1)})` : ""}</b></span>
+          <b style="color:${s.oldOm.pnl >= 0 ? "var(--emerald)" : "var(--rose)"};">${s.oldOm.pnl >= 0 ? "+" : ""}USD ${CV.fmt(s.oldOm.pnl)} <small style="font-weight:600;opacity:0.85;">(≈NT$${CV.fmt(s.oldOm.pnl * fx)})</small></b>
+        </div>
+        <div style="display:flex;justify-content:space-between;gap:8px;margin-top:4px;padding-top:4px;border-top:1px dashed var(--border);">
+          <span>⚡ 新部位開倉權利金（含費 $${s.newOpenFee.toFixed(2)}）</span>
+          <b style="color:${s.newOm.premium >= 0 ? "var(--emerald)" : "var(--rose)"};">${s.newOpenPx > 0 ? `${s.newOm.premium >= 0 ? "+" : ""}USD ${CV.fmt(s.newOm.premium)}` : "待填新開倉價"}</b>
+        </div>
+        <div style="display:flex;justify-content:space-between;gap:8px;margin-top:4px;padding-top:4px;border-top:1px dashed var(--border);font-size:13px;">
+          <span><b>💱 本次轉倉淨現金流（${netTag}）</b></span>
+          <b style="color:${netColor};">${s.newOpenPx > 0 ? `${s.netRollCash >= 0 ? "+" : ""}USD ${CV.fmt(s.netRollCash)}` : "—"}</b>
+        </div>
+        ${s.newOpenPx > 0 ? `
+          <div class="small-muted" style="display:flex;justify-content:space-between;gap:8px;font-size:11px;">
+            <span>${s.perShareNet !== null ? `每股淨價差 ${s.perShareNet >= 0 ? "+" : ""}$${s.perShareNet}・` : ""}雙邊手續費合計 $${s.totalRollFees.toFixed(2)}</span>
+            <span>≈ NT$ ${CV.fmt(s.netRollCash * fx)}</span>
+          </div>
+          <div style="display:flex;justify-content:space-between;gap:8px;margin-top:4px;padding-top:4px;border-top:1px dashed var(--border);">
+            <span>🎯 舊平倉損益 ＋ 新權利金${s.newSide === "sell" ? "（若新單到期歸零）" : ""}</span>
+            <b style="color:${s.combinedIfExpireZero >= 0 ? "var(--emerald)" : "var(--rose)"};">${s.combinedIfExpireZero >= 0 ? "+" : ""}USD ${CV.fmt(s.combinedIfExpireZero)} <small style="font-weight:600;opacity:0.85;">(≈NT$${CV.fmt(s.combinedIfExpireZero * fx)})</small></b>
+          </div>` : ""}
+        ${priorRollCount > 0 ? `
+          <div style="display:flex;justify-content:space-between;gap:8px;margin-top:2px;font-size:11.5px;color:var(--primary);">
+            <span>🔗 轉倉鏈累計已實現損益（第 ${priorRollCount + 1} 次）</span>
+            <b>${s.chainRealizedAfter >= 0 ? "+" : ""}USD ${CV.fmt(s.chainRealizedAfter)}</b>
+          </div>` : ""}
+        <div class="small-muted" style="margin-top:5px;padding-top:5px;border-top:1px solid color-mix(in srgb,var(--primary) 20%,transparent);font-size:11px;">
+          將同時寫入：① 舊單結案（${CV.esc(s.rollDate)} 已平倉） ② 新單開倉（${CV.esc(s.rollDate)} → 到期 ${CV.esc(s.newExp || "未選")}・${s.newSide} ${s.newOptType}${s.newStrike ? ` $${s.newStrike}` : ""} × ${s.newContracts}口）
+        </div>`;
+    }
+
+    document.getElementById("roBackEditBtn").addEventListener("click", () => openEditOptionModal(tx, false));
+    document.querySelectorAll("[data-ro-exp]").forEach(btn => btn.addEventListener("click", () => {
+      const curRollDt = document.getElementById("roDate").value || CV.localToday();
+      const base = (oldExp && oldExp >= curRollDt) ? oldExp : curRollDt;
+      document.getElementById("roNewExp").value = calcRollExpDate(base, btn.dataset.roExp);
+      refreshRollPreview();
+    }));
+    document.getElementById("roOldExpChk").addEventListener("change", (e) => {
+      if (e.target.checked) document.getElementById("roClosePx").value = 0;
+      refreshRollPreview();
+    });
+    ["roDate", "roClosePx", "roOldFeeDisc", "roOldExpChk", "roNewExp", "roNewStrike", "roNewOpenPx", "roNewSide", "roNewType", "roNewContracts", "roNewFeeDisc", "roInitMktChk"].forEach(id => {
+      const el = document.getElementById(id);
+      if (el) el.addEventListener("input", refreshRollPreview);
+      if (el) el.addEventListener("change", refreshRollPreview);
+    });
+    refreshRollPreview();
+
+    document.getElementById("roCommitBtn").addEventListener("click", async () => {
+      const s = readRollState();
+      if (!s.newExp) { CV.toast("請選擇新部位到期日"); return; }
+      if (!(s.newContracts > 0)) { CV.toast("新部位口數必須大於 0"); return; }
+      if (s.closePx < 0) { CV.toast("舊部位平倉價不可為負數"); return; }
+      if (!(s.newOpenPx > 0)) { CV.toast("請輸入新部位開倉價格"); return; }
+      if (s.newExp === oldExp && s.newStrike === oldStrike && s.newSide === oldSide && s.newOptType === oldOptType) {
+        if (!confirm("新部位的到期日、履約價與方向皆與舊部位相同，確定仍要執行轉倉？")) return;
+      }
+
+      const btn = document.getElementById("roCommitBtn");
+      btn.disabled = true;
+      btn.textContent = "⏳ 轉倉儲存中...";
+      try {
+        const newId = CV.uuid();
+        const newName = `${sym} ${s.newSide} ${s.newOptType}${s.newStrike ? ` $${s.newStrike}` : ""}`;
+        const rollToTag = `轉倉至 ${s.newExp}${s.newStrike ? ` $${s.newStrike}` : ""}`;
+        const rollFromTag = `轉倉自 ${oldExp || tx.tx_date}${oldStrike ? ` $${oldStrike}` : ""}（原平倉損益 ${s.oldOm.pnl >= 0 ? "+" : ""}$${CV.fmt(s.oldOm.pnl)}）`;
+        const oldNoteParts = [tx.note && tx.note.trim(), rollToTag].filter(Boolean);
+        const newNote = s.customNote ? `${rollFromTag}・${s.customNote}` : rollFromTag;
+
+        const closedOldRow = Object.assign({}, tx, {
+          sell_date: s.rollDate,
+          price: s.oldCloseBuyPx,
+          sell_price: s.oldCloseSellPx,
+          amount: s.oldOm.premium,
+          realized_pnl: s.oldOm.pnl,
+          note: oldNoteParts.join("・"),
+          meta: Object.assign({}, m, {
+            side: oldSide,
+            opt_type: oldOptType,
+            strike: oldStrike,
+            exp_date: oldExp,
+            buy_price: s.oldCloseBuyPx,
+            sell_price: s.oldCloseSellPx,
+            premium: s.oldOm.premium,
+            open_val: 0,
+            close_val: s.oldOm.closeVal,
+            fee_discount: s.oldFeeDisc,
+            expired: s.oldExpired,
+            rolled_to: newId,
+            rolled_date: s.rollDate,
+            rolled_to_label: `${s.newExp} ${s.newSide} ${s.newOptType}${s.newStrike ? ` $${s.newStrike}` : ""}`,
+            net_roll_cash: s.netRollCash
+          })
+        });
+
+        const newOpenRow = {
+          id: newId,
+          tx_type: "option",
+          tx_date: s.rollDate,
+          sell_date: null,
+          symbol: sym,
+          name: newName,
+          broker: tx.broker || "嘉信",
+          currency: "USD",
+          shares: s.newContracts,
+          price: s.newBuyPx,
+          sell_price: s.newSellPx,
+          amount: s.newOm.premium,
+          realized_pnl: 0,
+          dividend: 0,
+          dedup_key: `opt|${sym}|${s.rollDate}|${s.newStrike}|${s.newContracts}|roll_${Date.now()}`,
+          note: newNote,
+          meta: {
+            side: s.newSide,
+            opt_type: s.newOptType,
+            strike: s.newStrike,
+            exp_date: s.newExp,
+            buy_price: s.newBuyPx,
+            sell_price: s.newSellPx,
+            premium: s.newOm.premium,
+            open_val: s.newOm.openVal,
+            close_val: 0,
+            fee_discount: s.newFeeDisc,
+            expired: false,
+            quote_symbol: m.quote_symbol || "",
+            manual_price: false,
+            rolled_from: tx.id,
+            rolled_date: s.rollDate,
+            rolled_from_label: `${oldExp || tx.tx_date} ${oldSide} ${oldOptType}${oldStrike ? ` $${oldStrike}` : ""}`,
+            rolled_from_pnl: s.oldOm.pnl,
+            roll_chain_pnl: s.chainRealizedAfter,
+            roll_count: priorRollCount + 1,
+            net_roll_cash: s.netRollCash
+          }
+        };
+
+        await upsertRow("fin_transactions", "transactions", closedOldRow);
+        await upsertRow("fin_transactions", "transactions", newOpenRow);
+        wAddModal.classList.remove("open");
+        CV.renderAll();
+        CV.toast(`已完成轉倉至 ${s.newExp}${s.newStrike ? ` $${s.newStrike}` : ""}！舊單損益 ${s.oldOm.pnl >= 0 ? "+" : ""}USD ${CV.fmt(s.oldOm.pnl)}・淨現金流 ${s.netRollCash >= 0 ? "+" : ""}USD ${CV.fmt(s.netRollCash)} ✓`);
+      } catch (err) {
+        btn.disabled = false;
+        btn.textContent = "🔄 確認轉倉（平倉舊部位＋開倉新部位）";
+        CV.toast("轉倉儲存失敗：" + (err && err.message ? err.message : err));
+      }
+    });
+    wAddModal.classList.add("open");
   }
 
   // ---- Dedicated Option Editor Modal (Matches 選擇權(NYSE) exact formula!) ----
@@ -5825,12 +6186,20 @@
     const initFeeDisc = Number(m.fee_discount) || 0;
     const initPrem = (m.premium !== undefined && m.premium !== null) ? Number(m.premium) : (Number(o.amount) || 0);
     const initExpired = !!(o.sell_date && (m.expired !== undefined ? m.expired : ((initSide === "sell" && initBuyPx === 0) || (initSide === "buy" && initSellPx === 0))));
+    const canRoll = !isNew && !o.sell_date;
+    const rollLineageHtml = (!isNew && (m.rolled_from_label || m.rolled_to_label))
+      ? `<div style="background:var(--surface-soft);border:1px solid var(--border);border-radius:9px;padding:7px 10px;margin-bottom:8px;font-size:11.5px;line-height:1.5;">
+           ${m.rolled_from_label ? `<div>🔄 轉倉自：<b>${CV.esc(m.rolled_from_label)}</b>${m.rolled_from_pnl !== undefined ? `（前期已實現 <b style="color:${Number(m.rolled_from_pnl) >= 0 ? "var(--emerald)" : "var(--rose)"};">${Number(m.rolled_from_pnl) >= 0 ? "+" : ""}USD ${CV.fmt(m.rolled_from_pnl)}</b>）` : ""}${Number(m.roll_count) > 1 ? `・累計第 ${m.roll_count} 次轉倉（鏈總已實現 ${Number(m.roll_chain_pnl) >= 0 ? "+" : ""}USD ${CV.fmt(m.roll_chain_pnl)}）` : ""}</div>` : ""}
+           ${m.rolled_to_label ? `<div>➡️ 已轉倉至：<b>${CV.esc(m.rolled_to_label)}</b>${m.rolled_date ? `（${CV.esc(m.rolled_date)}）` : ""}</div>` : ""}
+         </div>`
+      : "";
 
     document.getElementById("waTitle").textContent = isNew ? "⚡ 新增選擇權交易" : `⚡ 編輯選擇權：${o.symbol} ${initSide} ${initOptType}${initStrike ? ` $${initStrike}` : ""}`;
     document.getElementById("waBody").innerHTML = `
       <div class="small-muted" style="margin-bottom:8px;line-height:1.45;">
         比照 <b>選擇權(NYSE)</b> 公式：每口 100 股、單邊手續費 <b>$0.65 (commission) + $0.01 (industry fee)</b>；未平倉價值為反向；到期自動結算不計平倉手續費。
       </div>
+      ${rollLineageHtml}
       <div class="form-2">
         <div><label class="lbl">標的代號 *</label><input id="eoptSym" class="inp" type="text" placeholder="例：MSFT / QQQ / ANT" value="${CV.esc(o.symbol)}" /></div>
         <div><label class="lbl">券商</label><input id="eoptBroker" class="inp" type="text" value="${CV.esc(o.broker || "嘉信")}" /></div>
@@ -5891,6 +6260,7 @@
       <div id="eoptSummaryBox" style="background:var(--primary-soft);border:1px solid color-mix(in srgb,var(--primary) 25%,transparent);border-radius:10px;padding:9px 11px;margin-bottom:9px;font-size:12px;line-height:1.55;"></div>
       <div class="row-btns">
         <button id="eoptSaveBtn" type="button" class="primary-btn" style="flex:1;">💾 儲存選擇權</button>
+        ${canRoll ? `<button id="eoptRollBtn" type="button" class="mini-btn" style="color:var(--primary);font-weight:800;">🔄 轉倉 Roll</button>` : ""}
         ${!isNew ? `<button id="eoptDelBtn" type="button" class="mini-btn" style="color:var(--rose);">🗑️ 刪除</button>` : ""}
       </div>`;
 
@@ -5998,6 +6368,18 @@
       wAddModal.classList.remove("open");
       CV.renderAll();
       CV.toast(isNew ? `已新增選擇權「${name}」✓` : `已更新選擇權「${name}」✓`);
+    });
+
+    const rollBtn = document.getElementById("eoptRollBtn");
+    if (rollBtn) rollBtn.addEventListener("click", () => {
+      const f = readOptForm();
+      const closePx = initSide === "sell" ? f.buyPrice : f.sellPrice;
+      openRollOptionModal(o, {
+        closePx,
+        feeDiscount: f.feeDiscount,
+        rollDate: f.closeDate || CV.localToday(),
+        premiumOverride: userEditedPrem ? f.premOverride : null
+      });
     });
 
     const delBtn = document.getElementById("eoptDelBtn");
