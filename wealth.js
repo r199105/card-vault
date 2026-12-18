@@ -10312,9 +10312,9 @@
           </div>
 
           <div class="roi-grid" style="margin-top:0;margin-bottom:10px;">
-            <div class="roi-box"><small>${CV.esc(scopeLabel)} 支出</small><b style="color:var(--rose);">NT$ ${CV.fmt(pExpTot)}</b><small>${filteredLogs.length} 筆明細</small></div>
+            <div class="roi-box"><small>${CV.esc(scopeLabel)} 支出</small><b style="color:var(--rose);font-size:13px;white-space:nowrap;">NT$${CV.fmt(pExpTot)}</b><small>${filteredLogs.length} 筆明細</small></div>
             <div class="roi-box"><small>月花費 / 旅遊</small><b style="font-size:12px;">${fmtWan(pnlBucketSum("living"))} / ${fmtWan(pnlBucketSum("travel"))}</b><small>收入 NT$${fmtWan(pIncTot)}</small></div>
-            <div class="roi-box"><small>保險 / 稅費 / 貸</small><b style="font-size:11.5px;">${fmtWan(pnlBucketSum("insurance"))} / ${fmtWan(pnlBucketSum("tax"))}</b><small>貸款 ${fmtWan(pnlBucketSum("mortgage_prin") + pnlBucketSum("mortgage_int") + pnlBucketSum("loan_prin") + pnlBucketSum("loan_int"))}</small></div>
+            <div class="roi-box"><small style="font-size:10.5px;white-space:nowrap;">保險/稅費/貸款</small><b style="font-size:11.5px;line-height:1.35;">${fmtWan(pnlBucketSum("insurance"))} / ${fmtWan(pnlBucketSum("tax"))} / ${fmtWan(pnlBucketSum("mortgage_prin") + pnlBucketSum("mortgage_int") + pnlBucketSum("loan_prin") + pnlBucketSum("loan_int"))}</b></div>
           </div>
 
           <!-- Pie Chart & Full Ratio Breakdown (Matching Screenshot 2!) -->
