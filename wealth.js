@@ -595,7 +595,8 @@
     return { inc, exp, intSum, incTot, expTot, incCnt, expCnt, count: incCnt + expCnt };
   }
 
-  const LOAN_PNL_KEYS = new Set(["mortgage_prin", "mortgage_int", "loan_prin", "loan_int"]);
+  const OVERWRITE_EXP_PNL_KEYS = new Set(["mortgage_prin", "mortgage_int", "loan_prin", "loan_int", "withholding"]);
+  const OVERWRITE_INC_PNL_KEYS = new Set(["salary"]);
 
   function getPendingLoanBkItems(ym, onlyDueUpToToday = false) {
     const sched = getLoanScheduleForMonth(ym);
@@ -5007,8 +5008,9 @@
       if (snap) {
         const d = ensureSnapDetails(snap);
         const k = tx.symbol;
-        if (tx.tx_type === "income") d.inc[k] = Math.max(0, Math.round((Number(d.inc[k]) || 0) - Number(tx.amount)));
-        else if (LOAN_PNL_KEYS.has(k)) d.exp[k] = sumMonthBookkeeping(targetYm).exp[k];
+        if (tx.tx_type === "income") {
+          d.inc[k] = OVERWRITE_INC_PNL_KEYS.has(k) ? sumMonthBookkeeping(targetYm).inc[k] : Math.max(0, Math.round((Number(d.inc[k]) || 0) - Number(tx.amount)));
+        } else if (OVERWRITE_EXP_PNL_KEYS.has(k)) d.exp[k] = sumMonthBookkeeping(targetYm).exp[k];
         else d.exp[k] = Math.max(0, Math.round((Number(d.exp[k]) || 0) - Number(tx.amount)));
         await recalcAllSnapshots(true, new Set([targetYm]));
       }
@@ -8707,8 +8709,9 @@
         const snap = W.snapshots.find(s => s.ym === r.broker && !s.is_forecast);
         if (!snap) continue;
         const d = ensureSnapDetails(snap);
-        if (r.tx_type === "income") d.inc[r.symbol] = Math.round((Number(d.inc[r.symbol]) || 0) + r.amount);
-        else if (LOAN_PNL_KEYS.has(r.symbol)) d.exp[r.symbol] = sumMonthBookkeeping(r.broker).exp[r.symbol];
+        if (r.tx_type === "income") {
+          d.inc[r.symbol] = OVERWRITE_INC_PNL_KEYS.has(r.symbol) ? sumMonthBookkeeping(r.broker).inc[r.symbol] : Math.round((Number(d.inc[r.symbol]) || 0) + r.amount);
+        } else if (OVERWRITE_EXP_PNL_KEYS.has(r.symbol)) d.exp[r.symbol] = sumMonthBookkeeping(r.broker).exp[r.symbol];
         else d.exp[r.symbol] = Math.round((Number(d.exp[r.symbol]) || 0) + r.amount);
       }
       if (dirtyYms.size) await recalcAllSnapshots(true, dirtyYms);
@@ -9182,16 +9185,18 @@
         const oldSnap = W.snapshots.find(s => s.ym === oldYm && !s.is_forecast);
         if (oldSnap) {
           const od = ensureSnapDetails(oldSnap);
-          if (oldMode === "income") od.inc[oldPnl] = Math.max(0, Math.round((Number(od.inc[oldPnl]) || 0) - oldAmt));
-          else if (LOAN_PNL_KEYS.has(oldPnl)) od.exp[oldPnl] = sumMonthBookkeeping(oldYm).exp[oldPnl];
+          if (oldMode === "income") {
+            od.inc[oldPnl] = OVERWRITE_INC_PNL_KEYS.has(oldPnl) ? sumMonthBookkeeping(oldYm).inc[oldPnl] : Math.max(0, Math.round((Number(od.inc[oldPnl]) || 0) - oldAmt));
+          } else if (OVERWRITE_EXP_PNL_KEYS.has(oldPnl)) od.exp[oldPnl] = sumMonthBookkeeping(oldYm).exp[oldPnl];
           else od.exp[oldPnl] = Math.max(0, Math.round((Number(od.exp[oldPnl]) || 0) - oldAmt));
           dirtyYms.add(oldYm);
         }
         const newSnap = W.snapshots.find(s => s.ym === newYm && !s.is_forecast);
         if (newSnap) {
           const nd = ensureSnapDetails(newSnap);
-          if (newMode === "income") nd.inc[newCat.pnlKey] = Math.round((Number(nd.inc[newCat.pnlKey]) || 0) + newAmt);
-          else if (LOAN_PNL_KEYS.has(newCat.pnlKey)) nd.exp[newCat.pnlKey] = sumMonthBookkeeping(newYm).exp[newCat.pnlKey];
+          if (newMode === "income") {
+            nd.inc[newCat.pnlKey] = OVERWRITE_INC_PNL_KEYS.has(newCat.pnlKey) ? sumMonthBookkeeping(newYm).inc[newCat.pnlKey] : Math.round((Number(nd.inc[newCat.pnlKey]) || 0) + newAmt);
+          } else if (OVERWRITE_EXP_PNL_KEYS.has(newCat.pnlKey)) nd.exp[newCat.pnlKey] = sumMonthBookkeeping(newYm).exp[newCat.pnlKey];
           else nd.exp[newCat.pnlKey] = Math.round((Number(nd.exp[newCat.pnlKey]) || 0) + newAmt);
           dirtyYms.add(newYm);
         }
@@ -10839,10 +10844,12 @@
         }
         const d = ensureSnapDetails(snap);
         if (bkState.mode === "income") {
-          d.inc[pnlKey] = Math.round((Number(d.inc[pnlKey]) || 0) + amtTwd);
+          d.inc[pnlKey] = OVERWRITE_INC_PNL_KEYS.has(pnlKey)
+            ? sumMonthBookkeeping(targetYm).inc[pnlKey]
+            : Math.round((Number(d.inc[pnlKey]) || 0) + amtTwd);
           if (pnlKey === "rsu" && ccy === "USD") d.cf.rsu_usd = Number(((Number(d.cf.rsu_usd) || 0) + rawAmt).toFixed(2));
-        } else if (LOAN_PNL_KEYS.has(pnlKey)) {
-          // Single Source of Truth: overwrite loan key from bookkeeping sum so pre-filled schedule never double-counts!
+        } else if (OVERWRITE_EXP_PNL_KEYS.has(pnlKey)) {
+          // Single Source of Truth: overwrite loan/withholding key from bookkeeping sum so pre-filled values never double-count!
           d.exp[pnlKey] = sumMonthBookkeeping(targetYm).exp[pnlKey];
         } else {
           d.exp[pnlKey] = Math.round((Number(d.exp[pnlKey]) || 0) + amtTwd);
@@ -10983,8 +10990,9 @@
       if (snap) {
         const d = ensureSnapDetails(snap);
         const k = tx.symbol;
-        if (tx.tx_type === "income") d.inc[k] = Math.max(0, Math.round((Number(d.inc[k]) || 0) - Number(tx.amount)));
-        else if (LOAN_PNL_KEYS.has(k)) d.exp[k] = sumMonthBookkeeping(targetYm).exp[k];
+        if (tx.tx_type === "income") {
+          d.inc[k] = OVERWRITE_INC_PNL_KEYS.has(k) ? sumMonthBookkeeping(targetYm).inc[k] : Math.max(0, Math.round((Number(d.inc[k]) || 0) - Number(tx.amount)));
+        } else if (OVERWRITE_EXP_PNL_KEYS.has(k)) d.exp[k] = sumMonthBookkeeping(targetYm).exp[k];
         else d.exp[k] = Math.max(0, Math.round((Number(d.exp[k]) || 0) - Number(tx.amount)));
         await recalcAllSnapshots(true, new Set([targetYm]));
       }
