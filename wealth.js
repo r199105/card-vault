@@ -762,16 +762,38 @@
     return out;
   }
 
+  function sanitizeDbRow(table, row) {
+    const clean = Object.assign({}, row);
+    delete clean.created_at;
+    if (table !== "fin_quotes_cache") delete clean.updated_at;
+    Object.keys(clean).forEach(k => {
+      if (clean[k] === undefined) delete clean[k];
+    });
+    return clean;
+  }
+
   async function batchUpsert(table, rows, onConflict, onProgress) {
     const sb = CV.getSb();
     if (!sb || !CV.isCloud() || !rows.length) return;
+    // Group rows by identical key signature so PostgREST never pads missing columns with NULL across mixed DB/local rows
+    const groups = new Map();
+    for (let i = 0; i < rows.length; i++) {
+      const clean = sanitizeDbRow(table, rows[i]);
+      const sig = Object.keys(clean).sort().join("|");
+      if (!groups.has(sig)) groups.set(sig, []);
+      groups.get(sig).push(clean);
+    }
+    const opts = onConflict ? { onConflict, defaultToNull: false } : { defaultToNull: false };
     const chunk = 200;
-    for (let i = 0; i < rows.length; i += chunk) {
-      const part = rows.slice(i, i + chunk);
-      const q = onConflict ? sb.from(table).upsert(part, { onConflict }) : sb.from(table).upsert(part);
-      const { error } = await q;
-      if (error) throw error;
-      if (onProgress) onProgress(Math.min(i + chunk, rows.length), rows.length);
+    let done = 0;
+    for (const groupRows of groups.values()) {
+      for (let i = 0; i < groupRows.length; i += chunk) {
+        const part = groupRows.slice(i, i + chunk);
+        const { error } = await sb.from(table).upsert(part, opts);
+        if (error) throw error;
+        done += part.length;
+        if (onProgress) onProgress(Math.min(done, rows.length), rows.length);
+      }
     }
   }
 
@@ -848,13 +870,20 @@
     const idx = onConflict === "owner_id,ym"
       ? arr.findIndex(x => x.ym === row.ym)
       : arr.findIndex(x => x.id === row.id);
-    if (idx >= 0) { row.id = arr[idx].id; arr[idx] = row; }
-    else arr.push(row);
+    if (idx >= 0) {
+      row.id = arr[idx].id;
+      if (!row.created_at && arr[idx].created_at) row.created_at = arr[idx].created_at;
+      arr[idx] = row;
+    } else {
+      if (!row.created_at) row.created_at = new Date().toISOString();
+      arr.push(row);
+    }
     saveW();
     if (CV.isCloud()) {
       const sb = CV.getSb();
-      const q = onConflict ? sb.from(table).upsert(row, { onConflict }) : sb.from(table).upsert(row);
-      const { error } = await q;
+      const payload = sanitizeDbRow(table, row);
+      const opts = onConflict ? { onConflict, defaultToNull: false } : { defaultToNull: false };
+      const { error } = await sb.from(table).upsert(payload, opts);
       if (error) throw error;
     }
   }
