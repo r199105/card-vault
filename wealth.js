@@ -8497,7 +8497,11 @@
         const picked = allAccts.find(a => a.id === id);
         if (picked && picked.isCard && bkState.mode === "expense") {
           bkState.syncCardCap = true;
-          if (picked.cardId) bkState.cardId = picked.cardId;
+          if (picked.cardId && bkState.cardId !== picked.cardId) {
+            bkState.cardId = picked.cardId;
+            bkState.cardChannel = "";
+            bkState.cardPoolId = "";
+          }
         } else {
           bkState.syncCardCap = false;
         }
@@ -9754,10 +9758,8 @@
     const activeAcct = allAccts.find(a => a.id === bkState.acctKey) || allAccts[0];
     const toAcct = allAccts.find(a => a.id === bkState.toAcctKey) || allAccts[0];
     const cards = (CV.getStore && CV.getStore().cards) || [];
-    if (activeAcct.cardId) {
-      bkState.cardId = activeAcct.cardId;
-    } else if (!bkState.cardId && cards.length) {
-      bkState.cardId = cards[0].id;
+    if ((!bkState.cardId || !cards.some(c => c.id === bkState.cardId)) && cards.length) {
+      bkState.cardId = (activeAcct.cardId && cards.some(c => c.id === activeAcct.cardId)) ? activeAcct.cardId : cards[0].id;
     }
 
     const allBkTxs = W.transactions.filter(tx => tx.tx_type === "expense" || tx.tx_type === "income" || tx.tx_type === "transfer");
@@ -10746,6 +10748,7 @@
       if (goHist) goHist.addEventListener("click", () => { bkState.sub = "history"; renderBookkeeping(); });
 
       async function commitBookkeeping(keepForAnother = false) {
+        try {
         const rawAmt = evalCalcExpr(bkState.expr);
         if (!Number.isFinite(rawAmt) || rawAmt <= 0) {
           bkState.calcOpen = true;
@@ -10808,12 +10811,14 @@
         let ccPoolName = "";
         if (bkState.mode === "expense" && bkState.syncCardCap && bkState.cardId && CV.upsertLog) {
           ccLogId = CV.uuid();
+          const selCardObj = cards.find(c => c.id === bkState.cardId) || null;
           const chTitle = (document.getElementById("bkCardChSel") && document.getElementById("bkCardChSel").value) || `${activeCat.icon} ${activeCat.name}`;
           const poolSelEl = document.getElementById("bkCardPoolSel");
+          const pickedPoolId = (poolSelEl ? poolSelEl.value : bkState.cardPoolId) || "";
           let ccNote = `[記帳] ${bkState.member}${fullNote ? "・" + fullNote : ""}`;
-          if (poolSelEl && poolSelEl.value && poolSelEl.value !== "__none__") {
-            ccPoolId = poolSelEl.value;
-            const pObj = (CV.getCardCapPools && selCard) ? CV.getCardCapPools(selCard).find(p => p.id === ccPoolId) : null;
+          if (pickedPoolId && pickedPoolId !== "__none__") {
+            ccPoolId = pickedPoolId;
+            const pObj = (CV.getCardCapPools && selCardObj) ? CV.getCardCapPools(selCardObj).find(p => p.id === ccPoolId) : null;
             ccPoolName = pObj ? pObj.name : "";
             if (CV.joinMeta) ccNote = CV.joinMeta(ccNote, { pool_id: ccPoolId, pool_name: ccPoolName });
           }
@@ -10895,6 +10900,10 @@
         CV.toast(keepForAnother
           ? `✅ 已記 ${activeCat.icon}${activeCat.name} NT$${CV.fmt(amtTwd)}，請繼續輸入下一筆`
           : `✅ 已記帳 ${activeCat.icon}${activeCat.name} NT$${CV.fmt(amtTwd)}（同步月損益${ccLogId ? "＋信用卡額度" : ""}）`);
+        } catch (err) {
+          console.error("commitBookkeeping error:", err);
+          CV.toast("儲存失敗：" + (err && err.message ? err.message : String(err)));
+        }
       }
 
       const sbTop = document.getElementById("bkSaveTopBtn");
