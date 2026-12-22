@@ -341,10 +341,72 @@
     .task-row:last-child { border-bottom: none; padding-bottom: 2px; }
 
     /* Progress Bars */
-    .prog-track { height: 8px; border-radius: 999px; background: var(--surface-soft); overflow: hidden; margin: 6px 0 4px; }
+    .prog-track { height: 8px; border-radius: 999px; background: color-mix(in srgb, var(--ink) 9%, transparent); overflow: hidden; margin: 6px 0 4px; }
+    .prog-track.slim { height: 4px; margin: 7px 0 0; }
     .prog-fill { height: 100%; border-radius: 999px; background: var(--emerald); transition: width 0.25s ease; }
     .prog-fill.warn { background: #F59E0B; }
     .prog-fill.over { background: #EF4444; }
+
+    /* Separated Credit Card Cap Cards & Pool Groups */
+    .cap-sec-head {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      margin: 2px 2px 9px; flex-wrap: wrap;
+    }
+    .cap-sec-title { font-size: 14.5px; font-weight: 800; display: flex; align-items: center; gap: 6px; }
+    .cap-sec-tools { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+    .cap-fold-all-btn {
+      border: 1px solid var(--border); background: var(--surface); color: var(--primary);
+      border-radius: 999px; padding: 3px 9px; font-size: 11px; font-weight: 800;
+      cursor: pointer; font-family: inherit; white-space: nowrap;
+    }
+    .cap-list { display: flex; flex-direction: column; gap: 10px; margin-bottom: 12px; }
+    .cap-card {
+      background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
+      padding: 12px 13px; box-shadow: var(--shadow); transition: border-color 0.15s ease;
+    }
+    .cap-card.is-full { border-color: color-mix(in srgb, var(--rose) 42%, var(--border)); }
+    .cap-card.is-warn { border-color: color-mix(in srgb, var(--gold) 42%, var(--border)); }
+    .cap-card-hdr {
+      width: 100%; border: none; background: transparent; padding: 0; cursor: pointer;
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      font-family: inherit; color: var(--ink); text-align: left;
+    }
+    .cap-card-left { display: flex; align-items: center; gap: 9px; min-width: 0; flex: 1; }
+    .cap-card-accent { width: 6px; height: 28px; border-radius: 999px; flex-shrink: 0; }
+    .cap-card-name-wrap { min-width: 0; flex: 1; }
+    .cap-card-name { font-size: 14px; font-weight: 800; line-height: 1.25; word-break: break-word; }
+    .cap-card-plan { font-size: 11px; color: var(--muted); font-weight: 600; margin-top: 1px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .cap-card-right { display: flex; align-items: center; gap: 7px; flex-shrink: 0; }
+    .cap-card-stat { text-align: right; }
+    .cap-card-amt { font-size: 12.5px; font-weight: 800; white-space: nowrap; line-height: 1.25; }
+    .cap-card-chev {
+      width: 24px; height: 24px; border-radius: 8px;
+      background: var(--surface-soft); border: 1px solid var(--border);
+      color: var(--muted); display: grid; place-items: center; font-size: 11px; font-weight: 800; flex-shrink: 0;
+    }
+    .cap-card-body { margin-top: 9px; padding-top: 9px; border-top: 1px dashed var(--border); }
+    .cap-mini-chips { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 8px; }
+    .cap-mini-chip {
+      display: inline-flex; align-items: center; gap: 4px;
+      padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 700;
+      background: var(--surface-soft); border: 1px solid var(--border); color: var(--ink);
+    }
+    .cap-mini-chip.over { background: var(--rose-soft); border-color: color-mix(in srgb, var(--rose) 35%, transparent); color: var(--rose); }
+    .cap-mini-chip.warn { background: var(--gold-soft); border-color: color-mix(in srgb, var(--gold) 35%, transparent); color: var(--gold); }
+    .cap-pool-group {
+      background: var(--surface-soft); border: 1px solid var(--border); border-radius: 12px;
+      padding: 8px; display: flex; flex-direction: column; gap: 8px;
+    }
+    .cap-pool-group-hdr {
+      display: flex; align-items: center; justify-content: space-between; gap: 6px;
+      padding: 0 2px; font-size: 11px; font-weight: 800; color: var(--muted);
+    }
+    .cap-pool-item {
+      background: var(--surface); border: 1px solid var(--border); border-radius: 10px;
+      padding: 9px 10px;
+    }
+    .cap-pool-item.over { border-color: color-mix(in srgb, var(--rose) 38%, var(--border)); }
+    .cap-pool-item.warn { border-color: color-mix(in srgb, var(--gold) 38%, var(--border)); }
 
     /* Benefit Cards */
     .ben-card {
@@ -958,10 +1020,14 @@
         </details>
       </div>
 
-      <div class="card">
-        <div class="sec-title"><span>📊 本月各卡回饋額度＆消費門檻</span><span class="small-muted" id="spMonthTag">2026-12</span></div>
-        <div id="spendCapsList"></div>
+      <div class="cap-sec-head">
+        <span class="cap-sec-title">📊 本月各卡回饋額度＆消費門檻</span>
+        <div class="cap-sec-tools">
+          <span class="small-muted" id="spMonthTag">2026-12</span>
+          <button id="spCapsToggleAllBtn" type="button" class="cap-fold-all-btn">▴ 全部收合</button>
+        </div>
       </div>
+      <div id="spendCapsList" class="cap-list"></div>
 
       <div class="card">
         <div class="sec-title">
@@ -3124,63 +3190,151 @@
       if (!sbDate.value) sbDate.value = localToday();
       syncSbBenDefaults();
 
+      const CAP_FOLD_KEY = "card_vault_cap_fold_v1";
+      let capFoldMap = {};
+      try { capFoldMap = JSON.parse(localStorage.getItem(CAP_FOLD_KEY) || "{}") || {}; } catch (e) { capFoldMap = {}; }
+      const saveCapFoldMap = () => { try { localStorage.setItem(CAP_FOLD_KEY, JSON.stringify(capFoldMap)); } catch (e) {} };
+
       const capCards = store.cards.filter(c => getCardCapPools(c).length > 0 || getCardCapSpend(c) > 0);
-      document.getElementById("spendCapsList").innerHTML = capCards.map(c => {
+      const anyOpen = capCards.some(c => !capFoldMap[c.id]);
+      const toggleAllBtn = document.getElementById("spCapsToggleAllBtn");
+      if (toggleAllBtn) {
+        toggleAllBtn.style.display = capCards.length ? "inline-flex" : "none";
+        toggleAllBtn.textContent = anyOpen ? "▴ 全部收合" : "▾ 全部展開";
+        toggleAllBtn.onclick = () => {
+          const nextCollapsed = capCards.some(c => !capFoldMap[c.id]);
+          capCards.forEach(c => { capFoldMap[c.id] = nextCollapsed; });
+          saveCapFoldMap();
+          renderSpending();
+        };
+      }
+
+      const capsEl = document.getElementById("spendCapsList");
+      capsEl.innerHTML = capCards.map(c => {
+        const themeObj = CARD_THEMES.find(t => t.id === normalizeTheme(c.theme)) || CARD_THEMES[0];
+        const isCollapsed = Boolean(capFoldMap[c.id]);
         const pools = getCardCapPools(c);
+
         if (pools.length && !pools[0].isLegacy) {
+          const poolStats = pools.map(p => {
+            const win = getCycleWindow(p.cycle || c.cap_cycle || "monthly", c);
+            const used = getPoolCapSpend(c, p);
+            const cap = Number(p.cap) || 0;
+            const pct = cap > 0 ? Math.min(100, Math.round((used / cap) * 100)) : 0;
+            const cls = pct >= 100 ? "over" : pct >= 80 ? "warn" : "";
+            return { p, win, used, cap, pct, cls };
+          });
+          const fullCnt = poolStats.filter(s => s.cap > 0 && s.pct >= 100).length;
+          const warnCnt = poolStats.filter(s => s.cap > 0 && s.pct >= 80 && s.pct < 100).length;
+          const cardStateCls = fullCnt > 0 ? "is-full" : (warnCnt > 0 ? "is-warn" : "");
+          const totUsed = poolStats.reduce((sum, s) => sum + s.used, 0);
+          const totCap = poolStats.reduce((sum, s) => sum + s.cap, 0);
           return `
-            <div style="margin-bottom:14px;padding:9px 11px;border-radius:12px;background:var(--surface-soft);border:1px solid var(--border);">
-              <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:7px;">
-                <b style="font-size:13.5px;">💳 ${esc(c.name)}</b>
-                <span class="badge badge-primary" style="font-size:10px;">${pools.length} 個獨立額度池</span>
-              </div>
-              ${pools.map((p, idx) => {
-                const win = getCycleWindow(p.cycle || c.cap_cycle || "monthly", c);
-                const used = getPoolCapSpend(c, p);
-                const cap = Number(p.cap) || 0;
-                const pct = cap > 0 ? Math.min(100, Math.round((used / cap) * 100)) : 0;
-                const cls = pct >= 100 ? "over" : pct >= 80 ? "warn" : "";
-                return `
-                  <div style="${idx > 0 ? "margin-top:9px;padding-top:9px;border-top:1px dashed var(--border);" : ""}">
-                    <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;font-size:12.5px;">
-                      <b>🎯 ${esc(p.name)}</b>
-                      <span style="font-weight:800;color:${pct >= 100 ? "var(--rose)" : "var(--ink)"};white-space:nowrap;">
-                        NT$ ${fmt(used)}${cap > 0 ? ` / ${fmt(cap)} (${pct}%)` : "（無上限）"}
-                      </span>
+            <div class="cap-card ${cardStateCls}">
+              <button type="button" class="cap-card-hdr" data-cap-fold="${esc(c.id)}" aria-expanded="${!isCollapsed}">
+                <div class="cap-card-left">
+                  <span class="cap-card-accent" style="background:${themeObj.grad};"></span>
+                  <div class="cap-card-name-wrap">
+                    <div class="cap-card-name">${esc(c.name)}</div>
+                    ${c.active_plan ? `<div class="cap-card-plan">${esc(c.active_plan)}</div>` : ""}
+                  </div>
+                </div>
+                <div class="cap-card-right">
+                  <div class="cap-card-stat">
+                    <div style="display:flex;align-items:center;justify-content:flex-end;gap:4px;flex-wrap:wrap;">
+                      <span class="badge badge-primary" style="font-size:10px;padding:1px 7px;">${pools.length} 個額度池</span>
+                      ${fullCnt > 0 ? `<span class="badge badge-rose" style="font-size:10px;padding:1px 6px;">⚠️ ${fullCnt}滿</span>` : ""}
                     </div>
-                    <div style="display:flex;gap:5px;flex-wrap:wrap;margin-top:3px;">
-                      <span class="badge badge-gold" style="font-size:10px;">${esc(win.shortBadge)}</span>
-                      ${p.min_tx > 0 ? `<span class="badge badge-primary" style="font-size:10px;">單筆滿 $${fmt(p.min_tx)}</span>` : ""}
-                      <span class="small-muted" style="align-self:center;font-size:11px;">${esc(win.label)}</span>
+                    <div class="small-muted" style="font-size:11px;margin-top:2px;white-space:nowrap;">合計 NT$ ${fmt(totUsed)}${totCap > 0 ? ` / ${fmt(totCap)}` : ""}</div>
+                  </div>
+                  <span class="cap-card-chev">${isCollapsed ? "▾" : "▴"}</span>
+                </div>
+              </button>
+              ${isCollapsed ? `
+                <div class="cap-mini-chips">
+                  ${poolStats.map(({ p, cap, pct, cls }) => `
+                    <span class="cap-mini-chip ${cls}">🎯 ${esc(p.name)} <b>${cap > 0 ? `${pct}%` : "無上限"}</b></span>`).join("")}
+                </div>` : `
+                <div class="cap-card-body">
+                  <div class="cap-pool-group">
+                    <div class="cap-pool-group-hdr">
+                      <span>🎯 獨立額度池群組（${pools.length}）</span>
+                      <span>NT$ ${fmt(totUsed)}${totCap > 0 ? ` / ${fmt(totCap)}` : ""}</span>
                     </div>
-                    ${cap > 0 ? `<div class="prog-track"><div class="prog-fill ${cls}" style="width:${pct}%"></div></div>` : ""}
-                    <div class="small-muted" style="font-size:11px;">${cap > 0 ? (used >= cap ? "⚠️ 此場景額度已滿！" : `還可刷 NT$ ${fmt(cap - used)}`) : ""}${p.rate ? `${cap > 0 ? "｜" : ""}${esc(p.rate)}` : ""}</div>
-                  </div>`;
-              }).join("")}
+                    ${poolStats.map(({ p, win, used, cap, pct, cls }) => `
+                      <div class="cap-pool-item ${cls}">
+                        <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;font-size:12.5px;">
+                          <b>🎯 ${esc(p.name)}</b>
+                          <span style="font-weight:800;color:${pct >= 100 ? "var(--rose)" : "var(--ink)"};white-space:nowrap;">
+                            NT$ ${fmt(used)}${cap > 0 ? ` / ${fmt(cap)} (${pct}%)` : "（無上限）"}
+                          </span>
+                        </div>
+                        <div style="display:flex;gap:5px;flex-wrap:wrap;margin-top:4px;">
+                          <span class="badge badge-gold" style="font-size:10px;">${esc(win.shortBadge)}</span>
+                          ${p.min_tx > 0 ? `<span class="badge badge-primary" style="font-size:10px;">單筆滿 $${fmt(p.min_tx)}</span>` : ""}
+                          <span class="small-muted" style="align-self:center;font-size:11px;">${esc(win.label)}</span>
+                        </div>
+                        ${cap > 0 ? `<div class="prog-track"><div class="prog-fill ${cls}" style="width:${pct}%"></div></div>` : ""}
+                        <div class="small-muted" style="font-size:11px;line-height:1.45;">${cap > 0 ? (used >= cap ? "⚠️ 此場景額度已滿！" : `還可刷 NT$ ${fmt(cap - used)}`) : ""}${p.rate ? `${cap > 0 ? "｜" : ""}${esc(p.rate)}` : ""}</div>
+                      </div>`).join("")}
+                  </div>
+                </div>`}
             </div>`;
         }
+
         const win = getCycleWindow(c.cap_cycle || "monthly", c);
         const used = getCardCapSpend(c);
         const cap = Number(c.monthly_cap) || 0;
         const pct = cap > 0 ? Math.min(100, Math.round((used / cap) * 100)) : 0;
         const cls = pct >= 100 ? "over" : pct >= 80 ? "warn" : "";
+        const cardStateCls = cap > 0 ? (pct >= 100 ? "is-full" : (pct >= 80 ? "is-warn" : "")) : "";
+        const pctBadgeCls = pct >= 100 ? "badge-rose" : (pct >= 80 ? "badge-gold" : "badge-emerald");
         return `
-          <div style="margin-bottom:13px;">
-            <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;font-size:13px;">
-              <b>${esc(c.name)} <span class="small-muted">${c.active_plan ? `(${esc(c.active_plan)})` : ""}</span></b>
-              <span style="font-weight:800;color:${pct >= 100 ? "var(--rose)" : "var(--ink)"};white-space:nowrap;">
-                NT$ ${fmt(used)}${cap > 0 ? ` / ${fmt(cap)} (${pct}%)` : "（無上限）"}
-              </span>
-            </div>
-            <div style="display:flex;gap:5px;flex-wrap:wrap;margin-top:3px;">
-              <span class="badge badge-gold" style="font-size:10.5px;">${esc(win.shortBadge)}</span>
-              <span class="small-muted" style="align-self:center;">${esc(win.label)}${win.resetHint ? "・" + esc(win.resetHint) : ""}</span>
-            </div>
-            ${cap > 0 ? `<div class="prog-track"><div class="prog-fill ${cls}" style="width:${pct}%"></div></div>` : ""}
-            <div class="small-muted">${cap > 0 ? (used >= cap ? "⚠️ 本期加碼額度已滿，建議改刷其他主力卡！" : `本期還可刷 NT$ ${fmt(cap - used)}｜${esc(c.cap_rate)}`) : esc(c.cap_rate)}</div>
-          </div>
-        `;
-      }).join("") || `<div class="small-muted">尚無設定額度卡片。</div>`;
+          <div class="cap-card ${cardStateCls}">
+            <button type="button" class="cap-card-hdr" data-cap-fold="${esc(c.id)}" aria-expanded="${!isCollapsed}">
+              <div class="cap-card-left">
+                <span class="cap-card-accent" style="background:${themeObj.grad};"></span>
+                <div class="cap-card-name-wrap">
+                  <div class="cap-card-name">${esc(c.name)}</div>
+                  ${c.active_plan ? `<div class="cap-card-plan">${esc(c.active_plan)}</div>` : ""}
+                </div>
+              </div>
+              <div class="cap-card-right">
+                <div class="cap-card-stat">
+                  <div class="cap-card-amt" style="color:${pct >= 100 ? "var(--rose)" : "var(--ink)"};">
+                    NT$ ${fmt(used)}${cap > 0 ? ` / ${fmt(cap)}` : ""}
+                  </div>
+                  <div style="margin-top:2px;">
+                    ${cap > 0
+                      ? `<span class="badge ${pctBadgeCls}" style="font-size:10px;padding:1px 6px;">${pct >= 100 ? `${pct}% 已滿` : `${pct}%`}</span>`
+                      : `<span class="badge badge-primary" style="font-size:10px;padding:1px 6px;">無上限</span>`}
+                  </div>
+                </div>
+                <span class="cap-card-chev">${isCollapsed ? "▾" : "▴"}</span>
+              </div>
+            </button>
+            ${isCollapsed
+              ? (cap > 0 ? `<div class="prog-track slim"><div class="prog-fill ${cls}" style="width:${pct}%"></div></div>` : "")
+              : `
+                <div class="cap-card-body">
+                  <div style="display:flex;gap:5px;flex-wrap:wrap;">
+                    <span class="badge badge-gold" style="font-size:10.5px;">${esc(win.shortBadge)}</span>
+                    <span class="small-muted" style="align-self:center;">${esc(win.label)}${win.resetHint ? "・" + esc(win.resetHint) : ""}</span>
+                  </div>
+                  ${cap > 0 ? `<div class="prog-track"><div class="prog-fill ${cls}" style="width:${pct}%"></div></div>` : ""}
+                  <div class="small-muted" style="line-height:1.45;">${cap > 0 ? (used >= cap ? "⚠️ 本期加碼額度已滿，建議改刷其他主力卡！" : `本期還可刷 NT$ ${fmt(cap - used)}${c.cap_rate ? "｜" + esc(c.cap_rate) : ""}`) : esc(c.cap_rate)}</div>
+                </div>`}
+          </div>`;
+      }).join("") || `<div class="card"><div class="small-muted">尚無設定額度卡片。</div></div>`;
+
+      capsEl.querySelectorAll("[data-cap-fold]").forEach(btn => {
+        btn.addEventListener("click", () => {
+          const cid = btn.dataset.capFold;
+          capFoldMap[cid] = !capFoldMap[cid];
+          saveCapFoldMap();
+          renderSpending();
+        });
+      });
 
       document.getElementById("spLogScopeBtn").textContent = spLogAll ? "顯示：全部紀錄" : `顯示：${ui.ym}`;
       const shownLogs = spLogAll ? store.logs.slice(0, 60) : store.logs.filter(l => logDateStr(l).startsWith(ui.ym));
@@ -4274,6 +4428,6 @@
     boot();
   })();
   </script>
-  <script src="./wealth.js?v=47"></script>
+  <script src="./wealth.js?v=48"></script>
 </body>
 </html>
