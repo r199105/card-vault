@@ -2060,9 +2060,20 @@
     async function upsertLog(l) {
       l.owner_id = user ? user.id : "local";
       const i = store.logs.findIndex(x => x.id === l.id);
-      if (i >= 0) store.logs[i] = l; else store.logs.unshift(l);
+      if (i >= 0) {
+        if (!l.created_at && store.logs[i].created_at) l.created_at = store.logs[i].created_at;
+        store.logs[i] = l;
+      } else {
+        if (!l.created_at) l.created_at = new Date().toISOString();
+        store.logs.unshift(l);
+      }
       saveStore();
-      if (isCloud()) { const { error } = await sb.from("cc_logs").upsert(l); if (error) throw error; }
+      if (isCloud()) {
+        const payload = Object.assign({}, l);
+        delete payload.created_at;
+        const { error } = await sb.from("cc_logs").upsert(payload, { defaultToNull: false });
+        if (error) throw error;
+      }
     }
     async function deleteLog(id) {
       store.logs = store.logs.filter(x => x.id !== id);
@@ -4263,6 +4274,6 @@
     boot();
   })();
   </script>
-  <script src="./wealth.js?v=46"></script>
+  <script src="./wealth.js?v=47"></script>
 </body>
 </html>

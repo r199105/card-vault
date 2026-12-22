@@ -9494,6 +9494,19 @@
     ])];
     const memList = [...new Set([...bkCfg.members, ...(m.member ? [m.member] : [])])];
 
+    const st = CV.getStore ? CV.getStore() : { cards: [], logs: [] };
+    const cards = st.cards || [];
+    const existingLogs = st.logs || [];
+    const oldCcLogId = m.cc_log_id || "";
+    const existingLog = oldCcLogId ? existingLogs.find(l => l.id === oldCcLogId) : null;
+    const existingLogMeta = (existingLog && CV.getMeta) ? CV.getMeta(existingLog.note) : {};
+    let ccSync = !isTransferTx && editMode === "expense" && Boolean(existingLog || (oldCcLogId && !existingLogs.length));
+    const initAcctObj = allAccts.find(a => a.name === (m.account_name || "現金")) || null;
+    const initCardCand = (existingLog && existingLog.card_id) || m.card_id || (initAcctObj && initAcctObj.cardId) || (cards[0] ? cards[0].id : "");
+    let ccCardId = cards.some(c => c.id === initCardCand) ? initCardCand : (cards[0] ? cards[0].id : "");
+    let ccChannel = (existingLog && existingLog.title) ? existingLog.title : "";
+    let ccPoolId = existingLogMeta.pool_id || m.card_pool_id || (ccSync ? "__none__" : "");
+
     function buildCatOpts(mode, selCatId, selCatName) {
       const list = getBkCats(mode);
       let matched = list.find(c => c.id === selCatId || c.name.toLowerCase() === String(selCatName || "").toLowerCase());
@@ -9541,23 +9554,164 @@
         <div><label class="lbl">標籤</label><input id="ebkTag" class="inp" type="text" value="${CV.esc(m.tag || "")}" placeholder="#標籤" /></div>
         <div><label class="lbl">備註</label><input id="ebkNote" class="inp" type="text" value="${CV.esc(tx.note || "")}" /></div>
       </div>
+      <div id="ebkCcWrap" style="display:none;background:var(--surface-soft);border:1px solid var(--border);border-radius:10px;padding:9px 11px;margin-bottom:9px;"></div>
       <div class="small-muted" style="margin-bottom:10px;">
         ${isTransferTx
           ? "⇄ 轉帳紀錄不計入月損益支出與收入。"
           : (syncPnl
-            ? "💡 此筆為 App 新增紀錄，儲存後將自動同步更新月損益表差額。"
-            : "📥 此筆為歷史 CSV 匯入紀錄（不重複計入歷史月損益快照），修改僅更新記帳明細。")}
+            ? "💡 此筆為 App 新增紀錄，儲存後將自動同步更新月損益表差額與信用卡額度。"
+            : "📥 此筆為歷史 CSV 匯入紀錄（不重複計入歷史月損益快照），修改僅更新記帳明細與所選信用卡額度。")}
       </div>
       <button id="ebkSaveBtn" type="button" class="primary-btn">💾 儲存修改</button>
     `;
     const modeSel = document.getElementById("ebkMode");
     const catSel = document.getElementById("ebkCat");
+    const acctSel = document.getElementById("ebkAcct");
+    const amtInp = document.getElementById("ebkAmt");
+    const ccWrap = document.getElementById("ebkCcWrap");
+
+    function getCurrentEditCat() {
+      const list = getBkCats(editMode);
+      return (catSel && list.find(c => c.id === catSel.value)) || list[0];
+    }
+
+    function updateCcMinWarn() {
+      const warnEl = document.getElementById("ebkPoolMinWarn");
+      if (!warnEl) return;
+      const selCard = cards.find(c => c.id === ccCardId) || null;
+      const selCardPools = (selCard && CV.getCardCapPools) ? CV.getCardCapPools(selCard).filter(p => !p.isLegacy) : [];
+      const curPool = selCardPools.find(p => p.id === ccPoolId) || null;
+      const curAmt = Number(parseFloat(amtInp.value)) || 0;
+      if (curPool && curPool.min_tx > 0 && curAmt > 0 && curAmt < curPool.min_tx) {
+        warnEl.style.display = "block";
+        warnEl.textContent = `⚠️ 「${curPool.name}」需單筆滿 NT$${CV.fmt(curPool.min_tx)}（目前 NT$${CV.fmt(curAmt)}）`;
+      } else {
+        warnEl.style.display = "none";
+        warnEl.textContent = "";
+      }
+    }
+
+    function renderCcSection() {
+      if (!ccWrap) return;
+      if (isTransferTx || editMode !== "expense" || !cards.length) {
+        ccWrap.style.display = "none";
+        ccWrap.innerHTML = "";
+        return;
+      }
+      ccWrap.style.display = "block";
+      const curCat = getCurrentEditCat();
+      const catDefaultCh = curCat ? `${curCat.icon} ${curCat.name}` : "";
+      const selCard = cards.find(c => c.id === ccCardId) || cards[0];
+      if (selCard) ccCardId = selCard.id;
+      const cardBestSubs = selCard && CV.expandTags
+        ? [...new Set(CV.expandTags(selCard.best_for || []).map(t => t.includes("/") ? t.split("/")[1] : t).filter(Boolean))]
+        : [];
+      const sceneGroups = CV.SCENE_TREE || [];
+      const allKnownCh = new Set([catDefaultCh, ...cardBestSubs, ...sceneGroups.flatMap(g => g.subs || [])]);
+      const activeCh = ccChannel || catDefaultCh;
+      const hasCustomCh = Boolean(activeCh && !allKnownCh.has(activeCh));
+      const selCardPools = (selCard && CV.getCardCapPools) ? CV.getCardCapPools(selCard).filter(p => !p.isLegacy) : [];
+      if (selCardPools.length && ccPoolId !== "__none__" && !selCardPools.some(p => p.id === ccPoolId)) {
+        const noteNow = (document.getElementById("ebkNote") && document.getElementById("ebkNote").value) || tx.note || "";
+        const transitHint = (curCat && curCat.id === "transit") || /交通|suica|pasmo|icoca/i.test(`${curCat ? curCat.name : ""} ${noteNow}`);
+        const hit = transitHint ? selCardPools.find(p => /交通|suica|pasmo|icoca/i.test(p.name)) : null;
+        ccPoolId = (hit || selCardPools[0]).id;
+      }
+
+      ccWrap.innerHTML = `
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+          <span style="font-size:12.5px;font-weight:700;color:var(--primary);">💳 同步計入信用卡額度追蹤</span>
+          <label class="bk-switch"><input type="checkbox" id="ebkSyncCcChk" ${ccSync ? "checked" : ""} /><span class="bk-slider"></span></label>
+        </div>
+        ${ccSync ? `
+          <div class="form-2" style="margin-top:8px;margin-bottom:0;">
+            <div>
+              <label class="lbl">刷卡卡片</label>
+              <select id="ebkCardSel" class="sel" style="font-size:12px;padding:6px 8px;">
+                ${cards.map(c => `<option value="${CV.esc(c.id)}" ${ccCardId === c.id ? "selected" : ""}>${CV.esc(c.name)}</option>`).join("")}
+              </select>
+            </div>
+            <div>
+              <label class="lbl">消費通路</label>
+              <select id="ebkCardChSel" class="sel" style="font-size:12px;padding:6px 8px;">
+                ${hasCustomCh ? `<option value="${CV.esc(activeCh)}" selected>${CV.esc(activeCh)}</option>` : ""}
+                <option value="${CV.esc(catDefaultCh)}" ${activeCh === catDefaultCh ? "selected" : ""}>通路：${CV.esc(catDefaultCh)}</option>
+                ${cardBestSubs.length ? `<optgroup label="⭐ 此卡適用通路">${cardBestSubs.map(s => `<option value="${CV.esc(s)}" ${activeCh === s ? "selected" : ""}>${CV.esc(s)}</option>`).join("")}</optgroup>` : ""}
+                ${sceneGroups.map(g => `<optgroup label="${CV.esc(g.label)}">${g.subs.map(s => `<option value="${CV.esc(s)}" ${activeCh === s ? "selected" : ""}>${CV.esc(s)}</option>`).join("")}</optgroup>`).join("")}
+              </select>
+            </div>
+          </div>
+          ${selCardPools.length ? `
+            <div style="margin-top:6px;">
+              <label class="lbl">子額度池</label>
+              <select id="ebkCardPoolSel" class="sel" style="font-size:12px;padding:6px 8px;">
+                ${selCardPools.map(p => {
+                  const used = CV.getPoolCapSpend ? CV.getPoolCapSpend(selCard, p) : 0;
+                  const rem = Math.max(0, p.cap - used);
+                  const minTxt = p.min_tx > 0 ? `・單筆滿$${CV.fmt(p.min_tx)}` : "";
+                  return `<option value="${CV.esc(p.id)}" ${ccPoolId === p.id ? "selected" : ""}>🎯 ${CV.esc(p.name)}（剩 NT$${CV.fmt(rem)}${minTxt}）</option>`;
+                }).join("")}
+                <option value="__none__" ${ccPoolId === "__none__" ? "selected" : ""}>⚪ 一般消費（不佔加碼額度池）</option>
+              </select>
+              <div id="ebkPoolMinWarn" style="display:none;margin-top:4px;font-size:11px;color:var(--rose);font-weight:700;"></div>
+            </div>` : ""}` : ""}`;
+
+      const syncChk = document.getElementById("ebkSyncCcChk");
+      if (syncChk) syncChk.addEventListener("change", e => {
+        ccSync = e.target.checked;
+        if (ccSync && !ccPoolId) ccPoolId = "";
+        renderCcSection();
+      });
+      const cSel = document.getElementById("ebkCardSel");
+      if (cSel) cSel.addEventListener("change", e => {
+        ccCardId = e.target.value;
+        ccPoolId = "";
+        renderCcSection();
+      });
+      const chSel = document.getElementById("ebkCardChSel");
+      if (chSel) chSel.addEventListener("change", e => { ccChannel = e.target.value; });
+      const cpSel = document.getElementById("ebkCardPoolSel");
+      if (cpSel) cpSel.addEventListener("change", e => {
+        ccPoolId = e.target.value;
+        updateCcMinWarn();
+      });
+      updateCcMinWarn();
+    }
+
     if (!isTransferTx && catSel) {
+      let prevCatDefaultCh = (() => {
+        const c = getCurrentEditCat();
+        return c ? `${c.icon} ${c.name}` : "";
+      })();
       modeSel.addEventListener("change", () => {
         editMode = modeSel.value;
         catSel.innerHTML = buildCatOpts(editMode, "", "");
+        const nextCat = getCurrentEditCat();
+        if (!ccChannel || ccChannel === prevCatDefaultCh) ccChannel = nextCat ? `${nextCat.icon} ${nextCat.name}` : "";
+        prevCatDefaultCh = nextCat ? `${nextCat.icon} ${nextCat.name}` : "";
+        renderCcSection();
+      });
+      catSel.addEventListener("change", () => {
+        const nextCat = getCurrentEditCat();
+        const nextCh = nextCat ? `${nextCat.icon} ${nextCat.name}` : "";
+        if (!ccChannel || ccChannel === prevCatDefaultCh) ccChannel = nextCh;
+        prevCatDefaultCh = nextCh;
+        renderCcSection();
       });
     }
+    if (!isTransferTx && acctSel) {
+      acctSel.addEventListener("change", () => {
+        const picked = allAccts.find(a => a.name === acctSel.value);
+        if (picked && picked.isCard && picked.cardId && cards.some(c => c.id === picked.cardId) && ccCardId !== picked.cardId) {
+          ccCardId = picked.cardId;
+          ccPoolId = "";
+          renderCcSection();
+        }
+      });
+    }
+    if (amtInp) amtInp.addEventListener("input", updateCcMinWarn);
+    renderCcSection();
+
     document.getElementById("ebkSaveBtn").addEventListener("click", async () => {
       const newMode = isTransferTx ? "transfer" : modeSel.value;
       const newDate = document.getElementById("ebkDate").value || tx.tx_date;
@@ -9569,76 +9723,133 @@
       const newTag = document.getElementById("ebkTag").value.trim();
       const newNote = document.getElementById("ebkNote").value.trim();
 
-      if (isTransferTx) {
-        const newMeta = Object.assign({}, m, { member: newMem, account_name: newAcctName, tag: newTag });
+      const saveBtn = document.getElementById("ebkSaveBtn");
+      saveBtn.disabled = true;
+      saveBtn.textContent = "⏳ 儲存中...";
+      try {
+        if (isTransferTx) {
+          const newMeta = Object.assign({}, m, { member: newMem, account_name: newAcctName, tag: newTag });
+          await upsertRow("fin_transactions", "transactions", Object.assign({}, tx, {
+            tx_date: newDate, sell_date: newDate, broker: newYm,
+            price: newAmt, amount: newAmt, note: newNote, meta: newMeta
+          }));
+          wAddModal.classList.remove("open");
+          CV.renderAll();
+          CV.toast("已更新轉帳紀錄 ✓");
+          return;
+        }
+
+        const pool = getBkCats(newMode);
+        const newCat = pool.find(c => c.id === catSel.value) || pool[0];
+
+        const oldYm = (tx.tx_date || "").slice(0, 7);
+        const oldAmt = Number(tx.amount) || 0;
+        const oldMode = tx.tx_type;
+        const oldPnl = tx.symbol;
+        const dirtyYms = new Set();
+
+        const wantCcSync = newMode === "expense" && ccSync && Boolean(ccCardId) && Boolean(CV.upsertLog);
+        let nextCcLogId = "";
+        let nextCardId = "";
+        let nextPoolId = "";
+        let nextPoolName = "";
+        let ccAction = "none";
+
+        if (wantCcSync) {
+          nextCcLogId = oldCcLogId || CV.uuid();
+          nextCardId = ccCardId;
+          const selCardObj = cards.find(c => c.id === nextCardId) || null;
+          const chSelEl = document.getElementById("ebkCardChSel");
+          const chTitle = (chSelEl && chSelEl.value) || ccChannel || `${newCat.icon} ${newCat.name}`;
+          const poolSelEl = document.getElementById("ebkCardPoolSel");
+          const pickedPoolId = (poolSelEl ? poolSelEl.value : ccPoolId) || "";
+          let ccNote = `[記帳] ${newMem}${newNote ? "・" + newNote : ""}`;
+          if (pickedPoolId && pickedPoolId !== "__none__") {
+            nextPoolId = pickedPoolId;
+            const pObj = (CV.getCardCapPools && selCardObj) ? CV.getCardCapPools(selCardObj).find(p => p.id === nextPoolId) : null;
+            nextPoolName = pObj ? pObj.name : "";
+            if (CV.joinMeta) ccNote = CV.joinMeta(ccNote, { pool_id: nextPoolId, pool_name: nextPoolName });
+          }
+          await CV.upsertLog({
+            id: nextCcLogId,
+            card_id: nextCardId,
+            benefit_id: null,
+            log_type: "spend",
+            period_ym: newYm,
+            log_date: newDate,
+            amount: newAmt,
+            saved_value: 0,
+            title: chTitle,
+            note: ccNote
+          });
+          ccAction = oldCcLogId ? "updated" : "added";
+        } else if (oldCcLogId && CV.deleteLog) {
+          await CV.deleteLog(oldCcLogId);
+          ccAction = "removed";
+        }
+
+        const matchedAcct = allAccts.find(a => a.name === newAcctName);
+        const newMeta = Object.assign({}, m, {
+          cat_id: newCat.id,
+          cat_name: newCat.name,
+          pnl_key: newCat.pnlKey,
+          member: newMem,
+          tag: newTag,
+          account_id: matchedAcct ? matchedAcct.id : (m.account_id || `csv:${newAcctName}`),
+          account_name: newAcctName,
+          card_id: nextCardId,
+          cc_log_id: nextCcLogId,
+          card_pool_id: nextPoolId,
+          card_pool_name: nextPoolName
+        });
+
         await upsertRow("fin_transactions", "transactions", Object.assign({}, tx, {
-          tx_date: newDate, sell_date: newDate, broker: newYm,
-          price: newAmt, amount: newAmt, note: newNote, meta: newMeta
+          tx_type: newMode,
+          tx_date: newDate,
+          sell_date: newDate,
+          symbol: newCat.pnlKey,
+          name: `${newCat.icon} ${newCat.name}`,
+          broker: newYm,
+          price: newAmt,
+          amount: newAmt,
+          note: newNote,
+          meta: newMeta
         }));
+
+        if (syncPnl) {
+          const oldSnap = W.snapshots.find(s => s.ym === oldYm && !s.is_forecast);
+          if (oldSnap) {
+            const od = ensureSnapDetails(oldSnap);
+            if (oldMode === "income") {
+              od.inc[oldPnl] = OVERWRITE_INC_PNL_KEYS.has(oldPnl) ? sumMonthBookkeeping(oldYm).inc[oldPnl] : Math.max(0, Math.round((Number(od.inc[oldPnl]) || 0) - oldAmt));
+            } else if (OVERWRITE_EXP_PNL_KEYS.has(oldPnl)) od.exp[oldPnl] = sumMonthBookkeeping(oldYm).exp[oldPnl];
+            else od.exp[oldPnl] = Math.max(0, Math.round((Number(od.exp[oldPnl]) || 0) - oldAmt));
+            dirtyYms.add(oldYm);
+          }
+          const newSnap = W.snapshots.find(s => s.ym === newYm && !s.is_forecast);
+          if (newSnap) {
+            const nd = ensureSnapDetails(newSnap);
+            if (newMode === "income") {
+              nd.inc[newCat.pnlKey] = OVERWRITE_INC_PNL_KEYS.has(newCat.pnlKey) ? sumMonthBookkeeping(newYm).inc[newCat.pnlKey] : Math.round((Number(nd.inc[newCat.pnlKey]) || 0) + newAmt);
+            } else if (OVERWRITE_EXP_PNL_KEYS.has(newCat.pnlKey)) nd.exp[newCat.pnlKey] = sumMonthBookkeeping(newYm).exp[newCat.pnlKey];
+            else nd.exp[newCat.pnlKey] = Math.round((Number(nd.exp[newCat.pnlKey]) || 0) + newAmt);
+            dirtyYms.add(newYm);
+          }
+        }
+
+        if (dirtyYms.size) await recalcAllSnapshots(true, dirtyYms);
         wAddModal.classList.remove("open");
         CV.renderAll();
-        CV.toast("已更新轉帳紀錄 ✓");
-        return;
+        const ccMsg = ccAction === "added"
+          ? "並同步計入信用卡額度"
+          : (ccAction === "removed" ? "並取消計入信用卡額度" : (ccAction === "updated" ? "與信用卡額度" : ""));
+        CV.toast(`已更新記帳${ccMsg || "明細"} ✓`);
+      } catch (err) {
+        saveBtn.disabled = false;
+        saveBtn.textContent = "💾 儲存修改";
+        console.error("openEditBkModal save error:", err);
+        CV.toast("更新失敗：" + (err && err.message ? err.message : String(err)));
       }
-
-      const pool = getBkCats(newMode);
-      const newCat = pool.find(c => c.id === catSel.value) || pool[0];
-
-      const oldYm = (tx.tx_date || "").slice(0, 7);
-      const oldAmt = Number(tx.amount) || 0;
-      const oldMode = tx.tx_type;
-      const oldPnl = tx.symbol;
-      const dirtyYms = new Set();
-
-      const matchedAcct = allAccts.find(a => a.name === newAcctName);
-      const newMeta = Object.assign({}, m, {
-        cat_id: newCat.id,
-        cat_name: newCat.name,
-        pnl_key: newCat.pnlKey,
-        member: newMem,
-        tag: newTag,
-        account_id: matchedAcct ? matchedAcct.id : (m.account_id || `csv:${newAcctName}`),
-        account_name: newAcctName
-      });
-
-      await upsertRow("fin_transactions", "transactions", Object.assign({}, tx, {
-        tx_type: newMode,
-        tx_date: newDate,
-        sell_date: newDate,
-        symbol: newCat.pnlKey,
-        name: `${newCat.icon} ${newCat.name}`,
-        broker: newYm,
-        price: newAmt,
-        amount: newAmt,
-        note: newNote,
-        meta: newMeta
-      }));
-
-      if (syncPnl) {
-        const oldSnap = W.snapshots.find(s => s.ym === oldYm && !s.is_forecast);
-        if (oldSnap) {
-          const od = ensureSnapDetails(oldSnap);
-          if (oldMode === "income") {
-            od.inc[oldPnl] = OVERWRITE_INC_PNL_KEYS.has(oldPnl) ? sumMonthBookkeeping(oldYm).inc[oldPnl] : Math.max(0, Math.round((Number(od.inc[oldPnl]) || 0) - oldAmt));
-          } else if (OVERWRITE_EXP_PNL_KEYS.has(oldPnl)) od.exp[oldPnl] = sumMonthBookkeeping(oldYm).exp[oldPnl];
-          else od.exp[oldPnl] = Math.max(0, Math.round((Number(od.exp[oldPnl]) || 0) - oldAmt));
-          dirtyYms.add(oldYm);
-        }
-        const newSnap = W.snapshots.find(s => s.ym === newYm && !s.is_forecast);
-        if (newSnap) {
-          const nd = ensureSnapDetails(newSnap);
-          if (newMode === "income") {
-            nd.inc[newCat.pnlKey] = OVERWRITE_INC_PNL_KEYS.has(newCat.pnlKey) ? sumMonthBookkeeping(newYm).inc[newCat.pnlKey] : Math.round((Number(nd.inc[newCat.pnlKey]) || 0) + newAmt);
-          } else if (OVERWRITE_EXP_PNL_KEYS.has(newCat.pnlKey)) nd.exp[newCat.pnlKey] = sumMonthBookkeeping(newYm).exp[newCat.pnlKey];
-          else nd.exp[newCat.pnlKey] = Math.round((Number(nd.exp[newCat.pnlKey]) || 0) + newAmt);
-          dirtyYms.add(newYm);
-        }
-      }
-
-      if (dirtyYms.size) await recalcAllSnapshots(true, dirtyYms);
-      wAddModal.classList.remove("open");
-      CV.renderAll();
-      CV.toast("已更新記帳明細 ✓");
     });
     wAddModal.classList.add("open");
   }
