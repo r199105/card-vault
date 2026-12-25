@@ -12452,17 +12452,18 @@
         const isSel = ymd === bkState.calDate;
         const dayCls = isToday
           ? "bk-cal-day today-pill"
-          : `bk-cal-day${st && st.exp > 0 ? " has-exp" : (st && st.inc > 0 ? " has-inc" : "")}`;
+          : `bk-cal-day${st && st.cnt > 0 ? " has-rec" : ""}`;
         const dotsHtml = st && st.cnt > 0
           ? `<div class="bk-cal-dots">${st.inc > 0 ? `<span class="bk-cal-dot" style="background:var(--emerald);"></span>` : ""}${st.exp > 0 ? `<span class="bk-cal-dot" style="background:var(--rose);"></span>` : ""}${st.tr > 0 && !st.exp && !st.inc ? `<span class="bk-cal-dot" style="background:var(--primary);"></span>` : ""}</div>`
           : `<div class="bk-cal-dots"></div>`;
+        const isIncOnly = !!(st && st.inc > 0 && !(st.exp > 0));
         const amtLbl = st ? (st.exp > 0 ? fmtCalAmt(st.exp) : (st.inc > 0 ? `+${fmtCalAmt(st.inc)}` : "")) : "";
 
         calCellsHtml += `
           <button type="button" class="bk-cal-cell${isOther ? " other" : ""}${isSel ? " selected" : ""}" data-bk-calday="${ymd}">
             <span class="${dayCls}">${isToday ? "今天" : dNum}</span>
             ${dotsHtml}
-            <span class="bk-cal-amt">${amtLbl}</span>
+            <span class="bk-cal-amt${isIncOnly ? " inc-only" : ""}">${amtLbl}</span>
           </button>`;
       }
 
