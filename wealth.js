@@ -1044,7 +1044,7 @@
   }
 
   function isTxOpen(tx) {
-    if (["dividend", "ipo", "cashflow", "income", "expense", "transfer", "bk_recurring", "rsu_grant", "fire_plan", "etf_target", "policy_cov"].includes(tx.tx_type)) return false;
+    if (["dividend", "ipo", "cashflow", "income", "expense", "transfer", "bk_recurring", "rsu_grant", "fire_plan", "etf_target", "policy_cov", "bill_tpl"].includes(tx.tx_type)) return false;
     return !tx.sell_date;
   }
 
@@ -1307,7 +1307,7 @@
         irr = computeXirr([{ date: tx.tx_date, amount: -costNative }, { date: endDate, amount: valNative }]);
       }
       cfsTwd = (costNative > 0 && valNative > 0) ? [{ date: tx.tx_date, amount: -costTwd }, { date: endDate, amount: costTwd + pnlTwd }] : [];
-    } else if (["dividend", "ipo", "cashflow", "income", "expense", "transfer", "bk_recurring", "rsu_grant", "fire_plan", "etf_target", "policy_cov"].includes(tx.tx_type)) {
+    } else if (["dividend", "ipo", "cashflow", "income", "expense", "transfer", "bk_recurring", "rsu_grant", "fire_plan", "etf_target", "policy_cov", "bill_tpl"].includes(tx.tx_type)) {
       pnlNative = tx.tx_type === "dividend" ? (div || costNative) : (tx.tx_type === "ipo" ? (Number(tx.realized_pnl) || 0) : 0);
       pnlTwd = pnlNative * fx;
       valNative = costNative;
@@ -1358,7 +1358,7 @@
   function getPositionLots(pos) {
     const ns = normSym(pos.symbol);
     const matching = W.transactions.filter(tx => {
-      if (["dividend", "ipo", "cashflow", "income", "expense", "transfer", "bk_recurring", "rsu_grant", "option", "fire_plan", "etf_target", "policy_cov"].includes(tx.tx_type)) return false;
+      if (["dividend", "ipo", "cashflow", "income", "expense", "transfer", "bk_recurring", "rsu_grant", "option", "fire_plan", "etf_target", "policy_cov", "bill_tpl"].includes(tx.tx_type)) return false;
       if (pos.market === "BOND") {
         if (tx.tx_type !== "bond") return false;
         if (tx.name !== pos.name || tx.broker !== pos.broker) return false;
@@ -3215,7 +3215,7 @@
     } else {
       // Transactions + Open/Closed Filter + Full Edit + Bond Coupon + XIRR (Cashflow lives in 資金調度; Dividends live inside each lot!)
       const q = txSearchQ.trim().toLowerCase();
-      const nonLedgerTxs = W.transactions.filter(tx => !["income", "expense", "transfer", "bk_recurring", "rsu_grant", "cashflow", "dividend", "fire_plan", "etf_target", "policy_cov"].includes(tx.tx_type));
+      const nonLedgerTxs = W.transactions.filter(tx => !["income", "expense", "transfer", "bk_recurring", "rsu_grant", "cashflow", "dividend", "fire_plan", "etf_target", "policy_cov", "bill_tpl"].includes(tx.tx_type));
       if (txTypeFilter === "cashflow" || txTypeFilter === "dividend") txTypeFilter = "all";
       const openAllCnt = nonLedgerTxs.filter(isTxOpen).length;
       const closedAllCnt = nonLedgerTxs.length - openAllCnt;
@@ -5337,6 +5337,413 @@
   }
 
   // ---- View 4 Sub-Tab 3: Monthly Credit Card & Loan Bills (#walletBillsPanel) ----
+  // ---- Credit Card Bill Templates & Taiwan Business-Day Date Engine ----
+  // Verified Taiwan official bank/public holidays (行政院人事行政總處 114–117 年辦公日曆表)
+  const TW_BANK_HOLIDAYS = new Set([
+    // 2025 (114年)
+    "2025-01-01",
+    "2025-01-27", "2025-01-28", "2025-01-29", "2025-01-30", "2025-01-31",
+    "2025-02-28",
+    "2025-04-03", "2025-04-04",
+    "2025-05-01",
+    "2025-05-30",
+    "2025-09-29",
+    "2025-10-06", "2025-10-10", "2025-10-24",
+    "2025-12-25",
+    // 2026 (115年) — 0 補班
+    "2026-01-01",
+    "2026-02-16", "2026-02-17", "2026-02-18", "2026-02-19", "2026-02-20",
+    "2026-02-27",
+    "2026-04-03", "2026-04-06",
+    "2026-05-01",
+    "2026-06-19",
+    "2026-09-25", "2026-09-28",
+    "2026-10-09", "2026-10-26",
+    "2026-12-25",
+    // 2027 (116年) — 0 補班
+    "2027-01-01",
+    "2027-02-04", "2027-02-05", "2027-02-08", "2027-02-09", "2027-02-10",
+    "2027-03-01",
+    "2027-04-05", "2027-04-06",
+    "2027-04-30",
+    "2027-06-09",
+    "2027-09-15", "2027-09-28",
+    "2027-10-11", "2027-10-25",
+    "2027-12-24", "2027-12-31",
+    // 2028 (117年) — 主要國定假日
+    "2028-01-25", "2028-01-26", "2028-01-27", "2028-01-28", "2028-01-31",
+    "2028-02-28",
+    "2028-04-03", "2028-04-04",
+    "2028-05-01",
+    "2028-05-29",
+    "2028-09-28",
+    "2028-10-03", "2028-10-10", "2028-10-25",
+    "2028-12-25"
+  ]);
+  const TW_MAKEUP_WORKDAYS = new Set(["2025-02-08"]);
+  const TW_SOLAR_FIXED_MDS = new Set(["01-01", "02-28", "04-04", "04-05", "05-01", "09-28", "10-10", "10-25", "12-25"]);
+  const DOW_ZH = ["日", "一", "二", "三", "四", "五", "六"];
+  const BILL_RULE_LABELS = {
+    prev_biz: "遇假日提前營業日",
+    next_biz: "遇假日延後營業日",
+    fixed: "固定該日（不調整）"
+  };
+  const BILL_RULE_SHORT = {
+    prev_biz: "假日提前",
+    next_biz: "假日延後",
+    fixed: "固定"
+  };
+
+  function pad2(n) { return String(n).padStart(2, "0"); }
+
+  function daysInYm(y, m) {
+    return new Date(Date.UTC(y, m, 0)).getUTCDate();
+  }
+
+  function addMonthsToYm(ym, offset) {
+    const [y, m] = String(ym || "").split("-").map(Number);
+    if (!y || !m) return String(ym || "");
+    const d = new Date(Date.UTC(y, (m - 1) + (Number(offset) || 0), 1));
+    return `${d.getUTCFullYear()}-${pad2(d.getUTCMonth() + 1)}`;
+  }
+
+  function shiftYmdDays(ymdStr, deltaDays) {
+    const [y, m, d] = String(ymdStr || "").split("-").map(Number);
+    if (!y || !m || !d) return String(ymdStr || "");
+    const dt = new Date(Date.UTC(y, m - 1, d + (Number(deltaDays) || 0)));
+    return `${dt.getUTCFullYear()}-${pad2(dt.getUTCMonth() + 1)}-${pad2(dt.getUTCDate())}`;
+  }
+
+  function getYmdDow(ymdStr) {
+    const [y, m, d] = String(ymdStr || "").split("-").map(Number);
+    if (!y || !m || !d) return 0;
+    return new Date(Date.UTC(y, m - 1, d)).getUTCDay();
+  }
+
+  function isTwNonBizDay(ymdStr) {
+    if (!ymdStr || !/^\d{4}-\d{2}-\d{2}$/.test(ymdStr)) return false;
+    if (TW_MAKEUP_WORKDAYS.has(ymdStr)) return false;
+    const dow = getYmdDow(ymdStr);
+    if (dow === 0 || dow === 6) return true;
+    if (TW_BANK_HOLIDAYS.has(ymdStr)) return true;
+    const yr = Number(ymdStr.slice(0, 4));
+    if (yr > 2028 && TW_SOLAR_FIXED_MDS.has(ymdStr.slice(5))) return true;
+    return false;
+  }
+
+  function calcBillRuleDate(targetYm, dayOfMonth, rule, monthOffset) {
+    const dayNum = Math.max(1, Math.min(31, Math.round(Number(dayOfMonth) || 0)));
+    if (!targetYm || !dayNum) return { date: "", rawDate: "", shifted: false, rule: rule || "fixed", dow: "" };
+    const baseYm = addMonthsToYm(targetYm, Number(monthOffset) || 0);
+    const [y, m] = baseYm.split("-").map(Number);
+    const clamped = Math.min(dayNum, daysInYm(y, m));
+    const rawDate = `${y}-${pad2(m)}-${pad2(clamped)}`;
+    const effRule = (rule === "prev_biz" || rule === "next_biz" || rule === "fixed") ? rule : "fixed";
+    let cur = rawDate;
+    if (effRule === "prev_biz") {
+      let guard = 0;
+      while (isTwNonBizDay(cur) && guard < 15) {
+        cur = shiftYmdDays(cur, -1);
+        guard += 1;
+      }
+    } else if (effRule === "next_biz") {
+      let guard = 0;
+      while (isTwNonBizDay(cur) && guard < 15) {
+        cur = shiftYmdDays(cur, 1);
+        guard += 1;
+      }
+    }
+    return {
+      date: cur,
+      rawDate,
+      shifted: cur !== rawDate,
+      rule: effRule,
+      dow: DOW_ZH[getYmdDow(cur)] || ""
+    };
+  }
+
+  function resolveBillTplDatesForYm(tpl, targetYm) {
+    const sDay = Number(tpl && tpl.stmt_day) || 0;
+    const dDay = Number(tpl && tpl.due_day) || 0;
+    const rawOff = tpl ? tpl.stmt_offset : "auto";
+    const stmtOffset = (rawOff === -1 || rawOff === "-1")
+      ? -1
+      : ((rawOff === 0 || rawOff === "0") ? 0 : (sDay > 0 && dDay > 0 && sDay > dDay ? -1 : 0));
+    const stmt = sDay > 0
+      ? calcBillRuleDate(targetYm, sDay, tpl.stmt_rule || "prev_biz", stmtOffset)
+      : { date: "", rawDate: "", shifted: false, rule: tpl.stmt_rule || "prev_biz", dow: "" };
+    const due = dDay > 0
+      ? calcBillRuleDate(targetYm, dDay, tpl.due_rule || "next_biz", 0)
+      : { date: "", rawDate: "", shifted: false, rule: tpl.due_rule || "next_biz", dow: "" };
+    return { stmt, due, stmtOffset };
+  }
+
+  function billCardKey(bank, cardName) {
+    return `${String(bank || "").trim().toLowerCase()}|${String(cardName || "").trim().toLowerCase()}`;
+  }
+
+  function parseBillTplTx(tx) {
+    const m = (tx && tx.meta) || {};
+    const bank = String(m.bank || tx.broker || "").trim();
+    const cardName = String(m.card_name || "").trim() || String(tx.name || "").replace(new RegExp(`^${bank}\\s*`), "").trim();
+    const stmtDay = Number(m.stmt_day) || 0;
+    const dueDay = Number(m.due_day) || 0;
+    const stmtOffset = (m.stmt_offset === -1 || m.stmt_offset === 0) ? m.stmt_offset : "auto";
+    const stmtRule = ["prev_biz", "next_biz", "fixed"].includes(m.stmt_rule) ? m.stmt_rule : "prev_biz";
+    const dueRule = ["prev_biz", "next_biz", "fixed"].includes(m.due_rule) ? m.due_rule : "next_biz";
+    const defAmt = Number(m.default_amount ?? tx.amount) || 0;
+    return {
+      id: tx.id,
+      bank,
+      card_name: cardName,
+      autopay: m.autopay !== false,
+      stmt_day: stmtDay,
+      stmt_offset: stmtOffset,
+      stmt_rule: stmtRule,
+      due_day: dueDay,
+      due_rule: dueRule,
+      default_amount: defAmt,
+      active: m.active !== false,
+      sort_order: Number(m.sort_order) || 0,
+      note: String(m.note || tx.note || ""),
+      _tx: tx
+    };
+  }
+
+  function inferBillTemplatesFromBills() {
+    if (!W.bills.length) return [];
+    const yms = Array.from(new Set(W.bills.map(b => b.ym).filter(Boolean))).sort();
+    if (!yms.length) return [];
+    const latestYm = yms[yms.length - 1];
+    const recentYms = new Set(yms.slice(-4));
+    const latestList = W.bills
+      .filter(b => b.ym === latestYm)
+      .sort((a, b) => (a.sort_order - b.sort_order) || (a.due_date || "").localeCompare(b.due_date || ""));
+
+    const historyByKey = new Map();
+    W.bills.forEach(b => {
+      if (!recentYms.has(b.ym)) return;
+      const k = billCardKey(b.bank, b.card_name);
+      if (!historyByKey.has(k)) historyByKey.set(k, []);
+      historyByKey.get(k).push(b);
+    });
+
+    function pickModeDay(samples, field) {
+      const counts = new Map();
+      let allMonthEnd = true;
+      let validCnt = 0;
+      samples.forEach(s => {
+        const dt = String(s[field] || "").slice(0, 10);
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(dt)) return;
+        validCnt += 1;
+        const [yy, mm, dd] = dt.split("-").map(Number);
+        if (dd < daysInYm(yy, mm)) allMonthEnd = false;
+        counts.set(dd, (counts.get(dd) || 0) + 1);
+      });
+      if (!validCnt) return 0;
+      if (allMonthEnd && validCnt >= 2) return 31;
+      // Pick most frequent day (tie-break: earliest/smallest day, which tends to be the unshifted base day for due_date)
+      let bestDay = 0, bestCnt = -1;
+      counts.forEach((cnt, d) => {
+        if (cnt > bestCnt || (cnt === bestCnt && d < bestDay)) {
+          bestCnt = cnt;
+          bestDay = d;
+        }
+      });
+      return bestDay;
+    }
+
+    return latestList.map((b, idx) => {
+      const k = billCardKey(b.bank, b.card_name);
+      const samples = historyByKey.get(k) || [b];
+      const stmtDay = pickModeDay(samples, "statement_date");
+      const dueDay = pickModeDay(samples, "due_date");
+      const isSameDayLoan = b.statement_date && b.due_date && b.statement_date === b.due_date;
+      const hasPrevStmt = samples.some(s => s.statement_date && s.ym && s.statement_date.slice(0, 7) < s.ym);
+      const stmtOffset = hasPrevStmt ? -1 : 0;
+      const isLoan = /房貸|信貸/.test(b.card_name || "");
+      return {
+        id: `inferred-${idx + 1}-${k}`,
+        bank: b.bank,
+        card_name: b.card_name,
+        autopay: Boolean(b.autopay),
+        stmt_day: stmtDay,
+        stmt_offset: stmtOffset,
+        stmt_rule: isSameDayLoan ? "next_biz" : "prev_biz",
+        due_day: dueDay,
+        due_rule: "next_biz",
+        default_amount: isLoan ? (Number(b.amount) || 0) : 0,
+        active: true,
+        sort_order: Number(b.sort_order) || (idx + 1),
+        note: "",
+        _inferred: true
+      };
+    });
+  }
+
+  function getBillTemplates(opts = {}) {
+    const raw = W.transactions.filter(tx => tx.tx_type === "bill_tpl");
+    if (raw.length) {
+      let list = raw.map(parseBillTplTx);
+      if (!opts.includeInactive) list = list.filter(t => t.active !== false);
+      list.sort((a, b) => (a.due_day || 99) - (b.due_day || 99) || (a.sort_order - b.sort_order) || a.bank.localeCompare(b.bank));
+      return { isSeeded: true, list };
+    }
+    const inferred = inferBillTemplatesFromBills();
+    inferred.sort((a, b) => (a.due_day || 99) - (b.due_day || 99) || (a.sort_order - b.sort_order));
+    return { isSeeded: false, list: inferred };
+  }
+
+  function buildBillTplTxRow(tpl, existingTx) {
+    const bank = String(tpl.bank || "").trim();
+    const cardName = String(tpl.card_name || "").trim();
+    const key = `${bank}|${cardName}`;
+    return Object.assign({}, existingTx || {
+      id: CV.uuid(),
+      tx_type: "bill_tpl",
+      currency: "TWD",
+      shares: 1,
+      price: 0,
+      tx_date: CV.localToday()
+    }, {
+      symbol: key,
+      name: `${bank} ${cardName}`.trim(),
+      broker: bank,
+      amount: Number(tpl.default_amount) || 0,
+      note: String(tpl.note || ""),
+      dedup_key: `bill_tpl|${billCardKey(bank, cardName)}`,
+      meta: {
+        bank,
+        card_name: cardName,
+        autopay: tpl.autopay !== false,
+        stmt_day: Number(tpl.stmt_day) || 0,
+        stmt_offset: (tpl.stmt_offset === -1 || tpl.stmt_offset === 0) ? tpl.stmt_offset : "auto",
+        stmt_rule: ["prev_biz", "next_biz", "fixed"].includes(tpl.stmt_rule) ? tpl.stmt_rule : "prev_biz",
+        due_day: Number(tpl.due_day) || 0,
+        due_rule: ["prev_biz", "next_biz", "fixed"].includes(tpl.due_rule) ? tpl.due_rule : "next_biz",
+        default_amount: Number(tpl.default_amount) || 0,
+        active: tpl.active !== false,
+        sort_order: Number(tpl.sort_order) || 0,
+        note: String(tpl.note || "")
+      }
+    });
+  }
+
+  async function ensureBillTemplatesSeeded() {
+    if (W.transactions.some(tx => tx.tx_type === "bill_tpl")) return;
+    const inferred = inferBillTemplatesFromBills();
+    if (!inferred.length) return;
+    const rows = [];
+    for (const tpl of inferred) {
+      const row = buildBillTplTxRow(tpl, null);
+      await upsertRow("fin_transactions", "transactions", row, undefined, { skipSave: true, localOnly: true });
+      rows.push(row);
+    }
+    saveW();
+    if (CV.isCloud() && rows.length) await batchUpsert("fin_transactions", rows);
+  }
+
+  async function generateBillsForMonth(targetYm) {
+    const { list: activeTpls } = getBillTemplates({ includeInactive: false });
+    if (!activeTpls.length) return { created: [], skipped: 0, totalActive: 0 };
+    const existingKeys = new Set(
+      W.bills.filter(b => b.ym === targetYm).map(b => billCardKey(b.bank, b.card_name))
+    );
+    const u = CV.getUser();
+    const created = [];
+    let skipped = 0;
+    activeTpls.forEach((tpl, idx) => {
+      const k = billCardKey(tpl.bank, tpl.card_name);
+      if (existingKeys.has(k)) { skipped += 1; return; }
+      const { stmt, due } = resolveBillTplDatesForYm(tpl, targetYm);
+      const defAmt = Number(tpl.default_amount) || 0;
+      created.push({
+        id: CV.uuid(),
+        owner_id: u ? u.id : "local",
+        ym: targetYm,
+        bank: tpl.bank,
+        card_name: tpl.card_name,
+        autopay: tpl.autopay !== false,
+        amount: defAmt,
+        paid_amount: 0,
+        prepaid_amount: 0,
+        unpaid_amount: defAmt,
+        statement_date: stmt.date || "",
+        due_date: due.date || "",
+        paid_date: "",
+        note: tpl.note || "",
+        sort_order: tpl.sort_order || (idx + 1)
+      });
+    });
+    if (created.length) {
+      W.bills.push(...created);
+      saveW();
+      if (CV.isCloud()) await batchUpsert("fin_monthly_bills", created);
+    }
+    return { created, skipped, totalActive: activeTpls.length };
+  }
+
+  async function syncTemplateToMonths(tpl, oldKey, fromYm, { addMissing = true, updateUnpaid = true } = {}) {
+    const yms = Array.from(new Set(W.bills.map(b => b.ym).filter(y => y && y >= fromYm))).sort();
+    if (!yms.length) return { added: 0, updated: 0 };
+    const u = CV.getUser();
+    const newKey = billCardKey(tpl.bank, tpl.card_name);
+    const dirty = [];
+    let added = 0, updated = 0;
+    yms.forEach(y => {
+      const monthBills = W.bills.filter(b => b.ym === y);
+      const match = monthBills.find(b => {
+        const bk = billCardKey(b.bank, b.card_name);
+        return bk === newKey || (oldKey && bk === oldKey);
+      });
+      const { stmt, due } = resolveBillTplDatesForYm(tpl, y);
+      if (!match && addMissing) {
+        const defAmt = Number(tpl.default_amount) || 0;
+        const row = {
+          id: CV.uuid(),
+          owner_id: u ? u.id : "local",
+          ym: y,
+          bank: tpl.bank,
+          card_name: tpl.card_name,
+          autopay: tpl.autopay !== false,
+          amount: defAmt,
+          paid_amount: 0,
+          prepaid_amount: 0,
+          unpaid_amount: defAmt,
+          statement_date: stmt.date || "",
+          due_date: due.date || "",
+          paid_date: "",
+          note: tpl.note || "",
+          sort_order: tpl.sort_order || (monthBills.length + 1)
+        };
+        W.bills.push(row);
+        dirty.push(row);
+        added += 1;
+      } else if (match && updateUnpaid && !isBillSettled(match)) {
+        const nextAmt = (Number(match.amount) === 0 && Number(tpl.default_amount) > 0) ? Number(tpl.default_amount) : Number(match.amount);
+        const nextUnpaid = Math.max(0, nextAmt - (Number(match.paid_amount) || 0) - (Number(match.prepaid_amount) || 0));
+        const nextRow = Object.assign({}, match, {
+          bank: tpl.bank,
+          card_name: tpl.card_name,
+          autopay: tpl.autopay !== false,
+          statement_date: stmt.date || match.statement_date || "",
+          due_date: due.date || match.due_date || "",
+          amount: nextAmt,
+          unpaid_amount: nextUnpaid
+        });
+        const idx = W.bills.findIndex(x => x.id === match.id);
+        if (idx >= 0) W.bills[idx] = nextRow;
+        dirty.push(nextRow);
+        updated += 1;
+      }
+    });
+    if (dirty.length) {
+      saveW();
+      if (CV.isCloud()) await batchUpsert("fin_monthly_bills", dirty);
+    }
+    return { added, updated };
+  }
+
   function isBillSettled(b) {
     if (!b) return false;
     const amt = Number(b.amount) || 0;
@@ -5355,6 +5762,9 @@
     const totUnpaid = list.reduce((s, b) => s + Math.max(0, Number(b.unpaid_amount) || 0), 0);
     const unpaidCnt = list.filter(b => !isBillSettled(b)).length;
     const paidCnt = list.length - unpaidCnt;
+    const { list: activeTpls } = getBillTemplates({ includeInactive: false });
+    const existingKeys = new Set(list.map(b => billCardKey(b.bank, b.card_name)));
+    const missingFromTplCnt = activeTpls.filter(t => !existingKeys.has(billCardKey(t.bank, t.card_name))).length;
     const bq = billSearchQ.trim().toLowerCase();
     const filtBills = list.filter(b => {
       const isPaid = isBillSettled(b);
@@ -5375,9 +5785,10 @@
           <div class="roi-box"><small>已繳／溢繳</small><b style="color:var(--emerald);">NT$ ${CV.fmt(totPaid)}</b></div>
           <div class="roi-box"><small>尚欠（入負債）</small><b style="color:${totUnpaid > 0 ? "var(--rose)" : "var(--emerald)"};">NT$ ${CV.fmt(totUnpaid)}</b></div>
         </div>
-        <div class="row-btns">
-          <button id="openAddBillBtn" type="button" class="ghost-btn">➕ 新增本月帳單</button>
-          <button id="clonePrevBillsBtn" type="button" class="ghost-btn">📋 複製上月帳單清單</button>
+        <div class="row-btns" style="flex-wrap:wrap;">
+          <button id="openAddBillBtn" type="button" class="ghost-btn" style="flex:1;min-width:110px;">➕ 新增帳單</button>
+          <button id="generateBillsBtn" type="button" class="ghost-btn" style="flex:1;min-width:128px;">${list.length && missingFromTplCnt > 0 ? `📋 補齊本月 (${missingFromTplCnt})` : "📋 依清單產生本月"}</button>
+          <button id="manageBillTplsBtn" type="button" class="ghost-btn" style="flex:1;min-width:128px;color:var(--primary);border-color:var(--primary);">⚙️ 管理卡片 (${activeTpls.length})</button>
         </div>
       </div>
 
@@ -5432,8 +5843,14 @@
                   <div><label class="lbl">已繳金額</label><input id="ebillPaid" class="inp" type="number" value="${b.paid_amount}" /></div>
                 </div>
                 <div class="form-2">
-                  <div><label class="lbl">截止日</label><input id="ebillDue" class="inp" type="date" value="${CV.esc(b.due_date || "")}" /></div>
+                  <div><label class="lbl">結帳日（單月調整）</label><input id="ebillStmt" class="inp" type="date" value="${CV.esc(b.statement_date || "")}" /></div>
+                  <div><label class="lbl">繳款截止日（單月調整）</label><input id="ebillDue" class="inp" type="date" value="${CV.esc(b.due_date || "")}" /></div>
+                </div>
+                <div class="form-2" style="align-items:center;">
                   <div><label class="lbl">備註</label><input id="ebillNote" class="inp" type="text" value="${CV.esc(b.note || "")}" /></div>
+                  <label style="display:flex;align-items:center;gap:6px;font-size:12px;font-weight:700;margin-top:16px;cursor:pointer;">
+                    <input id="ebillAutopay" type="checkbox" ${b.autopay ? "checked" : ""} /> 自動扣繳
+                  </label>
                 </div>
                 <div class="row-btns">
                   <button type="button" class="primary-btn" style="flex:1;" data-ebill-save="${b.id}">💾 儲存</button>
@@ -5470,7 +5887,7 @@
                 <button type="button" class="del-btn" data-ebill-edit="${b.id}" style="margin-top:-1px;" title="編輯帳單">✏️</button>
               </div>
             </div>`;
-        }).join("") : `<div class="small-muted" style="text-align:center;padding:16px;">${list.length ? "查無符合篩選條件的帳單。" : `${CV.esc(ym)} 尚無帳單紀錄。可用頂部 ◀▶ 切換月份，或點「📋 複製上月帳單清單」快速建立！`}</div>`}
+        }).join("") : `<div class="small-muted" style="text-align:center;padding:16px;">${list.length ? "查無符合篩選條件的帳單。" : `${CV.esc(ym)} 尚無帳單紀錄。可點「📋 依清單產生本月」依卡片結帳／繳款規則自動建立（含假日營業日調整）！`}</div>`}
         </div>` : ""}
       </div>
     `;
@@ -5493,27 +5910,31 @@
     const billClr = document.getElementById("billClearFiltBtn");
     if (billClr) billClr.addEventListener("click", () => { billSearchQ = ""; billStatusFilter = "all"; renderBillsPanel(); });
     document.getElementById("openAddBillBtn").addEventListener("click", openAddBillModal);
-    document.getElementById("clonePrevBillsBtn").addEventListener("click", async () => {
-      const [y, m] = ym.split("-").map(Number);
-      const prevD = new Date(y, m - 2, 1);
-      const prevYm = `${prevD.getFullYear()}-${String(prevD.getMonth() + 1).padStart(2, "0")}`;
-      const src = W.bills.filter(b => b.ym === prevYm);
-      if (!src.length) { CV.toast(`找不到 ${prevYm} 的帳單可複製`); return; }
-      const u = CV.getUser();
-      const created = src.map((b, i) => ({
-        id: CV.uuid(), owner_id: u ? u.id : "local", ym,
-        bank: b.bank, card_name: b.card_name, autopay: b.autopay,
-        amount: b.card_name.includes("房貸") || b.card_name.includes("信貸") ? b.amount : 0,
-        paid_amount: 0, prepaid_amount: 0,
-        unpaid_amount: b.card_name.includes("房貸") || b.card_name.includes("信貸") ? b.amount : 0,
-        statement_date: b.statement_date ? `${ym}-${b.statement_date.slice(8)}` : "",
-        due_date: b.due_date ? `${ym}-${b.due_date.slice(8)}` : "",
-        paid_date: "", note: "", sort_order: i + 1
-      }));
-      W.bills.push(...created);
-      saveW();
-      if (CV.isCloud()) await batchUpsert("fin_monthly_bills", created);
-      CV.renderAll(); CV.toast(`已複製 ${created.length} 筆 ${prevYm} 帳單架構到 ${ym} ✓`);
+    document.getElementById("manageBillTplsBtn").addEventListener("click", () => openBillTemplateManagerModal());
+    document.getElementById("generateBillsBtn").addEventListener("click", async () => {
+      const btn = document.getElementById("generateBillsBtn");
+      const prevTxt = btn.textContent;
+      btn.disabled = true;
+      btn.textContent = "⏳ 產生中...";
+      try {
+        const res = await generateBillsForMonth(ym);
+        if (!res.totalActive) {
+          CV.toast("目前卡片清單是空的，請先點「⚙️ 管理卡片」新增信用卡！");
+        } else if (!res.created.length) {
+          CV.toast(`${ym} 已包含清單中全部 ${res.totalActive} 張卡片（無須重複建立）`);
+        } else {
+          CV.renderAll();
+          CV.toast(`已依卡片清單與營業日規則產生 ${res.created.length} 筆 ${ym} 帳單${res.skipped ? `（保留既有 ${res.skipped} 筆）` : ""} ✓`);
+        }
+      } catch (err) {
+        console.error("Generate bills failed:", err);
+        CV.toast(`⚠️ 產生帳單失敗：${err && err.message ? err.message : err}`);
+      } finally {
+        if (document.getElementById("generateBillsBtn")) {
+          document.getElementById("generateBillsBtn").disabled = false;
+          document.getElementById("generateBillsBtn").textContent = prevTxt;
+        }
+      }
     });
 
     box.querySelectorAll("[data-bill-toggle]").forEach(btn => btn.addEventListener("click", async () => {
@@ -5545,16 +5966,390 @@
       await upsertRow("fin_monthly_bills", "bills", Object.assign({}, item, {
         bank: document.getElementById("ebillBank").value.trim(),
         card_name: document.getElementById("ebillCard").value.trim(),
+        autopay: document.getElementById("ebillAutopay").checked,
         amount: amt, paid_amount: paid, unpaid_amount: newUnpaid, paid_date: nextPaidDate,
-        due_date: document.getElementById("ebillDue").value, note: document.getElementById("ebillNote").value.trim()
+        statement_date: document.getElementById("ebillStmt").value,
+        due_date: document.getElementById("ebillDue").value,
+        note: document.getElementById("ebillNote").value.trim()
       }));
       editingBillId = null; CV.renderAll(); CV.toast("已更新帳單 ✓");
     }));
     box.querySelectorAll("[data-ebill-del]").forEach(b => b.addEventListener("click", async () => {
-      if (!confirm("確定刪除此筆帳單？")) return;
+      if (!confirm("確定刪除此筆帳單？（若要未來月份也不再出現，請在「⚙️ 管理卡片」移除）")) return;
       await deleteRow("fin_monthly_bills", "bills", b.dataset.ebillDel);
       editingBillId = null; CV.renderAll(); CV.toast("已刪除帳單");
     }));
+  }
+
+  function openBillTemplateManagerModal(editTplId) {
+    const curYm = CV.getUi().ym;
+    let formMode = editTplId ? "edit" : "list"; // "list" | "add" | "edit"
+    let editingId = editTplId || null;
+
+    function renderManager() {
+      const { isSeeded, list: allTpls } = getBillTemplates({ includeInactive: true });
+      const activeTpls = allTpls.filter(t => t.active !== false);
+      const inactiveTpls = allTpls.filter(t => t.active === false);
+      document.getElementById("waTitle").textContent = "⚙️ 帳單卡片清單與結帳／繳款規則";
+
+      if (formMode === "add" || formMode === "edit") {
+        const curTpl = formMode === "edit"
+          ? allTpls.find(t => t.id === editingId)
+          : {
+            bank: "", card_name: "", autopay: true,
+            stmt_day: 25, stmt_offset: "auto", stmt_rule: "prev_biz",
+            due_day: 10, due_rule: "next_biz",
+            default_amount: 0, note: ""
+          };
+        if (!curTpl) { formMode = "list"; renderManager(); return; }
+
+        const walletCards = (CV.getStore && CV.getStore() && Array.isArray(CV.getStore().cards)) ? CV.getStore().cards : [];
+        const existingActiveKeys = new Set(activeTpls.map(t => billCardKey(t.bank, t.card_name)));
+        const importableWalletCards = formMode === "add"
+          ? walletCards.filter(c => !existingActiveKeys.has(billCardKey(c.bank, c.name)))
+          : [];
+
+        const futureYms = Array.from(new Set(W.bills.map(b => b.ym).filter(y => y && y >= curYm))).sort();
+        const futureHint = futureYms.length ? futureYms.join("、") : curYm;
+
+        document.getElementById("waBody").innerHTML = `
+          <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;">
+            <b style="font-size:13.5px;">${formMode === "add" ? "➕ 新增信用卡／常駐帳單項目" : `✏️ 編輯：${CV.esc(curTpl.bank)} ${CV.esc(curTpl.card_name)}`}</b>
+            <button id="btBackListBtn" type="button" class="mini-btn">← 返回清單</button>
+          </div>
+          ${importableWalletCards.length ? `
+            <div style="margin-bottom:8px;padding:7px 9px;border-radius:9px;background:var(--surface-soft);border:1px solid var(--border);">
+              <label class="lbl" style="margin-bottom:3px;">💳 快速從卡夾帶入（可選）</label>
+              <select id="btWalletQuickSel" class="sel" style="padding:5px 8px;font-size:12px;">
+                <option value="">— 手動輸入或選擇卡夾中的信用卡 —</option>
+                ${importableWalletCards.map(c => `<option value="${CV.esc(c.id)}">${CV.esc(c.bank)} ${CV.esc(c.name)}（結帳 ${c.statement_day || 15}日）</option>`).join("")}
+              </select>
+            </div>` : ""}
+          <div class="form-2">
+            <div><label class="lbl">銀行 *</label><input id="btBank" class="inp" type="text" value="${CV.esc(curTpl.bank)}" placeholder="例：富邦" /></div>
+            <div><label class="lbl">卡片／項目名稱 *</label><input id="btCard" class="inp" type="text" value="${CV.esc(curTpl.card_name)}" placeholder="例：Costco 聯名卡" /></div>
+          </div>
+          <div class="form-2" style="align-items:center;">
+            <div><label class="lbl">每月固定金額 NT$（信用卡填 0）</label><input id="btDefAmt" class="inp" type="number" step="1" min="0" value="${Number(curTpl.default_amount) || 0}" /></div>
+            <label style="display:flex;align-items:center;gap:6px;font-size:12px;font-weight:700;margin-top:16px;cursor:pointer;">
+              <input id="btAutopay" type="checkbox" ${curTpl.autopay !== false ? "checked" : ""} /> 自動扣繳（自扣）
+            </label>
+          </div>
+          <div style="background:var(--surface-soft);border:1px solid var(--border);border-radius:10px;padding:9px 10px;margin-bottom:8px;">
+            <div style="font-size:12px;font-weight:800;margin-bottom:6px;color:var(--primary);">📆 結帳日設定（月底填 31）</div>
+            <div class="form-2">
+              <div><label class="lbl">每月結帳日（1–31）</label><input id="btStmtDay" class="inp" type="number" min="0" max="31" value="${curTpl.stmt_day || ""}" placeholder="例：25（月底填31）" /></div>
+              <div>
+                <label class="lbl">結帳所屬月份</label>
+                <select id="btStmtOff" class="sel">
+                  <option value="auto" ${curTpl.stmt_offset === "auto" ? "selected" : ""}>自動（結帳日＞繳款日＝上月）</option>
+                  <option value="-1" ${curTpl.stmt_offset === -1 ? "selected" : ""}>上個月結帳</option>
+                  <option value="0" ${curTpl.stmt_offset === 0 ? "selected" : ""}>當月結帳</option>
+                </select>
+              </div>
+            </div>
+            <div>
+              <label class="lbl">結帳日遇假日規則</label>
+              <select id="btStmtRule" class="sel">
+                <option value="prev_biz" ${curTpl.stmt_rule === "prev_biz" ? "selected" : ""}>遇假日提前至前一營業日（預設）</option>
+                <option value="fixed" ${curTpl.stmt_rule === "fixed" ? "selected" : ""}>固定該日（不調整）</option>
+                <option value="next_biz" ${curTpl.stmt_rule === "next_biz" ? "selected" : ""}>遇假日延後至次一營業日</option>
+              </select>
+            </div>
+          </div>
+          <div style="background:var(--surface-soft);border:1px solid var(--border);border-radius:10px;padding:9px 10px;margin-bottom:8px;">
+            <div style="font-size:12px;font-weight:800;margin-bottom:6px;color:var(--gold);">💳 繳款截止日設定（月底填 31）</div>
+            <div class="form-2">
+              <div><label class="lbl">每月繳款日（1–31）*</label><input id="btDueDay" class="inp" type="number" min="1" max="31" value="${curTpl.due_day || ""}" placeholder="例：10（月底填31）" /></div>
+              <div>
+                <label class="lbl">繳款日遇假日規則</label>
+                <select id="btDueRule" class="sel">
+                  <option value="next_biz" ${curTpl.due_rule === "next_biz" ? "selected" : ""}>遇假日延後至次一營業日（預設）</option>
+                  <option value="fixed" ${curTpl.due_rule === "fixed" ? "selected" : ""}>固定該日（不調整）</option>
+                  <option value="prev_biz" ${curTpl.due_rule === "prev_biz" ? "selected" : ""}>遇假日提前至前一營業日</option>
+                </select>
+              </div>
+            </div>
+          </div>
+          <div id="btPreviewBox" style="background:var(--surface-2,var(--surface-soft));border:1px solid var(--border);border-radius:10px;padding:8px 10px;font-size:11.5px;margin-bottom:8px;"></div>
+          <label style="display:flex;align-items:flex-start;gap:6px;font-size:11.5px;margin-bottom:10px;cursor:pointer;">
+            <input id="btSyncFuture" type="checkbox" checked style="margin-top:2px;" />
+            <span><b>同步套用至目前與未來已建立月份</b>（${CV.esc(futureHint)}）<br><span class="small-muted">${formMode === "add" ? "會自動將這張新卡加入上述尚未包含它的月份" : "會更新上述月份中尚未繳清的該卡結帳日／繳款日，不影響歷史已繳紀錄"}</span></span>
+          </label>
+          <button id="btSaveBtn" type="button" class="primary-btn">💾 儲存卡片設定</button>
+        `;
+
+        function readFormDraft() {
+          const offVal = document.getElementById("btStmtOff").value;
+          return {
+            bank: document.getElementById("btBank").value.trim(),
+            card_name: document.getElementById("btCard").value.trim(),
+            autopay: document.getElementById("btAutopay").checked,
+            default_amount: Math.max(0, parseFloat(document.getElementById("btDefAmt").value) || 0),
+            stmt_day: Math.max(0, Math.min(31, parseInt(document.getElementById("btStmtDay").value, 10) || 0)),
+            stmt_offset: offVal === "-1" ? -1 : (offVal === "0" ? 0 : "auto"),
+            stmt_rule: document.getElementById("btStmtRule").value,
+            due_day: Math.max(0, Math.min(31, parseInt(document.getElementById("btDueDay").value, 10) || 0)),
+            due_rule: document.getElementById("btDueRule").value
+          };
+        }
+
+        function updateFormPreview() {
+          const draft = readFormDraft();
+          const pBox = document.getElementById("btPreviewBox");
+          if (!pBox) return;
+          if (!draft.stmt_day && !draft.due_day) {
+            pBox.innerHTML = `<span class="small-muted">請輸入結帳日與繳款日以預覽未來 3 個月實際日期。</span>`;
+            return;
+          }
+          const months = [0, 1, 2].map(off => addMonthsToYm(curYm, off));
+          pBox.innerHTML = `
+            <div style="font-weight:800;margin-bottom:4px;">📅 未來 3 個月實際結帳／繳款日預覽（含台灣國定假日）</div>
+            ${months.map(mYm => {
+              const { stmt, due } = resolveBillTplDatesForYm(draft, mYm);
+              const sTxt = stmt.date
+                ? `${stmt.date.slice(5).replace("-", "/")}(${stmt.dow})${stmt.shifted ? ` <span class="badge badge-primary" style="font-size:9.5px;padding:0 5px;">${stmt.rule === "prev_biz" ? "提前" : "延後"}←${stmt.rawDate.slice(8)}日</span>` : ""}`
+                : "—";
+              const dTxt = due.date
+                ? `${due.date.slice(5).replace("-", "/")}(${due.dow})${due.shifted ? ` <span class="badge badge-gold" style="font-size:9.5px;padding:0 5px;">${due.rule === "next_biz" ? "延後" : "提前"}←${due.rawDate.slice(8)}日</span>` : ""}`
+                : "—";
+              return `<div class="tl-row" style="padding:2px 0;font-size:11.5px;">
+                <b>${CV.esc(mYm)} 帳單</b>
+                <span>結帳 ${sTxt} → 繳款 <b>${dTxt}</b></span>
+              </div>`;
+            }).join("")}
+          `;
+        }
+
+        const quickSel = document.getElementById("btWalletQuickSel");
+        if (quickSel) quickSel.addEventListener("change", () => {
+          const c = walletCards.find(x => x.id === quickSel.value);
+          if (!c) return;
+          const meta = CV.getMeta ? CV.getMeta(c) : {};
+          document.getElementById("btBank").value = c.bank || "";
+          document.getElementById("btCard").value = c.name || "";
+          if (c.statement_day) document.getElementById("btStmtDay").value = c.statement_day;
+          if (meta.due_day) document.getElementById("btDueDay").value = meta.due_day;
+          else if (c.statement_day) document.getElementById("btDueDay").value = ((Number(c.statement_day) + 14) % 28) + 1;
+          updateFormPreview();
+        });
+
+        ["btStmtDay", "btStmtOff", "btStmtRule", "btDueDay", "btDueRule"].forEach(id => {
+          const el = document.getElementById(id);
+          if (el) { el.addEventListener("input", updateFormPreview); el.addEventListener("change", updateFormPreview); }
+        });
+        updateFormPreview();
+
+        document.getElementById("btBackListBtn").addEventListener("click", () => { formMode = "list"; editingId = null; renderManager(); });
+        document.getElementById("btSaveBtn").addEventListener("click", async () => {
+          const btn = document.getElementById("btSaveBtn");
+          const draft = readFormDraft();
+          if (!draft.bank || !draft.card_name) { CV.toast("請填寫銀行與卡片／項目名稱"); return; }
+          if (!draft.due_day) { CV.toast("請輸入每月繳款日（1–31）"); return; }
+
+          btn.disabled = true;
+          btn.textContent = "⏳ 儲存中...";
+          try {
+            await ensureBillTemplatesSeeded();
+            const existingTxs = W.transactions.filter(tx => tx.tx_type === "bill_tpl");
+            let targetTx = null;
+            let oldKey = "";
+            if (formMode === "edit") {
+              oldKey = billCardKey(curTpl.bank, curTpl.card_name);
+              targetTx = existingTxs.find(tx => tx.id === curTpl.id) || existingTxs.find(tx => billCardKey((tx.meta && tx.meta.bank) || tx.broker, (tx.meta && tx.meta.card_name) || "") === oldKey);
+            } else {
+              const dupTx = existingTxs.find(tx => billCardKey((tx.meta && tx.meta.bank) || tx.broker, (tx.meta && tx.meta.card_name) || "") === billCardKey(draft.bank, draft.card_name));
+              if (dupTx) targetTx = dupTx;
+            }
+            const nextOrder = targetTx && targetTx.meta && targetTx.meta.sort_order
+              ? targetTx.meta.sort_order
+              : (existingTxs.length + 1);
+            const fullTpl = Object.assign({}, draft, { active: true, sort_order: nextOrder, note: (curTpl && curTpl.note) || "" });
+            const row = buildBillTplTxRow(fullTpl, targetTx);
+            await upsertRow("fin_transactions", "transactions", row);
+
+            let syncMsg = "";
+            if (document.getElementById("btSyncFuture").checked) {
+              const sRes = await syncTemplateToMonths(fullTpl, oldKey, curYm, {
+                addMissing: formMode === "add",
+                updateUnpaid: true
+              });
+              const parts = [];
+              if (sRes.added) parts.push(`新增至 ${sRes.added} 個月份`);
+              if (sRes.updated) parts.push(`更新 ${sRes.updated} 筆未繳帳單日期`);
+              if (parts.length) syncMsg = `（已同步：${parts.join("、")}）`;
+            }
+
+            formMode = "list";
+            editingId = null;
+            CV.renderAll();
+            renderManager();
+            CV.toast(`已儲存「${draft.bank} ${draft.card_name}」${syncMsg} ✓`);
+          } catch (err) {
+            console.error("Save bill template failed:", err);
+            CV.toast(`⚠️ 儲存失敗：${err && err.message ? err.message : err}`);
+            btn.disabled = false;
+            btn.textContent = "💾 儲存卡片設定";
+          }
+        });
+        return;
+      }
+
+      // ---- List Mode ----
+      document.getElementById("waBody").innerHTML = `
+        <div class="small-muted" style="margin-bottom:8px;font-size:11.5px;line-height:1.45;">
+          ${isSeeded
+            ? "管理未來每個月要自動列出的信用卡／貸款項目，以及各卡的結帳日與繳款日假日調整規則。"
+            : `已自動從最近月份讀取 <b>${activeTpls.length}</b> 張卡片／帳單項目；您可以新增新卡、編輯假日規則或移除剪卡，變更會自動同步雲端並套用至後續月份。`}
+        </div>
+        <div class="row-btns" style="margin-bottom:9px;">
+          <button id="btAddNewBtn" type="button" class="primary-btn" style="flex:1;padding:8px 10px;font-size:12.5px;">➕ 新增信用卡／項目</button>
+          <button id="btRecalcCurYmBtn" type="button" class="ghost-btn" style="padding:8px 10px;font-size:12px;">🔄 重算 ${CV.esc(curYm)} 日期</button>
+        </div>
+        <div id="btListWrap" style="max-height:330px;overflow-y:auto;display:flex;flex-direction:column;gap:6px;">
+          ${activeTpls.length ? activeTpls.map(t => {
+            const { stmt, due, stmtOffset } = resolveBillTplDatesForYm(t, curYm);
+            const sDayLbl = t.stmt_day ? `${stmtOffset === -1 ? "上月" : "當月"}${t.stmt_day === 31 ? "月底" : `${t.stmt_day}日`}` : "未設";
+            const dDayLbl = t.due_day ? `當月${t.due_day === 31 ? "月底" : `${t.due_day}日`}` : "未設";
+            const sRuleTag = BILL_RULE_SHORT[t.stmt_rule] || "提前";
+            const dRuleTag = BILL_RULE_SHORT[t.due_rule] || "延後";
+            const previewCur = `${stmt.date ? `結 ${stmt.date.slice(5).replace("-", "/")}(${stmt.dow})` : ""}${stmt.date && due.date ? " → " : ""}${due.date ? `繳 ${due.date.slice(5).replace("-", "/")}(${due.dow})` : ""}`;
+            return `
+              <div style="background:var(--surface-soft);border:1px solid var(--border);border-radius:10px;padding:8px 10px;">
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
+                  <div style="min-width:0;">
+                    <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;">
+                      <b style="font-size:13px;">${CV.esc(t.bank)} ${CV.esc(t.card_name)}</b>
+                      ${t.autopay ? `<span class="badge badge-primary" style="font-size:9.5px;padding:1px 5px;">自扣</span>` : ""}
+                      ${Number(t.default_amount) > 0 ? `<span class="badge badge-gold" style="font-size:9.5px;padding:1px 5px;">固定 $${CV.fmt(t.default_amount)}</span>` : ""}
+                    </div>
+                    <div class="small-muted" style="font-size:11px;margin-top:3px;">
+                      結帳：<b>${sDayLbl}</b>（${sRuleTag}）・繳款：<b>${dDayLbl}</b>（${dRuleTag}）
+                    </div>
+                    ${previewCur ? `<div style="font-size:11px;margin-top:2px;color:var(--primary);font-weight:700;">${CV.esc(curYm)} 試算：${previewCur}</div>` : ""}
+                  </div>
+                  <div style="display:flex;gap:4px;flex-shrink:0;">
+                    <button type="button" class="mini-btn" data-bt-edit="${CV.esc(t.id)}" style="padding:4px 7px;font-size:11px;">✏️</button>
+                    <button type="button" class="mini-btn" data-bt-del="${CV.esc(t.id)}" style="padding:4px 7px;font-size:11px;color:var(--rose);">🗑️</button>
+                  </div>
+                </div>
+              </div>`;
+          }).join("") : `<div class="small-muted" style="text-align:center;padding:18px;">清單目前沒有卡片，請點上方「➕ 新增信用卡／項目」。</div>`}
+        </div>
+        ${inactiveTpls.length ? `
+          <details style="margin-top:9px;padding-top:8px;border-top:1px solid var(--border);">
+            <summary style="cursor:pointer;font-size:11.5px;font-weight:700;color:var(--muted);">已移除／停用卡片 (${inactiveTpls.length})</summary>
+            <div style="display:flex;flex-direction:column;gap:5px;margin-top:6px;">
+              ${inactiveTpls.map(t => `
+                <div class="tl-row" style="padding:5px 8px;background:var(--surface-soft);border-radius:8px;font-size:12px;">
+                  <span style="color:var(--muted);text-decoration:line-through;">${CV.esc(t.bank)} ${CV.esc(t.card_name)}</span>
+                  <button type="button" class="mini-btn" data-bt-restore="${CV.esc(t.id)}" style="color:var(--emerald);padding:3px 7px;font-size:11px;">↩️ 恢復</button>
+                </div>`).join("")}
+            </div>
+          </details>` : ""}
+      `;
+
+      document.getElementById("btAddNewBtn").addEventListener("click", () => {
+        formMode = "add";
+        editingId = null;
+        renderManager();
+      });
+
+      document.getElementById("btRecalcCurYmBtn").addEventListener("click", async () => {
+        const curMonthBills = W.bills.filter(b => b.ym === curYm && !isBillSettled(b));
+        if (!curMonthBills.length) {
+          CV.toast(`${curYm} 沒有未繳清的帳單可重算日期`);
+          return;
+        }
+        if (!confirm(`確定依卡片清單的結帳／繳款假日規則，重新計算 ${curYm} 尚未繳清帳單的結帳日與繳款截止日？\n（已繳清的帳單不受影響）`)) return;
+        const tplByKey = new Map(activeTpls.map(t => [billCardKey(t.bank, t.card_name), t]));
+        const dirty = [];
+        curMonthBills.forEach(b => {
+          const tpl = tplByKey.get(billCardKey(b.bank, b.card_name));
+          if (!tpl) return;
+          const { stmt, due } = resolveBillTplDatesForYm(tpl, curYm);
+          const nextStmt = stmt.date || b.statement_date || "";
+          const nextDue = due.date || b.due_date || "";
+          if (nextStmt !== b.statement_date || nextDue !== b.due_date) {
+            const nextRow = Object.assign({}, b, { statement_date: nextStmt, due_date: nextDue });
+            const idx = W.bills.findIndex(x => x.id === b.id);
+            if (idx >= 0) W.bills[idx] = nextRow;
+            dirty.push(nextRow);
+          }
+        });
+        if (!dirty.length) {
+          CV.toast(`${curYm} 所有未繳帳單日期皆已符合目前規則 ✓`);
+          return;
+        }
+        saveW();
+        if (CV.isCloud()) await batchUpsert("fin_monthly_bills", dirty);
+        CV.renderAll();
+        CV.toast(`已依營業日規則更新 ${dirty.length} 筆 ${curYm} 帳單日期 ✓`);
+      });
+
+      document.querySelectorAll("[data-bt-edit]").forEach(btn => btn.addEventListener("click", () => {
+        formMode = "edit";
+        editingId = btn.dataset.btEdit;
+        renderManager();
+      }));
+
+      document.querySelectorAll("[data-bt-del]").forEach(btn => btn.addEventListener("click", async () => {
+        const tpl = activeTpls.find(t => t.id === btn.dataset.btDel);
+        if (!tpl) return;
+        const tKey = billCardKey(tpl.bank, tpl.card_name);
+        const removableFutureBills = W.bills.filter(b =>
+          b.ym >= curYm &&
+          billCardKey(b.bank, b.card_name) === tKey &&
+          Number(b.amount) === 0 &&
+          Number(b.paid_amount) === 0 &&
+          !isBillSettled(b)
+        );
+        const extraHint = removableFutureBills.length
+          ? `\n\n偵測到 ${curYm} 起共有 ${removableFutureBills.length} 筆尚未入帳（$0）的空帳單（${Array.from(new Set(removableFutureBills.map(x => x.ym))).sort().join("、")}），將一併移除（歷史或已有金額的帳單會完整保留）。`
+          : "\n\n（歷史帳單會完整保留，之後產生的月份將不再列出此卡）";
+        if (!confirm(`確定從帳單卡片清單移除「${tpl.bank} ${tpl.card_name}」？${extraHint}`)) return;
+
+        btn.disabled = true;
+        try {
+          await ensureBillTemplatesSeeded();
+          const tx = W.transactions.find(x => x.tx_type === "bill_tpl" && (x.id === tpl.id || billCardKey((x.meta && x.meta.bank) || x.broker, (x.meta && x.meta.card_name) || "") === tKey));
+          if (tx) {
+            const nextRow = buildBillTplTxRow(Object.assign({}, parseBillTplTx(tx), { active: false }), tx);
+            await upsertRow("fin_transactions", "transactions", nextRow);
+          }
+          if (removableFutureBills.length) {
+            const delIds = removableFutureBills.map(x => x.id);
+            const delSet = new Set(delIds);
+            W.bills = W.bills.filter(b => !delSet.has(b.id));
+            saveW();
+            if (CV.isCloud()) {
+              const { error } = await CV.getSb().from("fin_monthly_bills").delete().in("id", delIds);
+              if (error) throw error;
+            }
+          }
+          CV.renderAll();
+          renderManager();
+          CV.toast(`已移除「${tpl.bank} ${tpl.card_name}」${removableFutureBills.length ? `並清理 ${removableFutureBills.length} 筆未來空帳單` : ""} ✓`);
+        } catch (err) {
+          console.error("Remove bill template failed:", err);
+          CV.toast(`⚠️ 移除失敗：${err && err.message ? err.message : err}`);
+          btn.disabled = false;
+        }
+      }));
+
+      document.querySelectorAll("[data-bt-restore]").forEach(btn => btn.addEventListener("click", async () => {
+        const tpl = inactiveTpls.find(t => t.id === btn.dataset.btRestore);
+        if (!tpl || !tpl._tx) return;
+        const nextRow = buildBillTplTxRow(Object.assign({}, tpl, { active: true }), tpl._tx);
+        await upsertRow("fin_transactions", "transactions", nextRow);
+        CV.renderAll();
+        renderManager();
+        CV.toast(`已恢復「${tpl.bank} ${tpl.card_name}」至帳單卡片清單 ✓`);
+      }));
+    }
+
+    renderManager();
+    wAddModal.classList.add("open");
   }
 
   // ---- Modals Mount ----
@@ -8918,28 +9713,94 @@
 
   function openAddBillModal() {
     const ym = CV.getUi().ym;
+    const prevYm = addMonthsToYm(ym, -1);
     document.getElementById("waTitle").textContent = `➕ 新增 ${ym} 帳單`;
     document.getElementById("waBody").innerHTML = `
       <div class="form-2">
         <div><label class="lbl">銀行 *</label><input id="nbillBank" class="inp" type="text" placeholder="例：台新" /></div>
         <div><label class="lbl">卡片／項目 *</label><input id="nbillCard" class="inp" type="text" placeholder="例：主力信用卡" /></div>
       </div>
-      <div class="form-2">
+      <div class="form-2" style="align-items:center;">
         <div><label class="lbl">應繳金額 NT$</label><input id="nbillAmt" class="inp" type="number" value="0" /></div>
-        <div><label class="lbl">繳款截止日</label><input id="nbillDue" class="inp" type="date" value="${ym}-15" /></div>
+        <label style="display:flex;align-items:center;gap:6px;font-size:12px;font-weight:700;margin-top:16px;cursor:pointer;">
+          <input id="nbillAutopay" type="checkbox" checked /> 自動扣繳
+        </label>
+      </div>
+      <div class="form-2">
+        <div><label class="lbl">結帳日</label><input id="nbillStmt" class="inp" type="date" value="${prevYm}-25" /></div>
+        <div><label class="lbl">繳款截止日</label><input id="nbillDue" class="inp" type="date" value="${ym}-10" /></div>
+      </div>
+      <div style="background:var(--surface-soft);border:1px solid var(--border);border-radius:10px;padding:8px 10px;margin-bottom:10px;">
+        <label style="display:flex;align-items:flex-start;gap:6px;font-size:12px;font-weight:700;cursor:pointer;">
+          <input id="nbillAddToTpl" type="checkbox" style="margin-top:2px;" />
+          <span>同步加入常駐帳單卡片清單<br><span class="small-muted" style="font-weight:400;">勾選後，之後月份會自動列出此卡並依假日規則計算日期</span></span>
+        </label>
+        <div id="nbillTplRulesWrap" style="display:none;margin-top:8px;padding-top:8px;border-top:1px dashed var(--border);">
+          <div class="form-2">
+            <div>
+              <label class="lbl">結帳日假日規則</label>
+              <select id="nbillStmtRule" class="sel" style="font-size:11.5px;padding:5px 7px;">
+                <option value="prev_biz" selected>遇假日提前營業日</option>
+                <option value="fixed">固定該日（不調整）</option>
+                <option value="next_biz">遇假日延後營業日</option>
+              </select>
+            </div>
+            <div>
+              <label class="lbl">繳款日假日規則</label>
+              <select id="nbillDueRule" class="sel" style="font-size:11.5px;padding:5px 7px;">
+                <option value="next_biz" selected>遇假日延後營業日</option>
+                <option value="fixed">固定該日（不調整）</option>
+                <option value="prev_biz">遇假日提前營業日</option>
+              </select>
+            </div>
+          </div>
+        </div>
       </div>
       <button id="nbillSaveBtn" type="button" class="primary-btn">加入本月帳單</button>`;
+    const addToTplChk = document.getElementById("nbillAddToTpl");
+    const tplRulesWrap = document.getElementById("nbillTplRulesWrap");
+    addToTplChk.addEventListener("change", () => {
+      tplRulesWrap.style.display = addToTplChk.checked ? "block" : "none";
+    });
     document.getElementById("nbillSaveBtn").addEventListener("click", async () => {
       const bank = document.getElementById("nbillBank").value.trim();
       const card = document.getElementById("nbillCard").value.trim();
       if (!bank || !card) { CV.toast("請填寫銀行與卡片名稱"); return; }
       const amt = parseFloat(document.getElementById("nbillAmt").value) || 0;
+      const autopay = document.getElementById("nbillAutopay").checked;
+      const stmtDt = document.getElementById("nbillStmt").value || "";
+      const dueDt = document.getElementById("nbillDue").value || "";
       await upsertRow("fin_monthly_bills", "bills", {
-        ym, bank, card_name: card, autopay: true, amount: amt, paid_amount: 0, prepaid_amount: 0,
-        unpaid_amount: amt, statement_date: "", due_date: document.getElementById("nbillDue").value,
+        ym, bank, card_name: card, autopay, amount: amt, paid_amount: 0, prepaid_amount: 0,
+        unpaid_amount: amt, statement_date: stmtDt, due_date: dueDt,
         paid_date: "", note: "", sort_order: W.bills.length + 1
       });
-      wAddModal.classList.remove("open"); CV.renderAll(); CV.toast("已新增帳單 ✓");
+      let tplMsg = "";
+      if (addToTplChk.checked) {
+        await ensureBillTemplatesSeeded();
+        const existingTxs = W.transactions.filter(tx => tx.tx_type === "bill_tpl");
+        const dupTx = existingTxs.find(tx => billCardKey((tx.meta && tx.meta.bank) || tx.broker, (tx.meta && tx.meta.card_name) || "") === billCardKey(bank, card));
+        const stmtDay = stmtDt ? parseInt(stmtDt.slice(8, 10), 10) || 0 : 0;
+        const dueDay = dueDt ? parseInt(dueDt.slice(8, 10), 10) || 15 : 15;
+        const stmtOffset = stmtDt && stmtDt.slice(0, 7) < ym ? -1 : 0;
+        const tpl = {
+          bank, card_name: card, autopay,
+          stmt_day: stmtDay,
+          stmt_offset: stmtOffset,
+          stmt_rule: document.getElementById("nbillStmtRule").value,
+          due_day: dueDay,
+          due_rule: document.getElementById("nbillDueRule").value,
+          default_amount: /房貸|信貸/.test(card) ? amt : 0,
+          active: true,
+          sort_order: existingTxs.length + 1,
+          note: ""
+        };
+        await upsertRow("fin_transactions", "transactions", buildBillTplTxRow(tpl, dupTx));
+        const nextYm = addMonthsToYm(ym, 1);
+        const sRes = await syncTemplateToMonths(tpl, "", nextYm, { addMissing: true, updateUnpaid: false });
+        tplMsg = sRes.added ? `，並加入常駐清單及 ${sRes.added} 個未來月份` : "，並已加入常駐卡片清單";
+      }
+      wAddModal.classList.remove("open"); CV.renderAll(); CV.toast(`已新增帳單${tplMsg} ✓`);
     });
     wAddModal.classList.add("open");
   }
@@ -8979,7 +9840,7 @@
           const snapshots = stamp(p.monthly_snapshots);
           const bills = stamp(p.monthly_bills);
 
-          const ledgerTypes = new Set(["income", "expense", "transfer", "bk_recurring", "rsu_grant"]);
+          const ledgerTypes = new Set(["income", "expense", "transfer", "bk_recurring", "rsu_grant", "fire_plan", "etf_target", "policy_cov", "bill_tpl"]);
           const hasLedgerInJson = transactions.some(x => ledgerTypes.has(x.tx_type));
           const preservedLedger = hasLedgerInJson ? [] : W.transactions.filter(x => ledgerTypes.has(x.tx_type));
           W.accounts = accounts; W.positions = positions; W.transactions = transactions.concat(preservedLedger);
@@ -8996,8 +9857,8 @@
               const { error } = await sb.from("fin_transactions").delete().eq("owner_id", uid);
               if (error) throw error;
             } else {
-              // Preserve existing daily bookkeeping & RSU grant schedules!
-              const { error } = await sb.from("fin_transactions").delete().eq("owner_id", uid).not("tx_type", "in", "(income,expense,transfer,bk_recurring,rsu_grant,fire_plan,etf_target,policy_cov)");
+              // Preserve existing daily bookkeeping, RSU grant schedules & bill card templates!
+              const { error } = await sb.from("fin_transactions").delete().eq("owner_id", uid).not("tx_type", "in", "(income,expense,transfer,bk_recurring,rsu_grant,fire_plan,etf_target,policy_cov,bill_tpl)");
               if (error) throw error;
             }
             await batchUpsert("fin_accounts", accounts);
