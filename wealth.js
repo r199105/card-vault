@@ -862,7 +862,47 @@
     }
   }
 
-  async function upsertRow(table, listKey, row, onConflict) {
+  let bgSyncInFlight = 0;
+  let snapSyncChain = Promise.resolve();
+  function setCloudSyncIndicator(delta) {
+    bgSyncInFlight = Math.max(0, bgSyncInFlight + delta);
+    const btn = document.getElementById("cloudBtn");
+    if (!btn || !CV.isCloud()) return;
+    if (bgSyncInFlight > 0) {
+      btn.textContent = "☁️⟳";
+      btn.title = "背景同步雲端中...";
+    } else {
+      btn.textContent = "☁️✓";
+      btn.title = "已連線 Supabase 雲端";
+    }
+  }
+  function runBgCloudSync(label, promises) {
+    if (!CV.isCloud()) return;
+    const list = (promises || []).filter(Boolean);
+    if (!list.length) return;
+    setCloudSyncIndicator(1);
+    Promise.all(list)
+      .catch(err => {
+        console.error(`Background cloud sync (${label}) failed:`, err);
+        CV.toast(`⚠️ 雲端同步失敗（${label}）：${err && err.message ? err.message : err}`);
+      })
+      .finally(() => setCloudSyncIndicator(-1));
+  }
+  function enqueueSnapshotCloudSync(yms) {
+    if (!CV.isCloud() || !yms || !yms.size) return Promise.resolve();
+    const ymList = Array.from(yms);
+    const run = snapSyncChain.then(async () => {
+      const rows = ymList
+        .map(ym => W.snapshots.find(s => s.ym === ym && !s.is_forecast))
+        .filter(Boolean);
+      if (rows.length) await batchUpsert("fin_monthly_snapshots", rows, "owner_id,ym");
+    });
+    // Keep chain alive even if a previous sync failed so future saves still sync
+    snapSyncChain = run.catch(() => {});
+    return run;
+  }
+
+  async function upsertRow(table, listKey, row, onConflict, opts = {}) {
     const u = CV.getUser();
     row.owner_id = u ? u.id : "local";
     if (!row.id) row.id = CV.uuid();
@@ -878,12 +918,12 @@
       if (!row.created_at) row.created_at = new Date().toISOString();
       arr.push(row);
     }
-    saveW();
-    if (CV.isCloud()) {
+    if (!opts.skipSave) saveW();
+    if (CV.isCloud() && !opts.localOnly) {
       const sb = CV.getSb();
       const payload = sanitizeDbRow(table, row);
-      const opts = onConflict ? { onConflict, defaultToNull: false } : { defaultToNull: false };
-      const { error } = await sb.from(table).upsert(payload, opts);
+      const qOpts = onConflict ? { onConflict, defaultToNull: false } : { defaultToNull: false };
+      const { error } = await sb.from(table).upsert(payload, qOpts);
       if (error) throw error;
     }
   }
@@ -8661,9 +8701,19 @@
     ];
   }
 
-  // Safe arithmetic calculator parser (supports +, -, *, /, decimals, parentheses — ZERO eval()!)
+  // Safe arithmetic calculator parser (supports +, -, *, /, decimals, parentheses, full-width input — ZERO eval()!)
   function evalCalcExpr(raw) {
-    const cleaned = String(raw || "").replace(/×/g, "*").replace(/÷/g, "/").replace(/−/g, "-").replace(/\s+/g, "");
+    const cleaned = String(raw || "")
+      .replace(/[０-９]/g, ch => String.fromCharCode(ch.charCodeAt(0) - 0xFEE0))
+      .replace(/．/g, ".")
+      .replace(/＋/g, "+")
+      .replace(/[−－]/g, "-")
+      .replace(/[×＊]/g, "*")
+      .replace(/[÷／]/g, "/")
+      .replace(/（/g, "(")
+      .replace(/）/g, ")")
+      .replace(/,/g, "")
+      .replace(/\s+/g, "");
     if (!cleaned || !/^[0-9+\-*/().]+$/.test(cleaned)) return NaN;
     const tokens = cleaned.match(/\d+(?:\.\d+)?|[+\-*/()]/g);
     if (!tokens) return NaN;
@@ -8700,6 +8750,92 @@
     }
     const res = parseExpr();
     return Number.isFinite(res) ? Math.round(res * 100) / 100 : NaN;
+  }
+
+  function checkCardPoolRules(cardObj, poolId, amtTwd, excludeLogId = "") {
+    if (!cardObj || !poolId || poolId === "__none__" || !CV.getCardCapPools) return null;
+    const pools = CV.getCardCapPools(cardObj).filter(p => !p.isLegacy);
+    const pool = pools.find(p => p.id === poolId);
+    if (!pool) return null;
+    const amt = Number(amtTwd) || 0;
+    if (!(amt > 0)) return null;
+    const issues = [];
+    if (pool.min_tx > 0 && amt < pool.min_tx) {
+      issues.push({
+        kind: "min_tx",
+        title: "未達單筆低消門檻（恐無加碼回饋）",
+        detail: `「${pool.name}」需單筆滿 NT$ ${CV.fmt(pool.min_tx)}，本筆為 NT$ ${CV.fmt(amt)}（尚差 NT$ ${CV.fmt(pool.min_tx - amt)}）。`
+      });
+    }
+    let used = CV.getPoolCapSpend ? CV.getPoolCapSpend(cardObj, pool) : 0;
+    if (excludeLogId && CV.getStore) {
+      const prevLog = ((CV.getStore().logs) || []).find(l => l.id === excludeLogId);
+      const prevMeta = (prevLog && CV.getMeta) ? CV.getMeta(prevLog.note) : {};
+      if (prevLog && prevLog.card_id === cardObj.id && prevMeta.pool_id === pool.id) {
+        used = Math.max(0, used - (Number(prevLog.amount) || 0));
+      }
+    }
+    const rem = pool.cap > 0 ? Math.max(0, pool.cap - used) : null;
+    if (pool.cap > 0 && used >= pool.cap) {
+      issues.push({
+        kind: "cap_full",
+        title: "加碼額度池已刷滿（100%）",
+        detail: `「${pool.name}」本期已刷 NT$ ${CV.fmt(used)} / NT$ ${CV.fmt(pool.cap)}，已無剩餘加碼額度。`
+      });
+    } else if (pool.cap > 0 && amt > rem) {
+      issues.push({
+        kind: "cap_over",
+        title: "本筆將超出剩餘加碼額度",
+        detail: `「${pool.name}」本期僅剩 NT$ ${CV.fmt(rem)}，本筆 NT$ ${CV.fmt(amt)} 將超出 NT$ ${CV.fmt(amt - rem)}。`
+      });
+    }
+    if (!issues.length) return null;
+    return { card: cardObj, pool, amt, used, rem, issues };
+  }
+
+  function openCardRuleWarnModal(checkRes, onDecision) {
+    if (!checkRes || !checkRes.issues || !checkRes.issues.length) {
+      onDecision("force");
+      return;
+    }
+    const { card, pool, issues } = checkRes;
+    const hasHardBlock = issues.some(x => x.kind === "min_tx" || x.kind === "cap_full");
+    document.getElementById("waTitle").textContent = "⚠️ 信用卡活動規則提醒";
+    document.getElementById("waBody").innerHTML = `
+      <div class="bk-rule-alert" style="margin-bottom:10px;padding:11px 12px;">
+        <div style="font-size:13.5px;font-weight:800;margin-bottom:6px;">
+          💳 ${CV.esc(card.name)}・🎯 ${CV.esc(pool.name)}
+        </div>
+        ${issues.map(it => `
+          <div style="margin-top:5px;line-height:1.5;">
+            <div style="font-weight:800;font-size:12.5px;">• ${CV.esc(it.title)}</div>
+            <div style="font-size:12px;opacity:0.92;">${CV.esc(it.detail)}</div>
+          </div>`).join("")}
+        ${pool.rate ? `<div style="margin-top:7px;padding-top:6px;border-top:1px dashed color-mix(in srgb,var(--rose) 30%,transparent);font-size:11px;opacity:0.9;">活動說明：${CV.esc(pool.rate)}</div>` : ""}
+      </div>
+      <div class="small-muted" style="margin-bottom:10px;line-height:1.45;">
+        ${hasHardBlock
+          ? "建議改刷其他主力卡，或改以「一般消費」記錄（避免誤佔此加碼額度池的進度）。"
+          : "您可調整金額／改刷其他卡，或選擇是否仍計入此加碼額度池。"}
+      </div>
+      <div style="display:flex;flex-direction:column;gap:8px;">
+        <button id="crwGeneralBtn" type="button" class="primary-btn" style="width:100%;">⚪ 改以一般消費儲存（不佔加碼額度池）</button>
+        <button id="crwCancelBtn" type="button" class="ghost-btn" style="width:100%;">💳 返回修改（換卡或調整金額）</button>
+        <button id="crwForceBtn" type="button" class="mini-btn" style="width:100%;padding:8px 10px;color:var(--rose);font-weight:700;">⚠️ 仍要計入「${CV.esc(pool.name)}」並儲存</button>
+      </div>`;
+    document.getElementById("crwGeneralBtn").addEventListener("click", () => {
+      wAddModal.classList.remove("open");
+      onDecision("general");
+    });
+    document.getElementById("crwCancelBtn").addEventListener("click", () => {
+      wAddModal.classList.remove("open");
+      onDecision("cancel");
+    });
+    document.getElementById("crwForceBtn").addEventListener("click", () => {
+      wAddModal.classList.remove("open");
+      onDecision("force");
+    });
+    wAddModal.classList.add("open");
   }
 
   let bkState = {
@@ -9579,15 +9715,14 @@
       const warnEl = document.getElementById("ebkPoolMinWarn");
       if (!warnEl) return;
       const selCard = cards.find(c => c.id === ccCardId) || null;
-      const selCardPools = (selCard && CV.getCardCapPools) ? CV.getCardCapPools(selCard).filter(p => !p.isLegacy) : [];
-      const curPool = selCardPools.find(p => p.id === ccPoolId) || null;
       const curAmt = Number(parseFloat(amtInp.value)) || 0;
-      if (curPool && curPool.min_tx > 0 && curAmt > 0 && curAmt < curPool.min_tx) {
+      const checkRes = checkCardPoolRules(selCard, ccPoolId, curAmt, oldCcLogId);
+      if (checkRes && checkRes.issues.length) {
         warnEl.style.display = "block";
-        warnEl.textContent = `⚠️ 「${curPool.name}」需單筆滿 NT$${CV.fmt(curPool.min_tx)}（目前 NT$${CV.fmt(curAmt)}）`;
+        warnEl.innerHTML = checkRes.issues.map(it => `<div>⚠️ <b>${CV.esc(it.title)}</b>：${CV.esc(it.detail)}</div>`).join("");
       } else {
         warnEl.style.display = "none";
-        warnEl.textContent = "";
+        warnEl.innerHTML = "";
       }
     }
 
@@ -9653,7 +9788,7 @@
                 }).join("")}
                 <option value="__none__" ${ccPoolId === "__none__" ? "selected" : ""}>⚪ 一般消費（不佔加碼額度池）</option>
               </select>
-              <div id="ebkPoolMinWarn" style="display:none;margin-top:4px;font-size:11px;color:var(--rose);font-weight:700;"></div>
+              <div id="ebkPoolMinWarn" class="bk-rule-alert" style="display:none;margin-top:6px;"></div>
             </div>` : ""}` : ""}`;
 
       const syncChk = document.getElementById("ebkSyncCcChk");
@@ -9723,16 +9858,31 @@
       const newTag = document.getElementById("ebkTag").value.trim();
       const newNote = document.getElementById("ebkNote").value.trim();
 
+      const wantCcSyncPre = !isTransferTx && newMode === "expense" && ccSync && Boolean(ccCardId) && Boolean(CV.upsertLog);
+      if (wantCcSyncPre) {
+        const selCardObjPre = cards.find(c => c.id === ccCardId) || null;
+        const poolSelElPre = document.getElementById("ebkCardPoolSel");
+        const pickedPoolPre = (poolSelElPre ? poolSelElPre.value : ccPoolId) || "";
+        const ruleCheck = checkCardPoolRules(selCardObjPre, pickedPoolPre, newAmt, oldCcLogId);
+        if (ruleCheck && ruleCheck.issues.length) {
+          const msg = `⚠️ 信用卡活動規則提醒（${ruleCheck.card.name}・${ruleCheck.pool.name}）\n\n` +
+            ruleCheck.issues.map(it => `• ${it.title}\n  ${it.detail}`).join("\n\n") +
+            `\n\n確定仍要計入此加碼額度池嗎？（按「取消」可改選「一般消費」或換卡）`;
+          if (!confirm(msg)) return;
+        }
+      }
+
       const saveBtn = document.getElementById("ebkSaveBtn");
       saveBtn.disabled = true;
       saveBtn.textContent = "⏳ 儲存中...";
       try {
         if (isTransferTx) {
           const newMeta = Object.assign({}, m, { member: newMem, account_name: newAcctName, tag: newTag });
-          await upsertRow("fin_transactions", "transactions", Object.assign({}, tx, {
+          const pTx = upsertRow("fin_transactions", "transactions", Object.assign({}, tx, {
             tx_date: newDate, sell_date: newDate, broker: newYm,
             price: newAmt, amount: newAmt, note: newNote, meta: newMeta
           }));
+          runBgCloudSync("編輯轉帳", [pTx]);
           wAddModal.classList.remove("open");
           CV.renderAll();
           CV.toast("已更新轉帳紀錄 ✓");
@@ -9754,6 +9904,7 @@
         let nextPoolId = "";
         let nextPoolName = "";
         let ccAction = "none";
+        const bgTasks = [];
 
         if (wantCcSync) {
           nextCcLogId = oldCcLogId || CV.uuid();
@@ -9770,7 +9921,7 @@
             nextPoolName = pObj ? pObj.name : "";
             if (CV.joinMeta) ccNote = CV.joinMeta(ccNote, { pool_id: nextPoolId, pool_name: nextPoolName });
           }
-          await CV.upsertLog({
+          bgTasks.push(CV.upsertLog({
             id: nextCcLogId,
             card_id: nextCardId,
             benefit_id: null,
@@ -9781,10 +9932,10 @@
             saved_value: 0,
             title: chTitle,
             note: ccNote
-          });
+          }));
           ccAction = oldCcLogId ? "updated" : "added";
         } else if (oldCcLogId && CV.deleteLog) {
-          await CV.deleteLog(oldCcLogId);
+          bgTasks.push(CV.deleteLog(oldCcLogId));
           ccAction = "removed";
         }
 
@@ -9803,7 +9954,7 @@
           card_pool_name: nextPoolName
         });
 
-        await upsertRow("fin_transactions", "transactions", Object.assign({}, tx, {
+        bgTasks.push(upsertRow("fin_transactions", "transactions", Object.assign({}, tx, {
           tx_type: newMode,
           tx_date: newDate,
           sell_date: newDate,
@@ -9814,7 +9965,7 @@
           amount: newAmt,
           note: newNote,
           meta: newMeta
-        }));
+        }), null, { skipSave: syncPnl }));
 
         if (syncPnl) {
           const oldSnap = W.snapshots.find(s => s.ym === oldYm && !s.is_forecast);
@@ -9837,7 +9988,13 @@
           }
         }
 
-        if (dirtyYms.size) await recalcAllSnapshots(true, dirtyYms);
+        if (dirtyYms.size) {
+          await recalcAllSnapshots(false, dirtyYms);
+          bgTasks.push(enqueueSnapshotCloudSync(dirtyYms));
+        } else if (syncPnl) {
+          saveW();
+        }
+        runBgCloudSync("編輯記帳", bgTasks);
         wAddModal.classList.remove("open");
         CV.renderAll();
         const ccMsg = ccAction === "added"
@@ -10599,12 +10756,12 @@
             <button type="button" id="bkNextDayBtn" class="mini-btn" style="padding:2px 8px;">▶</button>
           </div>
 
-          <!-- Row 1: Amount (+ Currency Selector & Collapsible Calculator) -->
-          <div class="bk-ios-row" id="bkAmtRow">
+          <!-- Row 1: Amount (Direct Keyboard Input + Currency Selector + Collapsible Calculator) -->
+          <div class="bk-ios-row" id="bkAmtRow" style="cursor:default;">
             <div class="bk-row-left">
               <span class="bk-row-ic">🪙</span>
               <span>金額</span>
-              <select id="bkCcySel" class="sel" onclick="event.stopPropagation()" style="width:auto;padding:2px 6px;font-size:11px;border-radius:999px;font-weight:800;">
+              <select id="bkCcySel" class="sel" style="width:auto;padding:2px 6px;font-size:11px;border-radius:999px;font-weight:800;">
                 <option value="TWD" ${bkState.ccy === "TWD" ? "selected" : ""}>TWD</option>
                 <option value="JPY" ${bkState.ccy === "JPY" ? "selected" : ""}>JPY</option>
                 <option value="USD" ${bkState.ccy === "USD" ? "selected" : ""}>USD</option>
@@ -10613,16 +10770,23 @@
               </select>
             </div>
             <div class="bk-row-right">
-              <div>
-                ${bkState.expr
-                  ? `<div class="bk-amt-val" style="color:${bkState.mode === "income" ? "var(--emerald)" : (isTransfer ? "var(--primary)" : "var(--ink)")};">${bkState.ccy === "TWD" ? "NT$" : bkState.ccy} ${Number.isFinite(calcVal) && calcVal > 0 ? CV.fmt(calcVal) : CV.esc(bkState.expr)}</div>`
-                  : `<div class="bk-amt-ph">輸入金額</div>`}
-                ${bkState.expr && /[+\-×÷−*/]/.test(bkState.expr) ? `<div style="font-size:11px;color:var(--muted);">${CV.esc(bkState.expr)}</div>` : ""}
-                ${bkState.ccy !== "TWD" && twdPreview > 0 ? `<div style="font-size:11px;color:var(--primary);font-weight:700;">≈ NT$ ${CV.fmt(twdPreview)}</div>` : ""}
+              <div style="flex:1;min-width:0;">
+                <input id="bkAmtInp" class="bk-amt-inp" type="text" inputmode="decimal" autocomplete="off" enterkeyhint="done" placeholder="直接輸入金額" value="${CV.esc(bkState.expr)}" style="color:${bkState.mode === "income" ? "var(--emerald)" : (isTransfer ? "var(--primary)" : "var(--ink)")};" />
+                <div id="bkAmtSubInfo">
+                  ${bkState.expr && /[+\-×÷−*/＋－＊／]/.test(bkState.expr) && Number.isFinite(calcVal) && calcVal > 0 ? `<div style="font-size:11px;color:var(--muted);font-weight:700;">＝ ${bkState.ccy === "TWD" ? "NT$" : bkState.ccy} ${CV.fmt(calcVal)}</div>` : ""}
+                  ${bkState.ccy !== "TWD" && twdPreview > 0 ? `<div style="font-size:11px;color:var(--primary);font-weight:700;">≈ NT$ ${CV.fmt(twdPreview)}</div>` : ""}
+                </div>
               </div>
-              <span class="bk-chev">${bkState.calcOpen ? "▾" : "🧮"}</span>
+              <button type="button" id="bkCalcToggleBtn" class="bk-calc-btn ${bkState.calcOpen ? "active" : ""}" title="展開／收合小算盤" aria-label="展開或收合小算盤">${bkState.calcOpen ? "▴" : "🧮"}</button>
             </div>
           </div>
+
+          ${bkState.ccy !== "TWD" && bkState.mode === "expense" ? `
+            <div style="padding:6px 2px 8px;border-bottom:1px solid var(--border);">
+              <label style="font-size:11.5px;color:var(--muted);display:inline-flex;align-items:center;gap:5px;cursor:pointer;">
+                <input type="checkbox" id="bkFxFeeChk" ${bkState.fxFee ? "checked" : ""} /> 加上 1.5% 海外刷卡手續費（匯率 ${fx}）
+              </label>
+            </div>` : ""}
 
           <!-- Collapsible 4x4 Calculator Keypad -->
           ${bkState.calcOpen ? `
@@ -10650,10 +10814,6 @@
                 <button type="button" class="bk-key op" style="padding:8px 0;font-size:14.5px;" data-bk-key="=">＝ 試算</button>
                 <button type="button" id="bkCalcDoneBtn" class="bk-key eq" style="padding:8px 0;font-size:13.5px;background:#F59E0B;border-color:#F59E0B;">完成輸入</button>
               </div>
-              ${bkState.ccy !== "TWD" && bkState.mode === "expense" ? `
-                <label style="font-size:11.5px;color:var(--muted);display:inline-flex;align-items:center;gap:5px;margin-top:8px;cursor:pointer;">
-                  <input type="checkbox" id="bkFxFeeChk" ${bkState.fxFee ? "checked" : ""} /> 加上 1.5% 海外刷卡手續費（匯率 ${fx}）
-                </label>` : ""}
             </div>` : ""}
 
           <!-- Row 2: Category (or Transfer Out/In Accounts) -->
@@ -10714,8 +10874,7 @@
               const hit = transitHint ? selCardPools.find(p => /交通|suica|pasmo|icoca/i.test(p.name)) : null;
               bkState.cardPoolId = (hit || selCardPools[0]).id;
             }
-            const curPool = selCardPools.find(p => p.id === bkState.cardPoolId) || null;
-            const showMinWarn = Boolean(curPool && curPool.min_tx > 0 && twdPreview > 0 && twdPreview < curPool.min_tx);
+            const curRuleRes = checkCardPoolRules(selCard, bkState.cardPoolId, twdPreview);
             return `
             <div style="padding:8px 2px;border-bottom:1px solid var(--border);">
               <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
@@ -10744,7 +10903,9 @@
                       }).join("")}
                       <option value="__none__" ${bkState.cardPoolId === "__none__" ? "selected" : ""}>⚪ 一般消費（不佔加碼額度池）</option>
                     </select>
-                    ${showMinWarn ? `<div style="margin-top:4px;font-size:11px;color:var(--rose);font-weight:700;">⚠️ 「${CV.esc(curPool.name)}」需單筆滿 NT$${CV.fmt(curPool.min_tx)}（目前約 NT$${CV.fmt(twdPreview)}）</div>` : ""}
+                    <div id="bkPoolMinWarn" class="bk-rule-alert" style="display:${curRuleRes ? "block" : "none"};margin-top:6px;">
+                      ${curRuleRes ? curRuleRes.issues.map(it => `<div>⚠️ <b>${CV.esc(it.title)}</b>：${CV.esc(it.detail)}</div>`).join("") : ""}
+                    </div>
                   </div>` : ""}` : ""}
             </div>`;
           })() : ""}
@@ -11291,8 +11452,62 @@
       const dtInp = document.getElementById("bkDateInp");
       if (dtInp) dtInp.addEventListener("change", e => { if (e.target.value) { bkState.date = e.target.value; renderBookkeeping(); } });
 
-      const amtRow = document.getElementById("bkAmtRow");
-      if (amtRow) amtRow.addEventListener("click", () => { bkState.calcOpen = !bkState.calcOpen; renderBookkeeping(); });
+      const amtInp = document.getElementById("bkAmtInp");
+      const calcToggleBtn = document.getElementById("bkCalcToggleBtn");
+      function refreshBkAmtLiveUi() {
+        const subEl = document.getElementById("bkAmtSubInfo");
+        const val = evalCalcExpr(bkState.expr);
+        const fxNow = bkState.ccy === "TWD" ? 1 : fxRate(bkState.ccy);
+        const fMulNow = (bkState.ccy !== "TWD" && bkState.mode === "expense" && bkState.fxFee) ? 1.015 : 1;
+        const twdNow = Number.isFinite(val) && val > 0 ? Math.round(val * fxNow * fMulNow) : 0;
+        if (subEl) {
+          const parts = [];
+          if (bkState.expr && /[+\-×÷−*/＋－＊／]/.test(bkState.expr) && Number.isFinite(val) && val > 0) {
+            parts.push(`<div style="font-size:11px;color:var(--muted);font-weight:700;">＝ ${bkState.ccy === "TWD" ? "NT$" : bkState.ccy} ${CV.fmt(val)}</div>`);
+          }
+          if (bkState.ccy !== "TWD" && twdNow > 0) {
+            parts.push(`<div style="font-size:11px;color:var(--primary);font-weight:700;">≈ NT$ ${CV.fmt(twdNow)}</div>`);
+          }
+          subEl.innerHTML = parts.join("");
+        }
+        const warnEl = document.getElementById("bkPoolMinWarn");
+        if (warnEl) {
+          const selCardObj = cards.find(c => c.id === bkState.cardId) || null;
+          const poolSelEl = document.getElementById("bkCardPoolSel");
+          const pickedPoolId = (poolSelEl ? poolSelEl.value : bkState.cardPoolId) || "";
+          const ruleRes = (bkState.mode === "expense" && bkState.syncCardCap)
+            ? checkCardPoolRules(selCardObj, pickedPoolId, twdNow)
+            : null;
+          if (ruleRes && ruleRes.issues.length) {
+            warnEl.style.display = "block";
+            warnEl.innerHTML = ruleRes.issues.map(it => `<div>⚠️ <b>${CV.esc(it.title)}</b>：${CV.esc(it.detail)}</div>`).join("");
+          } else {
+            warnEl.style.display = "none";
+            warnEl.innerHTML = "";
+          }
+        }
+      }
+      if (amtInp) {
+        amtInp.addEventListener("input", e => {
+          bkState.expr = e.target.value;
+          refreshBkAmtLiveUi();
+        });
+        amtInp.addEventListener("keydown", e => {
+          if (e.key === "Enter") {
+            e.preventDefault();
+            if (/[+\-×÷−*/＋－＊／]/.test(bkState.expr)) {
+              const v = evalCalcExpr(bkState.expr);
+              if (Number.isFinite(v) && v > 0) {
+                bkState.expr = String(v);
+                amtInp.value = bkState.expr;
+                refreshBkAmtLiveUi();
+              }
+            }
+            amtInp.blur();
+          }
+        });
+      }
+      if (calcToggleBtn) calcToggleBtn.addEventListener("click", () => { bkState.calcOpen = !bkState.calcOpen; renderBookkeeping(); });
       const calcDone = document.getElementById("bkCalcDoneBtn");
       if (calcDone) calcDone.addEventListener("click", () => {
         const v = evalCalcExpr(bkState.expr);
@@ -11311,12 +11526,13 @@
         } else {
           bkState.expr += k;
         }
-        renderBookkeeping();
+        if (amtInp) amtInp.value = bkState.expr;
+        refreshBkAmtLiveUi();
       }));
       const ccySel = document.getElementById("bkCcySel");
       if (ccySel) ccySel.addEventListener("change", e => { bkState.ccy = e.target.value; renderBookkeeping(); });
       const feeChk = document.getElementById("bkFxFeeChk");
-      if (feeChk) feeChk.addEventListener("change", e => { bkState.fxFee = e.target.checked; renderBookkeeping(); });
+      if (feeChk) feeChk.addEventListener("change", e => { bkState.fxFee = e.target.checked; refreshBkAmtLiveUi(); });
 
       const catRow = document.getElementById("bkCatRow");
       if (catRow) catRow.addEventListener("click", openBkCatPickerModal);
@@ -11334,7 +11550,7 @@
       const chSel = document.getElementById("bkCardChSel");
       if (chSel) chSel.addEventListener("change", e => { bkState.cardChannel = e.target.value; });
       const cpSel = document.getElementById("bkCardPoolSel");
-      if (cpSel) cpSel.addEventListener("change", e => { bkState.cardPoolId = e.target.value; renderBookkeeping(); });
+      if (cpSel) cpSel.addEventListener("change", e => { bkState.cardPoolId = e.target.value; refreshBkAmtLiveUi(); });
 
       const tagInp = document.getElementById("bkTagInp");
       if (tagInp) tagInp.addEventListener("input", e => { bkState.tag = e.target.value; });
@@ -11369,13 +11585,14 @@
       const goHist = document.getElementById("bkGoHistBtn");
       if (goHist) goHist.addEventListener("click", () => { bkState.sub = "history"; renderBookkeeping(); });
 
-      async function commitBookkeeping(keepForAnother = false) {
+      async function commitBookkeeping(keepForAnother = false, opts = {}) {
         try {
-        const rawAmt = evalCalcExpr(bkState.expr);
+        const exprNow = amtInp ? amtInp.value : bkState.expr;
+        bkState.expr = exprNow;
+        const rawAmt = evalCalcExpr(exprNow);
         if (!Number.isFinite(rawAmt) || rawAmt <= 0) {
-          bkState.calcOpen = true;
-          renderBookkeeping();
-          CV.toast("請先點金額輸入大於 0 的數字");
+          if (amtInp) amtInp.focus();
+          CV.toast("請先輸入大於 0 的金額（可直接鍵盤輸入或點 🧮 小算盤）");
           return;
         }
         const dt = bkState.date || today;
@@ -11389,6 +11606,24 @@
         const fxTag = ccy !== "TWD" ? `${ccy} ${CV.fmt(rawAmt)} × ${fxUsed}${fMul > 1 ? "+1.5%" : ""}` : "";
         const fullNote = [fxTag, noteTxt].filter(Boolean).join("・");
 
+        // Check credit card promo rules (e.g., min_tx threshold or full/over cap) and warn before committing
+        if (bkState.mode === "expense" && bkState.syncCardCap && bkState.cardId && !opts.skipRuleCheck) {
+          const selCardObjPre = cards.find(c => c.id === bkState.cardId) || null;
+          const poolSelPre = document.getElementById("bkCardPoolSel");
+          const pickedPoolPre = (opts.forcePoolId !== undefined ? opts.forcePoolId : (poolSelPre ? poolSelPre.value : bkState.cardPoolId)) || "";
+          const ruleRes = checkCardPoolRules(selCardObjPre, pickedPoolPre, amtTwd);
+          if (ruleRes && ruleRes.issues.length) {
+            openCardRuleWarnModal(ruleRes, (decision) => {
+              if (decision === "general") {
+                commitBookkeeping(keepForAnother, { skipRuleCheck: true, forcePoolId: "__none__" });
+              } else if (decision === "force") {
+                commitBookkeeping(keepForAnother, { skipRuleCheck: true });
+              }
+            });
+            return;
+          }
+        }
+
         if (tagTxt) {
           bkCfg.recentTags = [tagTxt, ...(bkCfg.recentTags || []).filter(t => t !== tagTxt)].slice(0, 10);
           saveBkCfg();
@@ -11396,7 +11631,7 @@
 
         if (bkState.mode === "transfer") {
           if (activeAcct.id === toAcct.id) { CV.toast("轉出與轉入帳戶不能相同"); return; }
-          await upsertRow("fin_transactions", "transactions", {
+          const pTx = upsertRow("fin_transactions", "transactions", {
             tx_type: "transfer",
             tx_date: dt,
             sell_date: dt,
@@ -11418,6 +11653,7 @@
               orig_ccy: ccy, orig_amt: rawAmt, fx_rate: fxUsed
             }
           });
+          runBgCloudSync("轉帳", [pTx]);
           bkState.expr = ""; bkState.note = ""; bkState.tag = ""; bkState.photos = [];
           bkState.calDate = dt; bkState.calYm = targetYm;
           bkState.calcOpen = keepForAnother;
@@ -11428,6 +11664,7 @@
         }
 
         const pnlKey = activeCat.pnlKey;
+        const bgTasks = [];
         let ccLogId = "";
         let ccPoolId = "";
         let ccPoolName = "";
@@ -11436,7 +11673,7 @@
           const selCardObj = cards.find(c => c.id === bkState.cardId) || null;
           const chTitle = (document.getElementById("bkCardChSel") && document.getElementById("bkCardChSel").value) || `${activeCat.icon} ${activeCat.name}`;
           const poolSelEl = document.getElementById("bkCardPoolSel");
-          const pickedPoolId = (poolSelEl ? poolSelEl.value : bkState.cardPoolId) || "";
+          const pickedPoolId = (opts.forcePoolId !== undefined ? opts.forcePoolId : (poolSelEl ? poolSelEl.value : bkState.cardPoolId)) || "";
           let ccNote = `[記帳] ${bkState.member}${fullNote ? "・" + fullNote : ""}`;
           if (pickedPoolId && pickedPoolId !== "__none__") {
             ccPoolId = pickedPoolId;
@@ -11444,7 +11681,7 @@
             ccPoolName = pObj ? pObj.name : "";
             if (CV.joinMeta) ccNote = CV.joinMeta(ccNote, { pool_id: ccPoolId, pool_name: ccPoolName });
           }
-          await CV.upsertLog({
+          bgTasks.push(CV.upsertLog({
             id: ccLogId,
             card_id: bkState.cardId,
             benefit_id: null,
@@ -11455,10 +11692,10 @@
             saved_value: 0,
             title: chTitle,
             note: ccNote
-          });
+          }));
         }
 
-        await upsertRow("fin_transactions", "transactions", {
+        bgTasks.push(upsertRow("fin_transactions", "transactions", {
           tx_type: bkState.mode,
           tx_date: dt,
           sell_date: dt,
@@ -11479,7 +11716,7 @@
             card_pool_id: ccPoolId, card_pool_name: ccPoolName,
             orig_ccy: ccy, orig_amt: rawAmt, fx_rate: fxUsed
           }
-        });
+        }, null, { skipSave: true }));
 
         let snap = W.snapshots.find(s => s.ym === targetYm && !s.is_forecast);
         if (!snap) {
@@ -11493,7 +11730,7 @@
             tw_stock_twd: Math.round(t.twStockTwd), tw_futures_twd: Math.round(t.futuresMargin + t.futFloatTwd),
             pension_twd: Math.round(t.pensionTwd), invest_pnl_twd: 0, income_twd: 0, expense_twd: 0, savings_twd: 0, details: {}
           };
-          await upsertRow("fin_monthly_snapshots", "snapshots", snap, "owner_id,ym");
+          upsertRow("fin_monthly_snapshots", "snapshots", snap, "owner_id,ym", { skipSave: true, localOnly: true });
         }
         const d = ensureSnapDetails(snap);
         if (bkState.mode === "income") {
@@ -11507,7 +11744,10 @@
         } else {
           d.exp[pnlKey] = Math.round((Number(d.exp[pnlKey]) || 0) + amtTwd);
         }
-        await recalcAllSnapshots(true, new Set([targetYm]));
+        await recalcAllSnapshots(false, new Set([targetYm]));
+        bgTasks.push(enqueueSnapshotCloudSync(new Set([targetYm])));
+        runBgCloudSync("記帳", bgTasks);
+
         bkState.expr = "";
         bkState.note = "";
         bkState.tag = "";
@@ -11516,12 +11756,13 @@
         bkState.viewYm = targetYm;
         bkState.calDate = dt;
         bkState.calYm = targetYm;
-        bkState.calcOpen = keepForAnother;
+        bkState.calcOpen = false;
         if (!keepForAnother) bkState.sub = "calendar";
         CV.renderAll();
+        const ccSuffix = ccLogId ? (opts.forcePoolId === "__none__" ? "＋一般刷卡（未佔額度池）" : "＋信用卡額度") : "";
         CV.toast(keepForAnother
           ? `✅ 已記 ${activeCat.icon}${activeCat.name} NT$${CV.fmt(amtTwd)}，請繼續輸入下一筆`
-          : `✅ 已記帳 ${activeCat.icon}${activeCat.name} NT$${CV.fmt(amtTwd)}（同步月損益${ccLogId ? "＋信用卡額度" : ""}）`);
+          : `✅ 已記帳 ${activeCat.icon}${activeCat.name} NT$${CV.fmt(amtTwd)}（同步月損益${ccSuffix}）`);
         } catch (err) {
           console.error("commitBookkeeping error:", err);
           CV.toast("儲存失敗：" + (err && err.message ? err.message : String(err)));
@@ -11640,10 +11881,11 @@
       if (!confirm(syncPnl ? "確定刪除此筆記帳？（會同步扣回月損益與連動的信用卡額度）" : "確定刪除此筆紀錄？（不會變動歷史月損益快照）")) return;
       const targetYm = (tx.tx_date || "").slice(0, 7);
       const snap = syncPnl ? W.snapshots.find(s => s.ym === targetYm && !s.is_forecast) : null;
+      const bgTasks = [];
       if (tx.meta && tx.meta.cc_log_id && CV.deleteLog) {
-        try { await CV.deleteLog(tx.meta.cc_log_id); } catch (e) {}
+        bgTasks.push(CV.deleteLog(tx.meta.cc_log_id));
       }
-      await deleteRow("fin_transactions", "transactions", tx.id);
+      bgTasks.push(deleteRow("fin_transactions", "transactions", tx.id));
       if (snap) {
         const d = ensureSnapDetails(snap);
         const k = tx.symbol;
@@ -11651,8 +11893,10 @@
           d.inc[k] = OVERWRITE_INC_PNL_KEYS.has(k) ? sumMonthBookkeeping(targetYm).inc[k] : Math.max(0, Math.round((Number(d.inc[k]) || 0) - Number(tx.amount)));
         } else if (OVERWRITE_EXP_PNL_KEYS.has(k)) d.exp[k] = sumMonthBookkeeping(targetYm).exp[k];
         else d.exp[k] = Math.max(0, Math.round((Number(d.exp[k]) || 0) - Number(tx.amount)));
-        await recalcAllSnapshots(true, new Set([targetYm]));
+        await recalcAllSnapshots(false, new Set([targetYm]));
+        bgTasks.push(enqueueSnapshotCloudSync(new Set([targetYm])));
       }
+      runBgCloudSync("刪除記帳", bgTasks);
       CV.renderAll();
       CV.toast(syncPnl ? "已刪除記帳並同步扣回月損益與額度 ✓" : "已刪除此筆紀錄 ✓");
     }));
