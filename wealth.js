@@ -69,7 +69,8 @@
     { key: "int_fx_cd", label: "💱 外幣定存息", group: "interest" },
     { key: "int_twd_ins", label: "🛡️ 台幣儲蓄險息", group: "interest" },
     { key: "int_fx_ins", label: "🛡️ 外幣儲蓄險息", group: "interest" },
-    { key: "int_card", label: "💳 信用卡回饋／發票", group: "interest" }
+    { key: "int_card", label: "💳 信用卡回饋／發票", group: "interest" },
+    { key: "invest_ignore", label: "📈 投資收入（不重複計入月損益）", group: "ignore" }
   ];
   const EXP_CATS = [
     { key: "living", label: "🛒 月花費（生活）" },
@@ -573,16 +574,24 @@
     return out;
   }
 
+  const INTEREST_PNL_KEYS = new Set(["int_cash", "int_twd_cd", "int_fx_cd", "int_twd_ins", "int_fx_ins"]);
+  const OVERWRITE_EXP_PNL_KEYS = new Set(["mortgage_prin", "mortgage_int", "loan_prin", "loan_int", "withholding"]);
+  const OVERWRITE_INC_PNL_KEYS = new Set(["salary", "int_card", "pension_match", ...INTEREST_PNL_KEYS]);
+
   function sumMonthBookkeeping(ym) {
     const inc = { salary: 0, pension_match: 0, rsu: 0, int_cash: 0, int_twd_cd: 0, int_fx_cd: 0, int_twd_ins: 0, int_fx_ins: 0, int_card: 0 };
     const exp = { withholding: 0, living: 0, travel: 0, tax: 0, insurance: 0, mortgage_int: 0, mortgage_prin: 0, loan_int: 0, loan_prin: 0 };
-    let incCnt = 0, expCnt = 0;
+    let incCnt = 0, expCnt = 0, ignoredIncAmt = 0;
     W.transactions.forEach(tx => {
       if ((tx.tx_type !== "income" && tx.tx_type !== "expense") || !(tx.tx_date || "").startsWith(ym)) return;
       const amt = Number(tx.amount) || 0;
       if (tx.tx_type === "income") {
         incCnt++;
-        const k = INC_CATS.some(c => c.key === tx.symbol) ? tx.symbol : "int_card";
+        if (tx.symbol === "invest_ignore") {
+          ignoredIncAmt = Math.round(ignoredIncAmt + amt);
+          return;
+        }
+        const k = INC_CATS.some(c => c.key === tx.symbol && c.group !== "ignore") ? tx.symbol : "int_card";
         inc[k] = Math.round((inc[k] || 0) + amt);
       } else {
         expCnt++;
@@ -593,11 +602,24 @@
     const intSum = inc.int_cash + inc.int_twd_cd + inc.int_fx_cd + inc.int_twd_ins + inc.int_fx_ins;
     const incTot = inc.salary + inc.pension_match + inc.rsu + intSum + inc.int_card;
     const expTot = Object.values(exp).reduce((a, b) => a + b, 0);
-    return { inc, exp, intSum, incTot, expTot, incCnt, expCnt, count: incCnt + expCnt };
+    return { inc, exp, intSum, incTot, expTot, ignoredIncAmt, incCnt, expCnt, count: incCnt + expCnt };
   }
 
-  const OVERWRITE_EXP_PNL_KEYS = new Set(["mortgage_prin", "mortgage_int", "loan_prin", "loan_int", "withholding"]);
-  const OVERWRITE_INC_PNL_KEYS = new Set(["salary"]);
+  function applyIncomePnlSync(d, ym, pnlKey, deltaAmt = 0) {
+    if (!d || !pnlKey || pnlKey === "invest_ignore") return;
+    if (INTEREST_PNL_KEYS.has(pnlKey)) {
+      const bk = sumMonthBookkeeping(ym);
+      INTEREST_PNL_KEYS.forEach(k => { d.inc[k] = bk.inc[k] || 0; });
+      return;
+    }
+    if (OVERWRITE_INC_PNL_KEYS.has(pnlKey)) {
+      const bk = sumMonthBookkeeping(ym);
+      d.inc[pnlKey] = bk.inc[pnlKey] || 0;
+      if (pnlKey === "pension_match" && d.cf) d.cf.pension_twd = bk.inc.pension_match || 0;
+      return;
+    }
+    d.inc[pnlKey] = Math.max(0, Math.round((Number(d.inc[pnlKey]) || 0) + deltaAmt));
+  }
 
   function getPendingLoanBkItems(ym, onlyDueUpToToday = false) {
     const sched = getLoanScheduleForMonth(ym);
@@ -5088,7 +5110,7 @@
         const d = ensureSnapDetails(snap);
         const k = tx.symbol;
         if (tx.tx_type === "income") {
-          d.inc[k] = OVERWRITE_INC_PNL_KEYS.has(k) ? sumMonthBookkeeping(targetYm).inc[k] : Math.max(0, Math.round((Number(d.inc[k]) || 0) - Number(tx.amount)));
+          applyIncomePnlSync(d, targetYm, k, -Number(tx.amount));
         } else if (OVERWRITE_EXP_PNL_KEYS.has(k)) d.exp[k] = sumMonthBookkeeping(targetYm).exp[k];
         else d.exp[k] = Math.max(0, Math.round((Number(d.exp[k]) || 0) - Number(tx.amount)));
         await recalcAllSnapshots(true, new Set([targetYm]));
@@ -8629,14 +8651,15 @@
   const DEFAULT_BK_INC_CATS = [
     { id: "salary",     icon: "💼", name: "薪資",       pnlKey: "salary" },
     { id: "bonus",      icon: "🧧", name: "獎金",       pnlKey: "salary" },
-    { id: "inc_invest", icon: "📈", name: "投資收入",   pnlKey: "int_card" },
+    { id: "inc_invest", icon: "📈", name: "投資收入",   pnlKey: "invest_ignore" },
     { id: "pension",    icon: "🏢", name: "福儲提撥",   pnlKey: "pension_match" },
     { id: "rsu",        icon: "🎁", name: "RSU歸屬",    pnlKey: "rsu" },
     { id: "int_c",      icon: "💵", name: "活存息",     pnlKey: "int_cash" },
     { id: "int_cd",     icon: "🏦", name: "定存息",     pnlKey: "int_twd_cd" },
     { id: "int_fx",     icon: "💱", name: "外幣定存息", pnlKey: "int_fx_cd" },
     { id: "int_ins",    icon: "🛡️", name: "儲蓄險息",   pnlKey: "int_fx_ins" },
-    { id: "int_cc",     icon: "💳", name: "刷卡回饋",   pnlKey: "int_card" }
+    { id: "int_cc",     icon: "💳", name: "刷卡回饋",   pnlKey: "int_card" },
+    { id: "int_inv",    icon: "🧾", name: "發票中獎",   pnlKey: "int_card" }
   ];
 
   function loadBkCfg() {
@@ -8862,8 +8885,10 @@
     viewScope: "month",     // month | year | all
     viewYm: "",
     viewYear: "",
+    statFlow: "expense",    // expense | income
     statTab: "cat",         // cat | acct | member
     searchQ: "",
+    filterType: "all",      // all | expense | income | transfer
     filterMember: "all",
     filterAcct: "all",
     filterCat: "all",
@@ -9279,7 +9304,7 @@
         if (!snap) continue;
         const d = ensureSnapDetails(snap);
         if (r.tx_type === "income") {
-          d.inc[r.symbol] = OVERWRITE_INC_PNL_KEYS.has(r.symbol) ? sumMonthBookkeeping(r.broker).inc[r.symbol] : Math.round((Number(d.inc[r.symbol]) || 0) + r.amount);
+          applyIncomePnlSync(d, r.broker, r.symbol, Number(r.amount) || 0);
         } else if (OVERWRITE_EXP_PNL_KEYS.has(r.symbol)) d.exp[r.symbol] = sumMonthBookkeeping(r.broker).exp[r.symbol];
         else d.exp[r.symbol] = Math.round((Number(d.exp[r.symbol]) || 0) + r.amount);
       }
@@ -9972,7 +9997,7 @@
           if (oldSnap) {
             const od = ensureSnapDetails(oldSnap);
             if (oldMode === "income") {
-              od.inc[oldPnl] = OVERWRITE_INC_PNL_KEYS.has(oldPnl) ? sumMonthBookkeeping(oldYm).inc[oldPnl] : Math.max(0, Math.round((Number(od.inc[oldPnl]) || 0) - oldAmt));
+              applyIncomePnlSync(od, oldYm, oldPnl, -oldAmt);
             } else if (OVERWRITE_EXP_PNL_KEYS.has(oldPnl)) od.exp[oldPnl] = sumMonthBookkeeping(oldYm).exp[oldPnl];
             else od.exp[oldPnl] = Math.max(0, Math.round((Number(od.exp[oldPnl]) || 0) - oldAmt));
             dirtyYms.add(oldYm);
@@ -9981,7 +10006,7 @@
           if (newSnap) {
             const nd = ensureSnapDetails(newSnap);
             if (newMode === "income") {
-              nd.inc[newCat.pnlKey] = OVERWRITE_INC_PNL_KEYS.has(newCat.pnlKey) ? sumMonthBookkeeping(newYm).inc[newCat.pnlKey] : Math.round((Number(nd.inc[newCat.pnlKey]) || 0) + newAmt);
+              applyIncomePnlSync(nd, newYm, newCat.pnlKey, newAmt);
             } else if (OVERWRITE_EXP_PNL_KEYS.has(newCat.pnlKey)) nd.exp[newCat.pnlKey] = sumMonthBookkeeping(newYm).exp[newCat.pnlKey];
             else nd.exp[newCat.pnlKey] = Math.round((Number(nd.exp[newCat.pnlKey]) || 0) + newAmt);
             dirtyYms.add(newYm);
@@ -10174,20 +10199,25 @@
   }
 
   async function syncMonthBkToPnl(targetYm) {
-    const rows = W.transactions.filter(tx => tx.tx_type === "expense" && (tx.tx_date || "").startsWith(targetYm));
-    if (!rows.length) { CV.toast(`${targetYm} 沒有記帳支出可同步`); return; }
-    const buckets = {};
-    EXP_CATS.forEach(c => { buckets[c.key] = 0; });
-    rows.forEach(tx => {
-      const k = EXP_CATS.some(c => c.key === tx.symbol) ? tx.symbol : "living";
-      buckets[k] = Math.round((buckets[k] || 0) + (Number(tx.amount) || 0));
-    });
-    const summaryLines = EXP_CATS
-      .filter(c => buckets[c.key] > 0)
-      .map(c => `• ${c.label}：NT$ ${CV.fmt(buckets[c.key])}`)
-      .join("\n");
-    const total = Object.values(buckets).reduce((a, b) => a + b, 0);
-    if (!confirm(`將用 ${targetYm} 的 ${rows.length} 筆記帳支出覆寫更新該月月損益支出欄位：\n\n${summaryLines}\n\n合計支出：NT$ ${CV.fmt(total)}\n\n（未出現在記帳的項目如薪資預扣將保持原值）確定套用？`)) return;
+    const bk = sumMonthBookkeeping(targetYm);
+    if (!bk.count) { CV.toast(`${targetYm} 沒有記帳收支可同步`); return; }
+    const incLines = [];
+    if (bk.inc.salary > 0) incLines.push(`• 💼 稅前薪資（薪資／獎金）：NT$ ${CV.fmt(bk.inc.salary)}`);
+    if (bk.intSum > 0) incLines.push(`• 💵 活存／定存／儲蓄險息：NT$ ${CV.fmt(bk.intSum)}`);
+    if (bk.inc.int_card > 0) incLines.push(`• 💳 信用卡／發票回饋：NT$ ${CV.fmt(bk.inc.int_card)}`);
+    if (bk.inc.pension_match > 0) incLines.push(`• 🏢 福儲提撥：NT$ ${CV.fmt(bk.inc.pension_match)}`);
+    if (bk.inc.rsu > 0) incLines.push(`• 🎁 RSU 收入：NT$ ${CV.fmt(bk.inc.rsu)}`);
+    const expLines = EXP_CATS
+      .filter(c => bk.exp[c.key] > 0)
+      .map(c => `• ${c.label}：NT$ ${CV.fmt(bk.exp[c.key])}`);
+    const parts = [];
+    if (incLines.length) parts.push(`【收入 ${bk.incCnt} 筆｜計入月損益 NT$ ${CV.fmt(bk.incTot)}】\n${incLines.join("\n")}`);
+    if (expLines.length) parts.push(`【支出 ${bk.expCnt} 筆｜合計 NT$ ${CV.fmt(bk.expTot)}】\n${expLines.join("\n")}`);
+    if (!parts.length) {
+      CV.toast(`${targetYm} 記帳收入皆屬不重複計入月損益項目（無須同步）`);
+      return;
+    }
+    if (!confirm(`將用 ${targetYm} 的記帳收支覆寫更新該月月損益欄位：\n\n${parts.join("\n\n")}\n\n（未出現在記帳的項目如手動填寫的薪資／RSU／薪資預扣將保持原值）確定套用？`)) return;
 
     let snap = W.snapshots.find(s => s.ym === targetYm && !s.is_forecast);
     if (!snap) {
@@ -10201,15 +10231,23 @@
         tw_stock_twd: Math.round(t.twStockTwd), tw_futures_twd: Math.round(t.futuresMargin + t.futFloatTwd),
         pension_twd: Math.round(t.pensionTwd), invest_pnl_twd: 0, income_twd: 0, expense_twd: 0, savings_twd: 0, details: {}
       };
-      await upsertRow("fin_monthly_snapshots", "snapshots", snap, "owner_id,ym");
+      await upsertRow("fin_monthly_snapshots", "snapshots", snap, "owner_id,ym", { skipSave: true, localOnly: true });
     }
     const d = ensureSnapDetails(snap);
+    if (bk.inc.salary > 0) d.inc.salary = bk.inc.salary;
+    if (bk.intSum > 0) INTEREST_PNL_KEYS.forEach(k => { d.inc[k] = bk.inc[k] || 0; });
+    if (bk.inc.int_card > 0) d.inc.int_card = bk.inc.int_card;
+    if (bk.inc.pension_match > 0) {
+      d.inc.pension_match = bk.inc.pension_match;
+      d.cf.pension_twd = bk.inc.pension_match;
+    }
+    if (bk.inc.rsu > 0) d.inc.rsu = bk.inc.rsu;
     EXP_CATS.forEach(c => {
-      if (buckets[c.key] > 0) d.exp[c.key] = buckets[c.key];
+      if (bk.exp[c.key] > 0) d.exp[c.key] = bk.exp[c.key];
     });
     await recalcAllSnapshots(true, new Set([targetYm]));
     CV.renderAll();
-    CV.toast(`已依 ${targetYm} 記帳明細重算並同步月損益 ✓`);
+    CV.toast(`已依 ${targetYm} 記帳收支同步月損益（收入 NT$${CV.fmt(bk.incTot)}・支出 NT$${CV.fmt(bk.expTot)}）✓`);
   }
 
   function getAllBkAccounts() {
@@ -11031,6 +11069,7 @@
         const mem = m.member || "自己";
         const acctNm = m.account_name || "";
         const catNm = m.cat_name || String(tx.name || "").replace(/^\S+\s+/, "");
+        if (bkState.filterType !== "all" && tx.tx_type !== bkState.filterType) return false;
         if (bkState.filterMember !== "all" && mem !== bkState.filterMember) return false;
         if (bkState.filterAcct !== "all" && acctNm !== bkState.filterAcct) return false;
         if (bkState.filterCat !== "all" && catNm !== bkState.filterCat) return false;
@@ -11042,13 +11081,19 @@
         return true;
       });
 
-      const pExpTot = filteredLogs.filter(x => x.tx_type === "expense").reduce((s, x) => s + (Number(x.amount) || 0), 0);
-      const pIncTot = filteredLogs.filter(x => x.tx_type === "income").reduce((s, x) => s + (Number(x.amount) || 0), 0);
-      const pnlBucketSum = (key) => filteredLogs.filter(x => x.tx_type === "expense" && x.symbol === key).reduce((s, x) => s + (Number(x.amount) || 0), 0);
+      const expLogs = filteredLogs.filter(x => x.tx_type === "expense");
+      const incLogs = filteredLogs.filter(x => x.tx_type === "income");
+      const pExpTot = expLogs.reduce((s, x) => s + (Number(x.amount) || 0), 0);
+      const pIncTot = incLogs.reduce((s, x) => s + (Number(x.amount) || 0), 0);
+      const netFlow = pIncTot - pExpTot;
+      const isIncFlow = bkState.statFlow === "income";
+      const flowLogs = isIncFlow ? incLogs : expLogs;
+      const flowTot = isIncFlow ? pIncTot : pExpTot;
+      const flowLabel = isIncFlow ? "收入" : "支出";
+      const flowAccent = isIncFlow ? "var(--emerald)" : "#F59E0B";
 
       const rankMap = new Map();
-      filteredLogs.forEach(tx => {
-        if (tx.tx_type !== "expense") return;
+      flowLogs.forEach(tx => {
         const m = tx.meta || {};
         let key = "", label = "";
         if (bkState.statTab === "member") {
@@ -11087,8 +11132,8 @@
         const dates = filteredLogs.map(x => (x.tx_date || "").slice(0, 10)).filter(Boolean).sort();
         daysInScope = dates.length >= 2 ? Math.max(1, daysBetween(dates[0], dates[dates.length - 1]) + 1) : 1;
       }
-      const dailyAvgExp = Math.round(pExpTot / Math.max(1, daysInScope));
-      const hasActiveFilt = !!(bkState.searchQ || bkState.filterMember !== "all" || bkState.filterAcct !== "all" || bkState.filterCat !== "all" || bkState.filterPnl !== "all");
+      const dailyAvgFlow = Math.round(flowTot / Math.max(1, daysInScope));
+      const hasActiveFilt = !!(bkState.searchQ || bkState.filterType !== "all" || bkState.filterMember !== "all" || bkState.filterAcct !== "all" || bkState.filterCat !== "all" || bkState.filterPnl !== "all");
 
       subBodyHtml = `
         <div class="card">
@@ -11120,24 +11165,41 @@
           </div>
 
           <div class="roi-grid" style="margin-top:0;margin-bottom:10px;">
-            <div class="roi-box"><small>${CV.esc(scopeLabel)} 支出</small><b style="color:var(--rose);font-size:13px;white-space:nowrap;">NT$${CV.fmt(pExpTot)}</b><small>${filteredLogs.length} 筆明細</small></div>
-            <div class="roi-box"><small>月花費 / 旅遊</small><b style="font-size:12px;">${fmtWan(pnlBucketSum("living"))} / ${fmtWan(pnlBucketSum("travel"))}</b><small>收入 NT$${fmtWan(pIncTot)}</small></div>
-            <div class="roi-box"><small style="font-size:10.5px;white-space:nowrap;">保險/稅費/貸款</small><b style="font-size:11.5px;line-height:1.35;">${fmtWan(pnlBucketSum("insurance"))} / ${fmtWan(pnlBucketSum("tax"))} / ${fmtWan(pnlBucketSum("mortgage_prin") + pnlBucketSum("mortgage_int") + pnlBucketSum("loan_prin") + pnlBucketSum("loan_int"))}</b></div>
+            <div class="roi-box" data-bk-flow="expense" style="cursor:pointer;${!isIncFlow ? "border:1.5px solid var(--rose);background:var(--rose-soft);" : ""}">
+              <small>${CV.esc(scopeLabel)} 支出</small>
+              <b style="color:var(--rose);font-size:13px;white-space:nowrap;">NT$${CV.fmt(pExpTot)}</b>
+              <small>${expLogs.length} 筆支出</small>
+            </div>
+            <div class="roi-box" data-bk-flow="income" style="cursor:pointer;${isIncFlow ? "border:1.5px solid var(--emerald);background:var(--emerald-soft);" : ""}">
+              <small>${CV.esc(scopeLabel)} 收入</small>
+              <b style="color:var(--emerald);font-size:13px;white-space:nowrap;">NT$${CV.fmt(pIncTot)}</b>
+              <small>${incLogs.length} 筆收入</small>
+            </div>
+            <div class="roi-box">
+              <small>淨收支（收−支）</small>
+              <b style="color:${netFlow >= 0 ? "var(--emerald)" : "var(--rose)"};font-size:12.5px;white-space:nowrap;">${netFlow >= 0 ? "+" : ""}NT$${fmtWan(netFlow)}</b>
+              <small>共 ${filteredLogs.length} 筆明細</small>
+            </div>
           </div>
 
-          <!-- Pie Chart & Full Ratio Breakdown (Matching Screenshot 2!) -->
+          <div class="bk-seg-capsule two" style="margin:0 auto 8px;max-width:280px;">
+            <button type="button" class="bk-seg-btn ${!isIncFlow ? "active" : ""}" data-bk-flow="expense">💸 支出占比</button>
+            <button type="button" class="bk-seg-btn ${isIncFlow ? "active" : ""}" data-bk-flow="income">💰 收入占比</button>
+          </div>
+
+          <!-- Pie Chart & Full Ratio Breakdown (Supports both Expense & Income!) -->
           <div style="display:grid;grid-template-columns:repeat(3,1fr);border-bottom:1px solid var(--border);margin-bottom:8px;">
-            <button type="button" data-bk-stat="cat" style="border:none;background:transparent;padding:7px 2px;font-family:inherit;font-size:12.5px;font-weight:800;cursor:pointer;color:${bkState.statTab === "cat" ? "var(--ink)" : "var(--muted)"};border-bottom:2.5px solid ${bkState.statTab === "cat" ? "#F59E0B" : "transparent"};">支出類別占比</button>
-            <button type="button" data-bk-stat="acct" style="border:none;background:transparent;padding:7px 2px;font-family:inherit;font-size:12.5px;font-weight:800;cursor:pointer;color:${bkState.statTab === "acct" ? "var(--ink)" : "var(--muted)"};border-bottom:2.5px solid ${bkState.statTab === "acct" ? "#F59E0B" : "transparent"};">支出帳戶占比</button>
-            <button type="button" data-bk-stat="member" style="border:none;background:transparent;padding:7px 2px;font-family:inherit;font-size:12.5px;font-weight:800;cursor:pointer;color:${bkState.statTab === "member" ? "var(--ink)" : "var(--muted)"};border-bottom:2.5px solid ${bkState.statTab === "member" ? "#F59E0B" : "transparent"};">支出成員占比</button>
+            <button type="button" data-bk-stat="cat" style="border:none;background:transparent;padding:7px 2px;font-family:inherit;font-size:12.5px;font-weight:800;cursor:pointer;color:${bkState.statTab === "cat" ? "var(--ink)" : "var(--muted)"};border-bottom:2.5px solid ${bkState.statTab === "cat" ? flowAccent : "transparent"};">${flowLabel}類別占比</button>
+            <button type="button" data-bk-stat="acct" style="border:none;background:transparent;padding:7px 2px;font-family:inherit;font-size:12.5px;font-weight:800;cursor:pointer;color:${bkState.statTab === "acct" ? "var(--ink)" : "var(--muted)"};border-bottom:2.5px solid ${bkState.statTab === "acct" ? flowAccent : "transparent"};">${flowLabel}帳戶占比</button>
+            <button type="button" data-bk-stat="member" style="border:none;background:transparent;padding:7px 2px;font-family:inherit;font-size:12.5px;font-weight:800;cursor:pointer;color:${bkState.statTab === "member" ? "var(--ink)" : "var(--muted)"};border-bottom:2.5px solid ${bkState.statTab === "member" ? flowAccent : "transparent"};">${flowLabel}成員占比</button>
           </div>
 
           ${allRanks.length ? `
             <div class="bk-pie-wrap${allRanks.length > 7 ? " stacked" : ""}">
-              ${buildBkPieSvg(allRanks, pExpTot)}
+              ${buildBkPieSvg(allRanks, flowTot)}
               <div class="bk-pie-legend${allRanks.length > 7 ? " wrap" : ""}">
                 ${allRanks.map(rk => {
-                  const pct = pExpTot > 0 ? (rk.sum / pExpTot) * 100 : 0;
+                  const pct = flowTot > 0 ? (rk.sum / flowTot) * 100 : 0;
                   const pctTxt = pct >= 1 ? `${Math.round(pct)}%` : (pct > 0 ? "<1%" : "0%");
                   const isAct = (bkState.statTab === "cat" && bkState.filterCat === rk.key) ||
                                 (bkState.statTab === "acct" && bkState.filterAcct === rk.key) ||
@@ -11152,11 +11214,11 @@
               </div>
             </div>
             <div class="bk-pie-summary">
-              <span>合計：NT$ ${CV.fmt(pExpTot)}</span>
-              <span style="color:var(--muted);font-size:12px;">平均每天：NT$ ${CV.fmt(dailyAvgExp)}</span>
+              <span style="color:${isIncFlow ? "var(--emerald)" : "var(--ink)"};">${flowLabel}合計：NT$ ${CV.fmt(flowTot)}</span>
+              <span style="color:var(--muted);font-size:12px;">平均每天：NT$ ${CV.fmt(dailyAvgFlow)}</span>
             </div>
             <button type="button" class="fold-hdr-btn" data-bk-fold="bkRankList" style="padding:5px 4px 6px;border-bottom:1px solid var(--border);">
-              <span style="font-size:12px;font-weight:800;color:var(--muted);">📑 各項目比例明細（共 ${allRanks.length} 項・點列篩選）</span>
+              <span style="font-size:12px;font-weight:800;color:var(--muted);">📑 ${flowLabel}各項目比例明細（共 ${allRanks.length} 項・點列篩選）</span>
               <span style="color:var(--muted);font-size:11.5px;font-weight:700;">${foldPref.bkRankList ? "收合 ▴" : "展開 ▾"}</span>
             </button>
             ${foldPref.bkRankList ? `
@@ -11168,7 +11230,7 @@
             </div>
             <div>
               ${allRanks.map((rk, idx) => {
-                const pct = pExpTot > 0 ? (rk.sum / pExpTot) * 100 : 0;
+                const pct = flowTot > 0 ? (rk.sum / flowTot) * 100 : 0;
                 const isAct = (bkState.statTab === "cat" && bkState.filterCat === rk.key) ||
                               (bkState.statTab === "acct" && bkState.filterAcct === rk.key) ||
                               (bkState.statTab === "member" && bkState.filterMember === rk.key);
@@ -11179,12 +11241,12 @@
                       <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${CV.esc(rk.label)}</span>
                       <span class="small-muted" style="font-size:10.5px;font-weight:600;">(${rk.cnt})</span>
                     </span>
-                    <span class="bk-rank-amt">${CV.fmt(rk.sum)}</span>
+                    <span class="bk-rank-amt" style="color:${isIncFlow ? "var(--emerald)" : "var(--ink)"};">${isIncFlow ? "+" : ""}${CV.fmt(rk.sum)}</span>
                     <span class="bk-rank-pct">${pct.toFixed(2)}%</span>
                   </div>`;
               }).join("")}
             </div>` : ""}
-          ` : `<div class="small-muted" style="text-align:center;padding:16px;">${CV.esc(scopeLabel)} 尚無支出資料可供比例分析。</div>`}
+          ` : `<div class="small-muted" style="text-align:center;padding:16px;">${CV.esc(scopeLabel)} 尚無${flowLabel}資料可供比例分析。</div>`}
         </div>
 
         <!-- Collapsible Full Transaction History List -->
@@ -11202,17 +11264,23 @@
                 <input id="bkSearchInp" class="inp" type="search" value="${CV.esc(bkState.searchQ)}" placeholder="🔍 搜尋備註 / 標籤 / 類別 / 帳戶 / 成員 / 金額..." style="flex:1;padding:6px 9px;font-size:12px;" />
                 ${hasActiveFilt ? `<button type="button" id="bkClearFiltBtn" class="mini-btn" style="color:var(--rose);">清除</button>` : ""}
               </div>
-              <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:5px;margin-bottom:8px;">
-                <select id="bkFiltMem" class="sel" style="padding:5px 6px;font-size:11.5px;">
-                  <option value="all" ${bkState.filterMember === "all" ? "selected" : ""}>👥 全部成員</option>
+              <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:5px;margin-bottom:8px;">
+                <select id="bkFiltType" class="sel" style="padding:5px 5px;font-size:11.5px;">
+                  <option value="all" ${bkState.filterType === "all" ? "selected" : ""}>📋 全部</option>
+                  <option value="expense" ${bkState.filterType === "expense" ? "selected" : ""}>💸 支出</option>
+                  <option value="income" ${bkState.filterType === "income" ? "selected" : ""}>💰 收入</option>
+                  <option value="transfer" ${bkState.filterType === "transfer" ? "selected" : ""}>⇄ 轉帳</option>
+                </select>
+                <select id="bkFiltMem" class="sel" style="padding:5px 5px;font-size:11.5px;">
+                  <option value="all" ${bkState.filterMember === "all" ? "selected" : ""}>👥 成員</option>
                   ${histMembers.map(m => `<option value="${CV.esc(m)}" ${bkState.filterMember === m ? "selected" : ""}>${CV.esc(m)}</option>`).join("")}
                 </select>
-                <select id="bkFiltAcct" class="sel" style="padding:5px 6px;font-size:11.5px;">
-                  <option value="all" ${bkState.filterAcct === "all" ? "selected" : ""}>💳 全部帳戶</option>
+                <select id="bkFiltAcct" class="sel" style="padding:5px 5px;font-size:11.5px;">
+                  <option value="all" ${bkState.filterAcct === "all" ? "selected" : ""}>💳 帳戶</option>
                   ${histAccts.map(a => `<option value="${CV.esc(a)}" ${bkState.filterAcct === a ? "selected" : ""}>${CV.esc(a)}</option>`).join("")}
                 </select>
-                <select id="bkFiltCat" class="sel" style="padding:5px 6px;font-size:11.5px;">
-                  <option value="all" ${bkState.filterCat === "all" ? "selected" : ""}>🏷️ 全部類別</option>
+                <select id="bkFiltCat" class="sel" style="padding:5px 5px;font-size:11.5px;">
+                  <option value="all" ${bkState.filterCat === "all" ? "selected" : ""}>🏷️ 類別</option>
                   ${histCatNames.map(c => `<option value="${CV.esc(c)}" ${bkState.filterCat === c ? "selected" : ""}>${CV.esc(c)}</option>`).join("")}
                 </select>
               </div>
@@ -11734,9 +11802,7 @@
         }
         const d = ensureSnapDetails(snap);
         if (bkState.mode === "income") {
-          d.inc[pnlKey] = OVERWRITE_INC_PNL_KEYS.has(pnlKey)
-            ? sumMonthBookkeeping(targetYm).inc[pnlKey]
-            : Math.round((Number(d.inc[pnlKey]) || 0) + amtTwd);
+          applyIncomePnlSync(d, targetYm, pnlKey, amtTwd);
           if (pnlKey === "rsu" && ccy === "USD") d.cf.rsu_usd = Number(((Number(d.cf.rsu_usd) || 0) + rawAmt).toFixed(2));
         } else if (OVERWRITE_EXP_PNL_KEYS.has(pnlKey)) {
           // Single Source of Truth: overwrite loan/withholding key from bookkeeping sum so pre-filled values never double-count!
@@ -11760,9 +11826,10 @@
         if (!keepForAnother) bkState.sub = "calendar";
         CV.renderAll();
         const ccSuffix = ccLogId ? (opts.forcePoolId === "__none__" ? "＋一般刷卡（未佔額度池）" : "＋信用卡額度") : "";
+        const pnlSuffix = (bkState.mode === "income" && pnlKey === "invest_ignore") ? "（不重複計入月損益）" : `（同步月損益${ccSuffix}）`;
         CV.toast(keepForAnother
           ? `✅ 已記 ${activeCat.icon}${activeCat.name} NT$${CV.fmt(amtTwd)}，請繼續輸入下一筆`
-          : `✅ 已記帳 ${activeCat.icon}${activeCat.name} NT$${CV.fmt(amtTwd)}（同步月損益${ccSuffix}）`);
+          : `✅ 已記帳 ${activeCat.icon}${activeCat.name} NT$${CV.fmt(amtTwd)}${pnlSuffix}`);
         } catch (err) {
           console.error("commitBookkeeping error:", err);
           CV.toast("儲存失敗：" + (err && err.message ? err.message : String(err)));
@@ -11797,12 +11864,30 @@
       const viewYrSel = document.getElementById("bkViewYrSel");
       if (viewYrSel) viewYrSel.addEventListener("change", e => { bkState.viewYear = e.target.value; bkState.showLimit = 60; renderBookkeeping(); });
 
+      mount.querySelectorAll("[data-bk-flow]").forEach(b => b.addEventListener("click", () => {
+        const nextFlow = b.dataset.bkFlow === "income" ? "income" : "expense";
+        if (bkState.statFlow !== nextFlow) {
+          bkState.statFlow = nextFlow;
+          if (bkState.filterType !== "all") bkState.filterType = nextFlow;
+          bkState.filterCat = "all";
+          renderBookkeeping();
+        }
+      }));
       mount.querySelectorAll("[data-bk-stat]").forEach(b => b.addEventListener("click", () => { bkState.statTab = b.dataset.bkStat; renderBookkeeping(); }));
       mount.querySelectorAll("[data-bk-rank]").forEach(el => el.addEventListener("click", () => {
         const k = el.dataset.bkRank;
-        if (bkState.statTab === "member") bkState.filterMember = (bkState.filterMember === k ? "all" : k);
-        else if (bkState.statTab === "acct") bkState.filterAcct = (bkState.filterAcct === k ? "all" : k);
-        else bkState.filterCat = (bkState.filterCat === k ? "all" : k);
+        let activeNow = false;
+        if (bkState.statTab === "member") {
+          activeNow = bkState.filterMember !== k;
+          bkState.filterMember = activeNow ? k : "all";
+        } else if (bkState.statTab === "acct") {
+          activeNow = bkState.filterAcct !== k;
+          bkState.filterAcct = activeNow ? k : "all";
+        } else {
+          activeNow = bkState.filterCat !== k;
+          bkState.filterCat = activeNow ? k : "all";
+        }
+        bkState.filterType = activeNow ? bkState.statFlow : "all";
         bkState.showLimit = 60;
         foldPref.bkHistoryList = true;
         saveFoldPref();
@@ -11819,7 +11904,14 @@
       });
       const clrBtn = document.getElementById("bkClearFiltBtn");
       if (clrBtn) clrBtn.addEventListener("click", () => {
-        bkState.searchQ = ""; bkState.filterMember = "all"; bkState.filterAcct = "all"; bkState.filterCat = "all"; bkState.filterPnl = "all";
+        bkState.searchQ = ""; bkState.filterType = "all"; bkState.filterMember = "all"; bkState.filterAcct = "all"; bkState.filterCat = "all"; bkState.filterPnl = "all";
+        renderBookkeeping();
+      });
+      const fType = document.getElementById("bkFiltType");
+      if (fType) fType.addEventListener("change", e => {
+        bkState.filterType = e.target.value;
+        if (e.target.value === "income" || e.target.value === "expense") bkState.statFlow = e.target.value;
+        bkState.showLimit = 60;
         renderBookkeeping();
       });
       const fMem = document.getElementById("bkFiltMem");
@@ -11890,7 +11982,7 @@
         const d = ensureSnapDetails(snap);
         const k = tx.symbol;
         if (tx.tx_type === "income") {
-          d.inc[k] = OVERWRITE_INC_PNL_KEYS.has(k) ? sumMonthBookkeeping(targetYm).inc[k] : Math.max(0, Math.round((Number(d.inc[k]) || 0) - Number(tx.amount)));
+          applyIncomePnlSync(d, targetYm, k, -Number(tx.amount));
         } else if (OVERWRITE_EXP_PNL_KEYS.has(k)) d.exp[k] = sumMonthBookkeeping(targetYm).exp[k];
         else d.exp[k] = Math.max(0, Math.round((Number(d.exp[k]) || 0) - Number(tx.amount)));
         await recalcAllSnapshots(false, new Set([targetYm]));
