@@ -6579,6 +6579,7 @@
       <div class="row-btns">
         <button id="etxSaveBtn" type="button" class="primary-btn" style="flex:1;">💾 儲存明細</button>
         ${!isNew && !o.sell_date && Number(o.shares) > 0 && !["twd_cd", "fx_cd", "insurance"].includes(o.tx_type) ? `<button id="etxPartialBtn" type="button" class="mini-btn" style="color:var(--primary);">✂️ 部分平倉</button>` : ""}
+        ${!isNew && isStockDivScheduleRow(o) ? `<button id="etxBatchDelDivBtn" type="button" class="mini-btn" style="color:var(--rose);">🗑️ 批次扣回刪除</button>` : ""}
         ${!isNew ? `<button id="etxDelBtn" type="button" class="mini-btn" style="color:var(--rose);">🗑️ 刪除</button>` : ""}
       </div>`;
 
@@ -6891,9 +6892,17 @@
     const partBtn = document.getElementById("etxPartialBtn");
     if (partBtn) partBtn.addEventListener("click", () => openPartialCloseModal(o));
 
+    const batchDelDivBtn = document.getElementById("etxBatchDelDivBtn");
+    if (batchDelDivBtn) batchDelDivBtn.addEventListener("click", () => {
+      openBatchDivModal(o.symbol, "delete", String(o.tx_date || "").slice(0, 10));
+    });
+
     const delBtn = document.getElementById("etxDelBtn");
     if (delBtn) delBtn.addEventListener("click", async () => {
-      if (!confirm("確定刪除此筆交易明細？")) return;
+      const msg = isStockDivScheduleRow(o)
+        ? "確定僅刪除此筆配息排程紀錄？\n（提示：若要同步扣回各筆持股明細已分攤的配息，請改點「批次扣回刪除」）"
+        : "確定刪除此筆交易明細？";
+      if (!confirm(msg)) return;
       await deleteRow("fin_transactions", "transactions", o.id);
       wAddModal.classList.remove("open");
       CV.renderAll(); CV.toast("已刪除明細");
@@ -7057,9 +7066,275 @@
     return { eligible, excluded };
   }
 
-  function openBatchDivModal(defaultSym) {
+  // ---- Batch Dividend Delete Helpers (Cleanly Reverts Schedule Rows + Lot dividend & div_logs) ----
+  const STOCK_DIV_TYPES = ["us_stock", "us_etf", "rsu", "tw_stock"];
+
+  function isStockDivScheduleRow(d) {
+    return !!(
+      d &&
+      d.tx_type === "dividend" &&
+      d.symbol &&
+      d.symbol !== "US-BOND" &&
+      !(d.meta && d.meta.bond_tx_id) &&
+      (Number(d.shares) || 1) === 1 &&
+      d.tx_date
+    );
+  }
+
+  function computeLotDivRevert(lot, divDate, todayStr) {
+    const dt = String(divDate || "").slice(0, 10);
+    const today = String(todayStr || CV.localToday()).slice(0, 10);
+    const open = isTxOpen(lot);
+    const endDt = open ? today : (String(lot.sell_date || lot.tx_date || today).slice(0, 10));
+    const oldDiv = Number(lot.dividend) || 0;
+    const oldLogs = Array.isArray(lot.meta && lot.meta.div_logs) ? lot.meta.div_logs : [];
+    const matchedLogs = oldLogs.filter(x => String(x && x.date || "").slice(0, 10) === dt);
+    const hasLog = matchedLogs.length > 0;
+    const removedLogAmt = Number(matchedLogs.reduce((s, x) => s + (Number(x && x.amount) || 0), 0).toFixed(2));
+
+    const beforeInfo = getLotDividendEvents(lot, endDt);
+    const beforeSchedSum = Number(beforeInfo.events.reduce((s, e) => s + (Number(e.amount) || 0), 0).toFixed(2));
+    const beforeEventAmt = Number(beforeInfo.events.filter(e => e.date === dt).reduce((s, e) => s + (Number(e.amount) || 0), 0).toFixed(2));
+    const afterSchedSum = Number(beforeInfo.events.filter(e => e.date !== dt).reduce((s, e) => s + (Number(e.amount) || 0), 0).toFixed(2));
+    const affected = hasLog || beforeEventAmt > 0;
+
+    let newDiv = oldDiv;
+    if (affected) {
+      if (oldDiv <= 0) {
+        newDiv = 0;
+      } else if (open && beforeSchedSum > 0 && Math.abs(oldDiv - beforeSchedSum) <= 0.05) {
+        // Lot stored dividend matched schedule sum exactly (no extra manual remainder) -> exact remaining schedules sum
+        newDiv = afterSchedSum;
+      } else if (!open && !hasLog && beforeSchedSum > 0 && Math.abs(oldDiv - beforeSchedSum) <= 0.05) {
+        newDiv = afterSchedSum;
+      } else {
+        // Preserve any unrelated historical manual dividend or custom-tax remainder
+        const deduct = (hasLog && removedLogAmt > 0) ? removedLogAmt : beforeEventAmt;
+        newDiv = Math.max(0, Number((oldDiv - deduct).toFixed(2)));
+        if (afterSchedSum === 0 && newDiv < 0.02) newDiv = 0;
+      }
+    }
+
+    const actualDivDelta = Number(Math.max(0, oldDiv - newDiv).toFixed(2));
+    const effBefore = Number(beforeInfo.total || 0);
+    const effAfter = open
+      ? Math.max(newDiv, afterSchedSum)
+      : (newDiv > 0 ? newDiv : afterSchedSum);
+    const effDelta = Number(Math.max(0, effBefore - effAfter).toFixed(2));
+    const willUpdateLot = hasLog || Math.abs(newDiv - oldDiv) >= 0.005;
+
+    return {
+      lot,
+      affected,
+      hasLog,
+      removedLogAmt,
+      beforeEventAmt,
+      oldDiv,
+      newDiv,
+      actualDivDelta,
+      effBefore,
+      effAfter,
+      effDelta,
+      willUpdateLot
+    };
+  }
+
+  function collectBatchDivEvents(filterSymKey) {
+    const today = CV.localToday();
+    const lotsByKey = new Map();
+    const symMetaByKey = new Map();
+
+    W.transactions.forEach(tx => {
+      if (!STOCK_DIV_TYPES.includes(tx.tx_type) || !(Number(tx.shares) > 0)) return;
+      const k = divSymKey(tx.symbol);
+      if (!k) return;
+      if (!lotsByKey.has(k)) lotsByKey.set(k, []);
+      lotsByKey.get(k).push(tx);
+      if (!symMetaByKey.has(k)) {
+        symMetaByKey.set(k, {
+          sym: normSym(tx.symbol) || tx.symbol,
+          currency: tx.currency || (tx.tx_type === "tw_stock" ? "TWD" : "USD"),
+          tx_type: tx.tx_type
+        });
+      }
+    });
+
+    const eventMap = new Map();
+    function ensureEvt(symKey, dt, fallbackSym, fallbackCcy) {
+      const key = `${symKey}|${dt}`;
+      if (!eventMap.has(key)) {
+        const meta = symMetaByKey.get(symKey);
+        eventMap.set(key, {
+          key,
+          symKey,
+          sym: (meta && meta.sym) || normSym(fallbackSym) || fallbackSym || symKey,
+          currency: (meta && meta.currency) || fallbackCcy || "USD",
+          date: dt,
+          dps: 0,
+          netPct: null,
+          schedRows: [],
+          logCount: 0
+        });
+      }
+      return eventMap.get(key);
+    }
+
+    // 1) Collect all stock/ETF per-share dividend schedule rows
+    W.transactions.forEach(d => {
+      if (!isStockDivScheduleRow(d)) return;
+      const symKey = divSymKey(d.symbol);
+      const dt = String(d.tx_date || "").slice(0, 10);
+      if (!symKey || !dt) return;
+      if (filterSymKey && filterSymKey !== "all" && symKey !== filterSymKey) return;
+      const ev = ensureEvt(symKey, dt, d.symbol, d.currency || "USD");
+      ev.schedRows.push(d);
+      const dps = Number(d.price) || Number(d.dividend) || Number(d.amount) || 0;
+      if (dps > 0) ev.dps = dps;
+      if (d.meta && Number(d.meta.net_pct) > 0) ev.netPct = Number(d.meta.net_pct);
+    });
+
+    // 2) Collect any div_logs on lots (also surfaces orphaned logs if schedule row was previously deleted!)
+    lotsByKey.forEach((lots, symKey) => {
+      if (filterSymKey && filterSymKey !== "all" && symKey !== filterSymKey) return;
+      lots.forEach(lot => {
+        const logs = Array.isArray(lot.meta && lot.meta.div_logs) ? lot.meta.div_logs : [];
+        logs.forEach(lg => {
+          const dt = String(lg && lg.date || "").slice(0, 10);
+          if (!dt) return;
+          const ev = ensureEvt(symKey, dt, lot.symbol, lot.currency || "USD");
+          ev.logCount += 1;
+          if (!ev.dps && Number(lg.dps) > 0) ev.dps = Number(lg.dps);
+          if (ev.netPct == null && Number(lg.net_pct) > 0) ev.netPct = Number(lg.net_pct);
+        });
+      });
+    });
+
+    // 3) Compute affected lots & impact preview for each event
+    const events = [];
+    eventMap.forEach(ev => {
+      const lots = lotsByKey.get(ev.symKey) || [];
+      const sampleLot = lots[0] || null;
+      if (ev.netPct == null) {
+        ev.netPct = sampleLot ? Math.round(getDivTaxFactor(sampleLot) * 100) : (ev.currency === "TWD" ? 100 : 70);
+      }
+      const affectedLots = [];
+      let totalShares = 0;
+      let totalDeduct = 0;
+      let totalEffDelta = 0;
+      lots.forEach(lot => {
+        const rev = computeLotDivRevert(lot, ev.date, today);
+        if (rev.affected) {
+          affectedLots.push(rev);
+          totalShares += Number(lot.shares || 0);
+          totalDeduct += rev.actualDivDelta;
+          totalEffDelta += rev.effDelta;
+        }
+      });
+      affectedLots.sort((a, b) => String(b.lot.tx_date || "").localeCompare(String(a.lot.tx_date || "")));
+      ev.affectedLots = affectedLots;
+      ev.totalShares = Number(totalShares.toFixed(4));
+      ev.totalDeduct = Number(totalDeduct.toFixed(2));
+      ev.totalEffDelta = Number(totalEffDelta.toFixed(2));
+      ev.orphanLogsOnly = ev.schedRows.length === 0 && affectedLots.some(x => x.hasLog);
+      events.push(ev);
+    });
+
+    events.sort((a, b) => b.date.localeCompare(a.date) || a.sym.localeCompare(b.sym));
+    return events;
+  }
+
+  async function executeBatchDeleteDividends(eventKeys) {
+    const keys = Array.from(new Set((eventKeys || []).filter(Boolean)));
+    if (!keys.length) return { deletedEventsCount: 0, deletedSchedCount: 0, revertedLotCount: 0, totalDeductByCcy: {} };
+    const today = CV.localToday();
+    const deleteIds = [];
+    const dirtyLotMap = new Map();
+    const totalDeductByCcy = {};
+    let deletedEventsCount = 0;
+
+    for (const key of keys) {
+      const sep = key.indexOf("|");
+      if (sep <= 0) continue;
+      const symKey = key.slice(0, sep);
+      const dt = key.slice(sep + 1, sep + 11);
+      if (!symKey || !dt) continue;
+
+      // 1) Snapshot matching schedule rows and compute lot reverts BEFORE deleting schedules
+      const matchedScheds = W.transactions.filter(d =>
+        isStockDivScheduleRow(d) &&
+        divSymKey(d.symbol) === symKey &&
+        String(d.tx_date || "").slice(0, 10) === dt
+      );
+      const symLots = W.transactions.filter(tx =>
+        STOCK_DIV_TYPES.includes(tx.tx_type) &&
+        Number(tx.shares) > 0 &&
+        divSymKey(tx.symbol) === symKey
+      );
+      const reverts = symLots
+        .map(lot => computeLotDivRevert(lot, dt, today))
+        .filter(rev => rev.affected);
+
+      if (!matchedScheds.length && !reverts.some(r => r.willUpdateLot)) continue;
+      deletedEventsCount += 1;
+
+      // 2) Remove schedule rows locally first so subsequent selected events compute against updated schedules
+      if (matchedScheds.length) {
+        const delSet = new Set(matchedScheds.map(d => d.id));
+        matchedScheds.forEach(d => deleteIds.push(d.id));
+        W.transactions = W.transactions.filter(tx => !delSet.has(tx.id));
+      }
+
+      // 3) Revert lot.dividend and strip dt from lot.meta.div_logs
+      for (const rev of reverts) {
+        const ccy = rev.lot.currency || "USD";
+        const deltaShown = rev.effDelta > 0 ? rev.effDelta : rev.actualDivDelta;
+        if (deltaShown > 0) {
+          totalDeductByCcy[ccy] = Number(((totalDeductByCcy[ccy] || 0) + deltaShown).toFixed(2));
+        }
+        if (!rev.willUpdateLot) continue;
+        const oldMeta = Object.assign({}, rev.lot.meta || {});
+        if (Array.isArray(oldMeta.div_logs)) {
+          const nextLogs = oldMeta.div_logs.filter(x => String(x && x.date || "").slice(0, 10) !== dt);
+          if (nextLogs.length) oldMeta.div_logs = nextLogs;
+          else delete oldMeta.div_logs;
+        }
+        const updated = Object.assign({}, rev.lot, {
+          dividend: rev.newDiv,
+          meta: oldMeta
+        });
+        await upsertRow("fin_transactions", "transactions", updated, undefined, { skipSave: true, localOnly: true });
+        dirtyLotMap.set(updated.id, updated);
+      }
+    }
+
+    saveW();
+
+    // 4) Sync deletions & updated lots to Supabase in bulk
+    if (CV.isCloud()) {
+      const sb = CV.getSb();
+      const uniqueDelIds = Array.from(new Set(deleteIds));
+      for (let i = 0; i < uniqueDelIds.length; i += 200) {
+        const part = uniqueDelIds.slice(i, i + 200);
+        const { error } = await sb.from("fin_transactions").delete().in("id", part);
+        if (error) throw error;
+      }
+      const dirtyLots = Array.from(dirtyLotMap.values());
+      if (dirtyLots.length) {
+        await batchUpsert("fin_transactions", dirtyLots);
+      }
+    }
+
+    return {
+      deletedEventsCount,
+      deletedSchedCount: new Set(deleteIds).size,
+      revertedLotCount: dirtyLotMap.size,
+      totalDeductByCcy
+    };
+  }
+
+  function openBatchDivModal(defaultSym, initialMode, preselectDate) {
     // Gather all symbols that have stock/ETF/RSU lots (open OR closed, filtered dynamically by ex-div date!)
-    const stockTxs = W.transactions.filter(tx => ["us_stock", "us_etf", "rsu", "tw_stock"].includes(tx.tx_type) && Number(tx.shares) > 0);
+    const stockTxs = W.transactions.filter(tx => STOCK_DIV_TYPES.includes(tx.tx_type) && Number(tx.shares) > 0);
     const symMap = new Map();
     stockTxs.forEach(tx => {
       const ns = normSym(tx.symbol);
@@ -7070,160 +7345,414 @@
     const syms = Array.from(symMap.values())
       .filter(s => s.lots.some(isTxOpen))
       .sort((a, b) => a.sym.localeCompare(b.sym));
-    if (!syms.length) { CV.toast("目前沒有持有中的股票／ETF 明細可供批次配息"); return; }
+    const initEvents = collectBatchDivEvents("all");
+    if (!syms.length && !initEvents.length) {
+      CV.toast("目前沒有持有中的股票／ETF 明細或可刪除的配息紀錄");
+      return;
+    }
 
-    const initSym = (defaultSym && symMap.has(normSym(defaultSym))) ? normSym(defaultSym) : syms[0].sym;
-    document.getElementById("waTitle").textContent = "💵 批次配息（依除息日前持有部位分攤）";
+    let mode = initialMode === "delete" ? "delete" : (syms.length ? "add" : "delete");
+    const initSym = (defaultSym && symMap.has(normSym(defaultSym))) ? normSym(defaultSym) : (syms[0] ? syms[0].sym : "");
+    const defaultSymKey = defaultSym ? divSymKey(defaultSym) : "";
+    let delFilterSym = (defaultSymKey && initEvents.some(e => e.symKey === defaultSymKey)) ? defaultSymKey : "all";
+    const selectedKeys = new Set();
+    if (defaultSymKey && preselectDate) {
+      const preKey = `${defaultSymKey}|${String(preselectDate).slice(0, 10)}`;
+      if (initEvents.some(e => e.key === preKey)) selectedKeys.add(preKey);
+    }
+
+    document.getElementById("waTitle").textContent = "💵 批次配息管理（分攤／批次刪除）";
     document.getElementById("waBody").innerHTML = `
-      <div class="form-2">
-        <div>
-          <label class="lbl">配息標的 *</label>
-          <select id="bdSym" class="sel">
-            ${syms.map(s => `<option value="${CV.esc(s.sym)}" ${s.sym === initSym ? "selected" : ""}>${CV.esc(s.sym)}</option>`).join("")}
-          </select>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-bottom:10px;background:var(--surface-soft);padding:4px;border-radius:10px;border:1px solid var(--border);">
+        <button id="bdTabAdd" type="button" class="mini-btn" style="padding:7px 8px;font-size:12px;font-weight:800;border-radius:8px;">➕ 新增批次配息</button>
+        <button id="bdTabDel" type="button" class="mini-btn" style="padding:7px 8px;font-size:12px;font-weight:800;border-radius:8px;">🗑️ 批次刪除配息 <span id="bdDelCntBadge">(${initEvents.length})</span></button>
+      </div>
+      <div id="bdAddPane">
+        ${syms.length ? `
+          <div class="form-2">
+            <div>
+              <label class="lbl">配息標的 *</label>
+              <select id="bdSym" class="sel">
+                ${syms.map(s => `<option value="${CV.esc(s.sym)}" ${s.sym === initSym ? "selected" : ""}>${CV.esc(s.sym)}</option>`).join("")}
+              </select>
+            </div>
+            <div><label class="lbl">除息／配息日期 *</label><input id="bdDate" class="inp" type="date" value="${CV.localToday()}" /></div>
+          </div>
+          <div class="form-2">
+            <div><label class="lbl">每股配息（稅前 DPS）*</label><input id="bdDps" class="inp" type="number" step="any" placeholder="例：0.22" /></div>
+            <div>
+              <label class="lbl" style="display:flex;justify-content:space-between;"><span>稅後實拿比例 (%)</span><span id="bdTaxHint" style="color:var(--rose);font-size:10.5px;">預扣30%稅</span></label>
+              <input id="bdNetPct" class="inp" type="number" step="1" min="1" max="100" value="70" />
+            </div>
+          </div>
+          <div style="display:flex;gap:5px;margin-bottom:8px;flex-wrap:wrap;">
+            <button type="button" class="mini-btn" data-bd-pct="70">🇺🇸 美股 70%（扣30%稅）</button>
+            <button type="button" class="mini-btn" data-bd-pct="85">🇮🇪 愛爾蘭ETF 85%（扣15%稅）</button>
+            <button type="button" class="mini-btn" data-bd-pct="100">🇹🇼 台股 100%（免扣）</button>
+          </div>
+          <div id="bdPreviewBox" style="background:var(--surface-soft);border:1px solid var(--border);border-radius:10px;padding:9px 11px;font-size:11.5px;max-height:230px;overflow-y:auto;margin-bottom:10px;"></div>
+          <button id="bdCommitBtn" type="button" class="primary-btn">✅ 一鍵套用到符合資格的持有明細</button>
+        ` : `<div class="small-muted" style="padding:14px;text-align:center;">目前沒有持有中的股票／ETF 明細可供新增批次配息，可切換至「批次刪除配息」清理歷史誤記紀錄。</div>`}
+      </div>
+      <div id="bdDelPane" style="display:none;">
+        <div style="display:flex;gap:6px;align-items:center;margin-bottom:8px;flex-wrap:wrap;">
+          <select id="bdDelSymSel" class="sel" style="flex:1;min-width:130px;padding:6px 8px;font-size:12px;"></select>
+          <button id="bdDelSelectAllBtn" type="button" class="mini-btn" style="padding:6px 9px;font-size:11.5px;">☑️ 全選</button>
         </div>
-        <div><label class="lbl">除息／配息日期 *</label><input id="bdDate" class="inp" type="date" value="${CV.localToday()}" /></div>
-      </div>
-      <div class="form-2">
-        <div><label class="lbl">每股配息（稅前 DPS）*</label><input id="bdDps" class="inp" type="number" step="any" placeholder="例：0.22" /></div>
-        <div>
-          <label class="lbl" style="display:flex;justify-content:space-between;"><span>稅後實拿比例 (%)</span><span id="bdTaxHint" style="color:var(--rose);font-size:10.5px;">預扣30%稅</span></label>
-          <input id="bdNetPct" class="inp" type="number" step="1" min="1" max="100" value="70" />
+        <div class="small-muted" style="margin-bottom:7px;font-size:11px;">
+          💡 勾選誤記的配息事件並刪除，系統會<b>同步移除除息排程</b>並<b>扣回所有受影響持股明細的已配息金額</b>（保留其他正常配息與手動紀錄）。
         </div>
+        <div id="bdDelList" style="max-height:280px;overflow-y:auto;display:flex;flex-direction:column;gap:7px;margin-bottom:10px;"></div>
+        <div id="bdDelSummary" class="small-muted" style="margin-bottom:7px;font-size:11.5px;font-weight:700;"></div>
+        <button id="bdDelCommitBtn" type="button" class="primary-btn" style="background:var(--rose);border-color:var(--rose);" disabled>🗑️ 批次刪除已選配息</button>
       </div>
-      <div style="display:flex;gap:5px;margin-bottom:8px;flex-wrap:wrap;">
-        <button type="button" class="mini-btn" data-bd-pct="70">🇺🇸 美股 70%（扣30%稅）</button>
-        <button type="button" class="mini-btn" data-bd-pct="85">🇮🇪 愛爾蘭ETF 85%（扣15%稅）</button>
-        <button type="button" class="mini-btn" data-bd-pct="100">🇹🇼 台股 100%（免扣）</button>
-      </div>
-      <div id="bdPreviewBox" style="background:var(--surface-soft);border:1px solid var(--border);border-radius:10px;padding:9px 11px;font-size:11.5px;max-height:230px;overflow-y:auto;margin-bottom:10px;"></div>
-      <button id="bdCommitBtn" type="button" class="primary-btn">✅ 一鍵套用到符合資格的持有明細</button>
     `;
 
-    function syncDefaultTaxBySym() {
-      const info = symMap.get(document.getElementById("bdSym").value);
-      if (!info) return;
-      const pctEl = document.getElementById("bdNetPct");
-      if (info.currency === "TWD" || info.tx_type === "tw_stock") pctEl.value = 100;
-      else if (info.sym === "CSPX" || info.sym === "VWRA") pctEl.value = 85;
-      else pctEl.value = 70;
+    function formatCcyTotals(map) {
+      const parts = Object.entries(map || {})
+        .filter(([, v]) => Math.abs(Number(v)) >= 0.005)
+        .map(([ccy, v]) => `-${ccy} ${CV.fmt(v)}`);
+      return parts.join(" / ");
     }
 
-    function updateBdPreview() {
-      const info = symMap.get(document.getElementById("bdSym").value);
-      const dt = document.getElementById("bdDate").value || CV.localToday();
-      const dps = parseFloat(document.getElementById("bdDps").value) || 0;
-      const netPct = Math.max(0, Math.min(100, parseFloat(document.getElementById("bdNetPct").value) || 70));
-      const taxPct = Math.round((100 - netPct) * 10) / 10;
-      const hint = document.getElementById("bdTaxHint");
-      if (hint) hint.textContent = taxPct > 0 ? `預扣 ${taxPct}% 稅` : "免預扣稅";
-      const box = document.getElementById("bdPreviewBox");
-      if (!info) return;
+    function applyTabUI() {
+      const addBtn = document.getElementById("bdTabAdd");
+      const delBtn = document.getElementById("bdTabDel");
+      const addPane = document.getElementById("bdAddPane");
+      const delPane = document.getElementById("bdDelPane");
+      const isAdd = mode === "add";
+      addPane.style.display = isAdd ? "block" : "none";
+      delPane.style.display = isAdd ? "none" : "block";
+      addBtn.style.background = isAdd ? "var(--primary)" : "transparent";
+      addBtn.style.color = isAdd ? "#fff" : "var(--ink)";
+      delBtn.style.background = !isAdd ? "var(--rose)" : "transparent";
+      delBtn.style.color = !isAdd ? "#fff" : "var(--ink)";
+      if (!isAdd) renderDeletePane();
+    }
 
-      const { eligible, excluded } = getEligibleLotsForDiv(info.lots, dt);
-      const futureExcl = excluded.filter(l => String(l.tx_date || "").slice(0, 10) >= dt && isTxOpen(l));
-      const totSh = eligible.reduce((s, x) => s + Number(x.shares || 0), 0);
-      const exclSh = futureExcl.reduce((s, x) => s + Number(x.shares || 0), 0);
-      const gross = totSh * dps;
-      const net = gross * (netPct / 100);
-      const exclHtml = futureExcl.length
-        ? `<div style="margin:5px 0;padding:5px 8px;border-radius:8px;background:var(--gold-soft);color:var(--ink);font-size:11px;">⏭️ 已自動排除 <b>${futureExcl.length}</b> 筆（共 <b>${CV.fmt(exclSh)} 股</b>）於 <b>${CV.esc(dt)}</b> 當天或之後才歸屬／買入之預估 RSU／部位。</div>`
-        : "";
+    function renderDeletePane() {
+      const allEvs = collectBatchDivEvents("all");
+      const badge = document.getElementById("bdDelCntBadge");
+      if (badge) badge.textContent = `(${allEvs.length})`;
 
-      if (!eligible.length) {
-        box.innerHTML = `<div style="color:var(--rose);font-weight:700;">⚠️ 在 ${CV.esc(dt)} 之前沒有任何持有中的 <b>${CV.esc(info.sym)}</b> 部位可配息！</div>${exclHtml}`;
+      // Build symbol filter options from available dividend events
+      const symOptsMap = new Map();
+      allEvs.forEach(e => {
+        if (!symOptsMap.has(e.symKey)) symOptsMap.set(e.symKey, { symKey: e.symKey, sym: e.sym, cnt: 0 });
+        symOptsMap.get(e.symKey).cnt += 1;
+      });
+      if (delFilterSym !== "all" && !symOptsMap.has(delFilterSym)) delFilterSym = "all";
+      const symOpts = Array.from(symOptsMap.values()).sort((a, b) => a.sym.localeCompare(b.sym));
+      const selEl = document.getElementById("bdDelSymSel");
+      selEl.innerHTML = `<option value="all" ${delFilterSym === "all" ? "selected" : ""}>🎯 全部標的 (${allEvs.length} 筆配息)</option>` +
+        symOpts.map(o => `<option value="${CV.esc(o.symKey)}" ${delFilterSym === o.symKey ? "selected" : ""}>${CV.esc(o.sym)} (${o.cnt} 筆)</option>`).join("");
+
+      const visibleEvs = delFilterSym === "all" ? allEvs : allEvs.filter(e => e.symKey === delFilterSym);
+      // Prune stale selections
+      const validKeys = new Set(allEvs.map(e => e.key));
+      Array.from(selectedKeys).forEach(k => { if (!validKeys.has(k)) selectedKeys.delete(k); });
+
+      const listEl = document.getElementById("bdDelList");
+      const sumEl = document.getElementById("bdDelSummary");
+      const commitBtn = document.getElementById("bdDelCommitBtn");
+      const selAllBtn = document.getElementById("bdDelSelectAllBtn");
+
+      if (!visibleEvs.length) {
+        listEl.innerHTML = `<div class="small-muted" style="padding:18px 10px;text-align:center;background:var(--surface-soft);border-radius:10px;border:1px solid var(--border);">目前沒有可刪除的股票／ETF 配息紀錄。</div>`;
+        sumEl.textContent = "";
+        commitBtn.disabled = true;
+        commitBtn.textContent = "🗑️ 批次刪除已選配息";
+        if (selAllBtn) selAllBtn.disabled = true;
         return;
       }
-      if (dps <= 0) {
-        box.innerHTML = `<div>符合資格（<b>${CV.esc(dt)}</b> 前已持有）：<b>${CV.esc(info.sym)}</b> 共 <b>${eligible.length}</b> 筆（合計 <b>${CV.fmt(totSh)} 股</b>）。輸入每股配息金額即可預覽分攤！</div>${exclHtml}`;
-        return;
-      }
-      box.innerHTML = `
-        <div style="font-weight:800;margin-bottom:4px;color:var(--emerald);">
-          符合 ${eligible.length} 筆（${CV.fmt(totSh)} 股）合計稅後實領：+${info.currency} ${CV.fmt(net)}（稅前 ${CV.fmt(gross)} × ${netPct}%）
-        </div>
-        ${exclHtml}
-        ${eligible.map(l => {
-          const lNet = Number((Number(l.shares || 0) * dps * (netPct / 100)).toFixed(4));
-          return `<div class="tl-row" style="padding:3px 0;font-size:11.5px;">
-            <span>${CV.esc(l.tx_date)}${l.tx_type === "rsu" ? " [RSU]" : ""}・${l.shares} 股 (${CV.esc(l.broker || "")})</span>
-            <b style="color:var(--emerald);">+${info.currency} ${lNet.toFixed(2)}</b>
+      if (selAllBtn) selAllBtn.disabled = false;
+
+      const allVisChecked = visibleEvs.every(e => selectedKeys.has(e.key));
+      if (selAllBtn) selAllBtn.textContent = allVisChecked ? "☐ 取消全選" : "☑️ 全選";
+
+      listEl.innerHTML = visibleEvs.map(ev => {
+        const checked = selectedKeys.has(ev.key);
+        const impactAmt = ev.totalEffDelta > 0 ? ev.totalEffDelta : ev.totalDeduct;
+        const srcTag = ev.orphanLogsOnly
+          ? `<span class="badge" style="background:var(--gold-soft);color:var(--ink);font-size:10px;">僅殘留明細紀錄</span>`
+          : (ev.logCount > 0
+            ? `<span class="badge badge-gold" style="font-size:10px;">批次配息</span>`
+            : `<span class="badge" style="background:var(--surface-soft);color:var(--muted);font-size:10px;border:1px solid var(--border);">除息排程</span>`);
+        const dpsTxt = ev.dps > 0 ? `${ev.currency === "TWD" ? "NT$" : "$"}${ev.dps}/股` : "配息紀錄";
+        const impactLine = ev.affectedLots.length
+          ? `影響 <b>${ev.affectedLots.length}</b> 筆明細（共 <b>${CV.fmt(ev.totalShares)} 股</b>）・預計扣回 <b style="color:var(--rose);">-${ev.currency} ${CV.fmt(impactAmt)}</b>`
+          : `未對應到持股明細（將僅刪除此筆除息排程紀錄）`;
+        const lotDetailHtml = ev.affectedLots.length ? `
+          <details style="margin-top:5px;">
+            <summary style="cursor:pointer;font-size:11px;color:var(--primary);font-weight:700;user-select:none;">查看受影響的 ${ev.affectedLots.length} 筆持股明細</summary>
+            <div style="margin-top:4px;padding-top:4px;border-top:1px dashed var(--border);display:flex;flex-direction:column;gap:2px;">
+              ${ev.affectedLots.map(r => {
+                const l = r.lot;
+                const dVal = r.effDelta > 0 ? r.effDelta : r.actualDivDelta;
+                return `<div class="tl-row" style="padding:2px 0;font-size:11px;">
+                  <span>${CV.esc(l.tx_date)}${l.tx_type === "rsu" ? " [RSU]" : ""}${l.sell_date ? " [已平倉]" : ""}・${CV.fmt(l.shares)}股${l.broker ? ` (${CV.esc(l.broker)})` : ""}</span>
+                  <span style="white-space:nowrap;">
+                    <span class="small-muted">${CV.fmt(r.effBefore)}→${CV.fmt(r.effAfter)}</span>
+                    <b style="color:var(--rose);margin-left:4px;">-${ev.currency} ${dVal.toFixed(2)}</b>
+                  </span>
+                </div>`;
+              }).join("")}
+            </div>
+          </details>` : "";
+
+        return `
+          <div class="bd-del-item" style="background:${checked ? "rgba(225,29,72,.07)" : "var(--surface-soft)"};border:1px solid ${checked ? "var(--rose)" : "var(--border)"};border-radius:10px;padding:8px 10px;">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
+              <label style="display:flex;align-items:center;gap:7px;cursor:pointer;flex:1;min-width:0;">
+                <input type="checkbox" data-bdel-chk="${CV.esc(ev.key)}" ${checked ? "checked" : ""} style="width:16px;height:16px;accent-color:var(--rose);flex-shrink:0;" />
+                <div style="min-width:0;">
+                  <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;">
+                    <b style="font-size:12.5px;">${CV.esc(ev.sym)}</b>
+                    <span style="font-size:12px;font-weight:700;color:var(--ink);">${CV.esc(ev.date)}</span>
+                    <span style="font-size:11.5px;color:var(--gold);font-weight:700;">${CV.esc(dpsTxt)}</span>
+                    <span class="small-muted" style="font-size:10.5px;">稅後${ev.netPct}%</span>
+                    ${srcTag}
+                  </div>
+                </div>
+              </label>
+              <button type="button" class="mini-btn" data-bdel-one="${CV.esc(ev.key)}" style="color:var(--rose);padding:4px 7px;font-size:11px;flex-shrink:0;">🗑️ 刪除</button>
+            </div>
+            <div style="font-size:11px;margin-top:4px;padding-left:23px;color:var(--muted);">${impactLine}</div>
+            <div style="padding-left:23px;">${lotDetailHtml}</div>
           </div>`;
-        }).join("")}
-      `;
+      }).join("");
+
+      function updateDelSelectionSummary() {
+        const picked = allEvs.filter(e => selectedKeys.has(e.key));
+        if (!picked.length) {
+          sumEl.innerHTML = `<span class="small-muted">請勾選要刪除的配息紀錄，或直接點右側「🗑️ 刪除」單筆移除。</span>`;
+          commitBtn.disabled = true;
+          commitBtn.textContent = "🗑️ 批次刪除已選配息";
+          return;
+        }
+        const schedCnt = picked.reduce((s, e) => s + e.schedRows.length, 0);
+        const lotIdSet = new Set();
+        const ccyMap = {};
+        picked.forEach(e => {
+          e.affectedLots.forEach(r => lotIdSet.add(r.lot.id));
+          const amt = e.totalEffDelta > 0 ? e.totalEffDelta : e.totalDeduct;
+          if (amt > 0) ccyMap[e.currency] = Number(((ccyMap[e.currency] || 0) + amt).toFixed(2));
+        });
+        const ccyTxt = formatCcyTotals(ccyMap);
+        sumEl.innerHTML = `<span style="color:var(--rose);">已選 ${picked.length} 筆配息事件（${schedCnt} 筆排程、${lotIdSet.size} 筆持股明細${ccyTxt ? `，預計扣回 ${ccyTxt}` : ""}）</span>`;
+        commitBtn.disabled = false;
+        commitBtn.textContent = `🗑️ 批次刪除已選配息（${picked.length} 筆）`;
+      }
+
+      async function confirmAndDeleteEvents(keysToDel, triggerBtn) {
+        const targets = allEvs.filter(e => keysToDel.includes(e.key));
+        if (!targets.length) return;
+        const previewLines = targets.slice(0, 6).map(e => {
+          const amt = e.totalEffDelta > 0 ? e.totalEffDelta : e.totalDeduct;
+          return `• ${e.sym} ${e.date}（${e.dps > 0 ? `$${e.dps}/股，` : ""}影響 ${e.affectedLots.length} 筆明細${amt > 0 ? `，扣回 -${e.currency} ${CV.fmt(amt)}` : ""}）`;
+        }).join("\n") + (targets.length > 6 ? `\n…等共 ${targets.length} 筆配息事件` : "");
+        if (!confirm(`確定批次刪除以下配息紀錄，並同步扣回受影響持股明細的已配息金額？\n\n${previewLines}\n\n（此動作會同步更新雲端資料，其他正常配息不受影響）`)) return;
+
+        const prevText = triggerBtn ? triggerBtn.textContent : "";
+        if (triggerBtn) { triggerBtn.disabled = true; triggerBtn.textContent = "⏳ 刪除中..."; }
+        try {
+          const res = await executeBatchDeleteDividends(keysToDel);
+          keysToDel.forEach(k => selectedKeys.delete(k));
+          CV.renderAll();
+          renderDeletePane();
+          const ccyTxt = formatCcyTotals(res.totalDeductByCcy);
+          CV.toast(`已批次刪除 ${res.deletedEventsCount} 筆配息（移除 ${res.deletedSchedCount} 筆排程、扣回 ${res.revertedLotCount} 筆明細${ccyTxt ? `，${ccyTxt}` : ""}） ✓`);
+        } catch (err) {
+          console.error("Batch delete dividend failed:", err);
+          CV.toast(`⚠️ 批次刪除失敗：${err && err.message ? err.message : err}`);
+          if (triggerBtn) { triggerBtn.disabled = false; triggerBtn.textContent = prevText; }
+        }
+      }
+
+      listEl.querySelectorAll("[data-bdel-chk]").forEach(chk => {
+        chk.addEventListener("change", () => {
+          const k = chk.dataset.bdelChk;
+          if (chk.checked) selectedKeys.add(k);
+          else selectedKeys.delete(k);
+          const card = chk.closest(".bd-del-item");
+          if (card) {
+            card.style.background = chk.checked ? "rgba(225,29,72,.07)" : "var(--surface-soft)";
+            card.style.borderColor = chk.checked ? "var(--rose)" : "var(--border)";
+          }
+          if (selAllBtn) selAllBtn.textContent = visibleEvs.every(e => selectedKeys.has(e.key)) ? "☐ 取消全選" : "☑️ 全選";
+          updateDelSelectionSummary();
+        });
+      });
+
+      listEl.querySelectorAll("[data-bdel-one]").forEach(btn => {
+        btn.addEventListener("click", () => confirmAndDeleteEvents([btn.dataset.bdelOne], btn));
+      });
+
+      selEl.onchange = () => {
+        delFilterSym = selEl.value;
+        renderDeletePane();
+      };
+      if (selAllBtn) {
+        selAllBtn.onclick = () => {
+          const shouldSelect = !visibleEvs.every(e => selectedKeys.has(e.key));
+          visibleEvs.forEach(e => {
+            if (shouldSelect) selectedKeys.add(e.key);
+            else selectedKeys.delete(e.key);
+          });
+          renderDeletePane();
+        };
+      }
+      commitBtn.onclick = () => confirmAndDeleteEvents(Array.from(selectedKeys), commitBtn);
+      updateDelSelectionSummary();
     }
 
-    document.getElementById("bdSym").addEventListener("change", () => { syncDefaultTaxBySym(); updateBdPreview(); });
-    document.getElementById("bdDate").addEventListener("change", updateBdPreview);
-    document.getElementById("bdDate").addEventListener("input", updateBdPreview);
-    document.getElementById("bdDps").addEventListener("input", updateBdPreview);
-    document.getElementById("bdNetPct").addEventListener("input", updateBdPreview);
-    document.querySelectorAll("[data-bd-pct]").forEach(b => b.addEventListener("click", () => {
-      document.getElementById("bdNetPct").value = b.dataset.bdPct;
-      updateBdPreview();
-    }));
-    syncDefaultTaxBySym();
-    updateBdPreview();
+    document.getElementById("bdTabAdd").addEventListener("click", () => { mode = "add"; applyTabUI(); });
+    document.getElementById("bdTabDel").addEventListener("click", () => { mode = "delete"; applyTabUI(); });
 
-    document.getElementById("bdCommitBtn").addEventListener("click", async () => {
-      const info = symMap.get(document.getElementById("bdSym").value);
-      const dps = parseFloat(document.getElementById("bdDps").value) || 0;
-      const dt = document.getElementById("bdDate").value || CV.localToday();
-      const netPct = Math.max(0, Math.min(100, parseFloat(document.getElementById("bdNetPct").value) || 70));
-      if (!info || dps <= 0) { CV.toast("請輸入大於 0 的每股配息金額"); return; }
-
-      const { eligible, excluded } = getEligibleLotsForDiv(info.lots, dt);
-      if (!eligible.length) {
-        CV.toast(`${dt} 前沒有符合資格的 ${info.sym} 持有明細`);
-        return;
+    if (syms.length) {
+      function syncDefaultTaxBySym() {
+        const info = symMap.get(document.getElementById("bdSym").value);
+        if (!info) return;
+        const pctEl = document.getElementById("bdNetPct");
+        if (info.currency === "TWD" || info.tx_type === "tw_stock") pctEl.value = 100;
+        else if (info.sym === "CSPX" || info.sym === "VWRA") pctEl.value = 85;
+        else pctEl.value = 70;
       }
 
-      // 1) Upsert per-share ex-dividend schedule row so collapsible breakdown & XIRR stay 100% synced!
-      const schedDedup = `div_sched|${info.sym}|${dt}`;
-      const existingSched = W.transactions.find(d => d.tx_type === "dividend" && (d.dedup_key === schedDedup || (divSymKey(d.symbol) === divSymKey(info.sym) && String(d.tx_date || "").slice(0, 10) === dt && (Number(d.shares) || 1) === 1)));
-      await upsertRow("fin_transactions", "transactions", Object.assign({}, existingSched || {
-        id: CV.uuid(),
-        tx_type: "dividend",
-        symbol: info.sym,
-        name: `${info.sym} 除息 ($${dps}/股)`,
-        currency: info.currency,
-        shares: 1,
-        dedup_key: schedDedup
-      }, {
-        tx_date: dt,
-        sell_date: dt,
-        price: dps,
-        amount: dps,
-        dividend: dps,
-        meta: Object.assign({}, (existingSched && existingSched.meta) || {}, { net_pct: netPct })
+      function updateBdPreview() {
+        const info = symMap.get(document.getElementById("bdSym").value);
+        const dt = document.getElementById("bdDate").value || CV.localToday();
+        const dps = parseFloat(document.getElementById("bdDps").value) || 0;
+        const netPct = Math.max(0, Math.min(100, parseFloat(document.getElementById("bdNetPct").value) || 70));
+        const taxPct = Math.round((100 - netPct) * 10) / 10;
+        const hint = document.getElementById("bdTaxHint");
+        if (hint) hint.textContent = taxPct > 0 ? `預扣 ${taxPct}% 稅` : "免預扣稅";
+        const box = document.getElementById("bdPreviewBox");
+        if (!info) return;
+
+        const { eligible, excluded } = getEligibleLotsForDiv(info.lots, dt);
+        const futureExcl = excluded.filter(l => String(l.tx_date || "").slice(0, 10) >= dt && isTxOpen(l));
+        const totSh = eligible.reduce((s, x) => s + Number(x.shares || 0), 0);
+        const exclSh = futureExcl.reduce((s, x) => s + Number(x.shares || 0), 0);
+        const gross = totSh * dps;
+        const net = gross * (netPct / 100);
+        const exclHtml = futureExcl.length
+          ? `<div style="margin:5px 0;padding:5px 8px;border-radius:8px;background:var(--gold-soft);color:var(--ink);font-size:11px;">⏭️ 已自動排除 <b>${futureExcl.length}</b> 筆（共 <b>${CV.fmt(exclSh)} 股</b>）於 <b>${CV.esc(dt)}</b> 當天或之後才歸屬／買入之預估 RSU／部位。</div>`
+          : "";
+
+        if (!eligible.length) {
+          box.innerHTML = `<div style="color:var(--rose);font-weight:700;">⚠️ 在 ${CV.esc(dt)} 之前沒有任何持有中的 <b>${CV.esc(info.sym)}</b> 部位可配息！</div>${exclHtml}`;
+          return;
+        }
+        if (dps <= 0) {
+          box.innerHTML = `<div>符合資格（<b>${CV.esc(dt)}</b> 前已持有）：<b>${CV.esc(info.sym)}</b> 共 <b>${eligible.length}</b> 筆（合計 <b>${CV.fmt(totSh)} 股</b>）。輸入每股配息金額即可預覽分攤！</div>${exclHtml}`;
+          return;
+        }
+        box.innerHTML = `
+          <div style="font-weight:800;margin-bottom:4px;color:var(--emerald);">
+            符合 ${eligible.length} 筆（${CV.fmt(totSh)} 股）合計稅後實領：+${info.currency} ${CV.fmt(net)}（稅前 ${CV.fmt(gross)} × ${netPct}%）
+          </div>
+          ${exclHtml}
+          ${eligible.map(l => {
+            const lNet = Number((Number(l.shares || 0) * dps * (netPct / 100)).toFixed(4));
+            return `<div class="tl-row" style="padding:3px 0;font-size:11.5px;">
+              <span>${CV.esc(l.tx_date)}${l.tx_type === "rsu" ? " [RSU]" : ""}・${l.shares} 股 (${CV.esc(l.broker || "")})</span>
+              <b style="color:var(--emerald);">+${info.currency} ${lNet.toFixed(2)}</b>
+            </div>`;
+          }).join("")}
+        `;
+      }
+
+      document.getElementById("bdSym").addEventListener("change", () => { syncDefaultTaxBySym(); updateBdPreview(); });
+      document.getElementById("bdDate").addEventListener("change", updateBdPreview);
+      document.getElementById("bdDate").addEventListener("input", updateBdPreview);
+      document.getElementById("bdDps").addEventListener("input", updateBdPreview);
+      document.getElementById("bdNetPct").addEventListener("input", updateBdPreview);
+      document.querySelectorAll("[data-bd-pct]").forEach(b => b.addEventListener("click", () => {
+        document.getElementById("bdNetPct").value = b.dataset.bdPct;
+        updateBdPreview();
       }));
+      syncDefaultTaxBySym();
+      updateBdPreview();
 
-      // 2) Update ONLY eligible lots (held strictly BEFORE dt; never touches future/same-day RSU lots!)
-      const updatedRows = [];
-      let totalNet = 0;
-      for (const lot of eligible) {
-        const addNet = Number((Number(lot.shares || 0) * dps * (netPct / 100)).toFixed(2));
-        if (addNet <= 0) continue;
-        totalNet += addNet;
-        const oldMeta = Object.assign({}, lot.meta || {});
-        const dLogs = Array.isArray(oldMeta.div_logs) ? oldMeta.div_logs.filter(x => x.date !== dt) : [];
-        dLogs.push({ date: dt, dps, net_pct: netPct, amount: addNet });
-        oldMeta.div_logs = dLogs;
-        const effAfter = getLotDividendEvents(lot, CV.localToday()).total;
-        const nextDiv = Math.max(Number(effAfter.toFixed(2)), Number(((Number(lot.dividend) || 0) + (existingSched ? 0 : addNet)).toFixed(2)));
-        const updated = Object.assign({}, lot, {
-          dividend: nextDiv,
-          meta: oldMeta
-        });
-        await upsertRow("fin_transactions", "transactions", updated);
-        updatedRows.push(updated);
-      }
+      document.getElementById("bdCommitBtn").addEventListener("click", async () => {
+        const commitBtn = document.getElementById("bdCommitBtn");
+        const info = symMap.get(document.getElementById("bdSym").value);
+        const dps = parseFloat(document.getElementById("bdDps").value) || 0;
+        const dt = document.getElementById("bdDate").value || CV.localToday();
+        const netPct = Math.max(0, Math.min(100, parseFloat(document.getElementById("bdNetPct").value) || 70));
+        if (!info || dps <= 0) { CV.toast("請輸入大於 0 的每股配息金額"); return; }
 
-      const skippedCnt = excluded.filter(l => String(l.tx_date || "").slice(0, 10) >= dt && isTxOpen(l)).length;
-      wAddModal.classList.remove("open");
-      CV.renderAll();
-      CV.toast(`已將 ${info.sym} 配息（稅後 ${netPct}% 共 ${info.currency} ${CV.fmt(totalNet)}）套用至 ${updatedRows.length} 筆明細${skippedCnt ? `（排除 ${skippedCnt} 筆未屆期部位）` : ""} ✓`);
-    });
+        const { eligible, excluded } = getEligibleLotsForDiv(info.lots, dt);
+        if (!eligible.length) {
+          CV.toast(`${dt} 前沒有符合資格的 ${info.sym} 持有明細`);
+          return;
+        }
+
+        const prevLbl = commitBtn.textContent;
+        commitBtn.disabled = true;
+        commitBtn.textContent = "⏳ 套用中...";
+        try {
+          // 1) Upsert per-share ex-dividend schedule row so collapsible breakdown & XIRR stay 100% synced!
+          const schedDedup = `div_sched|${info.sym}|${dt}`;
+          const existingSched = W.transactions.find(d => d.tx_type === "dividend" && (d.dedup_key === schedDedup || (divSymKey(d.symbol) === divSymKey(info.sym) && String(d.tx_date || "").slice(0, 10) === dt && (Number(d.shares) || 1) === 1)));
+          const schedRow = Object.assign({}, existingSched || {
+            id: CV.uuid(),
+            tx_type: "dividend",
+            symbol: info.sym,
+            name: `${info.sym} 除息 ($${dps}/股)`,
+            currency: info.currency,
+            shares: 1,
+            dedup_key: schedDedup
+          }, {
+            tx_date: dt,
+            sell_date: dt,
+            price: dps,
+            amount: dps,
+            dividend: dps,
+            meta: Object.assign({}, (existingSched && existingSched.meta) || {}, { net_pct: netPct })
+          });
+          await upsertRow("fin_transactions", "transactions", schedRow, undefined, { skipSave: true, localOnly: true });
+
+          // 2) Update ONLY eligible lots (held strictly BEFORE dt; never touches future/same-day RSU lots!)
+          const updatedRows = [schedRow];
+          let updatedLotCnt = 0;
+          let totalNet = 0;
+          for (const lot of eligible) {
+            const addNet = Number((Number(lot.shares || 0) * dps * (netPct / 100)).toFixed(2));
+            if (addNet <= 0) continue;
+            totalNet += addNet;
+            const oldMeta = Object.assign({}, lot.meta || {});
+            const dLogs = Array.isArray(oldMeta.div_logs) ? oldMeta.div_logs.filter(x => x.date !== dt) : [];
+            dLogs.push({ date: dt, dps, net_pct: netPct, amount: addNet });
+            oldMeta.div_logs = dLogs;
+            const effAfter = getLotDividendEvents(lot, CV.localToday()).total;
+            const nextDiv = Math.max(Number(effAfter.toFixed(2)), Number(((Number(lot.dividend) || 0) + (existingSched ? 0 : addNet)).toFixed(2)));
+            const updated = Object.assign({}, lot, {
+              dividend: nextDiv,
+              meta: oldMeta
+            });
+            await upsertRow("fin_transactions", "transactions", updated, undefined, { skipSave: true, localOnly: true });
+            updatedRows.push(updated);
+            updatedLotCnt += 1;
+          }
+          saveW();
+          if (CV.isCloud()) await batchUpsert("fin_transactions", updatedRows);
+
+          const skippedCnt = excluded.filter(l => String(l.tx_date || "").slice(0, 10) >= dt && isTxOpen(l)).length;
+          wAddModal.classList.remove("open");
+          CV.renderAll();
+          CV.toast(`已將 ${info.sym} 配息（稅後 ${netPct}% 共 ${info.currency} ${CV.fmt(totalNet)}）套用至 ${updatedLotCnt} 筆明細${skippedCnt ? `（排除 ${skippedCnt} 筆未屆期部位）` : ""} ✓`);
+        } catch (err) {
+          console.error("Batch add dividend failed:", err);
+          CV.toast(`⚠️ 批次配息失敗：${err && err.message ? err.message : err}`);
+          commitBtn.disabled = false;
+          commitBtn.textContent = prevLbl;
+        }
+      });
+    }
+
+    applyTabUI();
     wAddModal.classList.add("open");
   }
 
