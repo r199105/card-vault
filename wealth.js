@@ -159,7 +159,7 @@
   function loadFoldPref() {
     const def = {
       ovAlerts: true, ovAlloc: false, ovCashCal: false, ovBills: false, ovBreakdown: false,
-      posInv: false, posFut: false, posHoldings: false, posOptions: true, posEtfTarget: true, txList: true,
+      posInv: false, posFut: false, posHoldings: false, posOptions: true, posEtfTarget: true, txList: true, txAdvFilter: false,
       pnlAnnual: true, pnlMonthly: false, cfList: true, fireTable: false,
       acctPolicy: false,
       bkRecent: false, bkRankList: true, bkHistoryList: false, bkRecList: true,
@@ -576,7 +576,7 @@
 
   const INTEREST_PNL_KEYS = new Set(["int_cash", "int_twd_cd", "int_fx_cd", "int_twd_ins", "int_fx_ins"]);
   const OVERWRITE_EXP_PNL_KEYS = new Set(["mortgage_prin", "mortgage_int", "loan_prin", "loan_int", "withholding"]);
-  const OVERWRITE_INC_PNL_KEYS = new Set(["salary", "int_card", "pension_match", ...INTEREST_PNL_KEYS]);
+  const OVERWRITE_INC_PNL_KEYS = new Set(["salary", "rsu", "int_card", "pension_match", ...INTEREST_PNL_KEYS]);
 
   function sumMonthBookkeeping(ym) {
     const inc = { salary: 0, pension_match: 0, rsu: 0, int_cash: 0, int_twd_cd: 0, int_fx_cd: 0, int_twd_ins: 0, int_fx_ins: 0, int_card: 0 };
@@ -734,6 +734,453 @@
     return newRows.length;
   }
 
+  // ---- Payroll (Salary / Pension Match / Withholding) & RSU Auto-Sync to Bookkeeping ----
+  const PAYROLL_BK_DEFS = {
+    salary:        { tx_type: "income",  cat_id: "salary",   icon: "💼", cat_name: "薪資",     acct_name: "薪資入帳帳戶", tag: "每月薪資" },
+    pension_match: { tx_type: "income",  cat_id: "pension",  icon: "🏢", cat_name: "福儲提撥", acct_name: "Google福儲帳戶", tag: "福儲提撥" },
+    rsu:           { tx_type: "income",  cat_id: "rsu",      icon: "🎁", cat_name: "RSU歸屬",  acct_name: "Google RSU",   tag: "RSU歸屬" },
+    withholding:   { tx_type: "expense", cat_id: "withhold", icon: "🏛️", cat_name: "薪資預扣", acct_name: "薪資預扣",     tag: "薪資預扣" }
+  };
+
+  function getPayrollConfig() {
+    const saved = W.transactions.find(tx => tx.tx_type === "bk_payroll");
+    if (saved && saved.meta) {
+      const m = saved.meta;
+      return {
+        isSaved: true,
+        id: saved.id,
+        salary: Math.max(0, Math.round(Number(m.salary) || 0)),
+        pension_match: Math.max(0, Math.round(Number(m.pension_match) || 0)),
+        withholding: Math.max(0, Math.round(Number(m.withholding) || 0)),
+        pay_day: Math.max(1, Math.min(28, parseInt(m.pay_day, 10) || 25)),
+        auto_payroll: m.auto_payroll !== false,
+        auto_rsu: m.auto_rsu !== false,
+        _tx: saved
+      };
+    }
+    const realSnaps = W.snapshots.filter(s => !s.is_forecast).sort((a, b) => b.ym.localeCompare(a.ym));
+    let salary = 0, pension_match = 0, withholding = 0;
+    for (const s of realSnaps) {
+      const d = ensureSnapDetails(s);
+      if (!salary && Number(d.inc.salary) > 0) salary = Math.round(Number(d.inc.salary));
+      if (!pension_match && Number(d.inc.pension_match) > 0) pension_match = Math.round(Number(d.inc.pension_match));
+      if (!withholding && Number(d.exp.withholding) > 0) withholding = Math.round(Number(d.exp.withholding));
+      if (salary && pension_match && withholding) break;
+    }
+    return {
+      isSaved: false,
+      id: null,
+      salary,
+      pension_match,
+      withholding,
+      pay_day: 25,
+      auto_payroll: true,
+      auto_rsu: true,
+      _tx: null
+    };
+  }
+
+  async function savePayrollConfig(cfg) {
+    const exist = W.transactions.find(tx => tx.tx_type === "bk_payroll");
+    const row = Object.assign({}, exist || {
+      id: CV.uuid(),
+      tx_type: "bk_payroll",
+      symbol: "bk_payroll",
+      name: "每月薪資＆RSU同步設定",
+      currency: "TWD",
+      shares: 1,
+      price: 0,
+      tx_date: CV.localToday(),
+      dedup_key: "bk_payroll|default"
+    }, {
+      amount: Math.max(0, Math.round(Number(cfg.salary) || 0)),
+      meta: {
+        salary: Math.max(0, Math.round(Number(cfg.salary) || 0)),
+        pension_match: Math.max(0, Math.round(Number(cfg.pension_match) || 0)),
+        withholding: Math.max(0, Math.round(Number(cfg.withholding) || 0)),
+        pay_day: Math.max(1, Math.min(28, parseInt(cfg.pay_day, 10) || 25)),
+        auto_payroll: cfg.auto_payroll !== false,
+        auto_rsu: cfg.auto_rsu !== false
+      }
+    });
+    await upsertRow("fin_transactions", "transactions", row);
+    return row;
+  }
+
+  function getRsuVestSummaryForMonth(ym, onlyUpToDate) {
+    const fx = fxRate("USD");
+    // 1) Prefer recorded real cashflow RSU inflows for that month if any
+    const cfRsu = W.transactions.filter(tx =>
+      tx.tx_type === "cashflow" &&
+      ((tx.meta && tx.meta.bucket === "rsu") || tx.symbol === "rsu") &&
+      (tx.tx_date || "").startsWith(ym) &&
+      Number(tx.amount) > 0
+    );
+    if (cfRsu.length) {
+      const latestDt = cfRsu.map(x => String(x.tx_date || "").slice(0, 10)).sort().pop() || `${ym}-25`;
+      if (!onlyUpToDate || latestDt <= onlyUpToDate) {
+        const usd = Number(cfRsu.reduce((s, x) => s + (Number(x.amount) || 0), 0).toFixed(2));
+        const twd = Math.round(cfRsu.reduce((s, x) => s + ((x.meta && Number(x.meta.twd_amount)) || ((Number(x.amount) || 0) * fx)), 0));
+        return { shares: 0, costUsd: usd, twd, vestDate: latestDt, source: "cashflow", label: `資金調度 USD ${CV.fmt(usd)}` };
+      }
+    }
+    // 2) Otherwise read from RSU grant schedules (rsu_grant)
+    const grants = W.transactions.filter(tx => tx.tx_type === "rsu_grant");
+    let shares = 0, costUsd = 0, vestDate = "";
+    const parts = [];
+    grants.forEach(g => {
+      const m = g.meta || {};
+      const gid = String(m.grant_id || g.symbol || "").trim();
+      const cUsd = Number(m.cost_usd || g.price) || 0;
+      const sched = Array.isArray(m.schedule) ? m.schedule : [];
+      sched.forEach(ev => {
+        const dt = String(ev.date || "").slice(0, 10);
+        const sh = Number(ev.shares) || 0;
+        if (!dt.startsWith(ym) || sh <= 0) return;
+        if (onlyUpToDate && dt > onlyUpToDate) return;
+        shares += sh;
+        costUsd += sh * cUsd;
+        if (!vestDate || dt > vestDate) vestDate = dt;
+        parts.push(`${gid}×${sh}`);
+      });
+    });
+    if (shares > 0 && costUsd > 0) {
+      const rUsd = Number(costUsd.toFixed(2));
+      return {
+        shares,
+        costUsd: rUsd,
+        twd: Math.round(rUsd * fx),
+        vestDate: vestDate || `${ym}-25`,
+        source: "rsu_grant",
+        label: `${parts.join("+")}（共 ${shares} 股・成本 $${CV.fmt(rUsd)}）`
+      };
+    }
+    return null;
+  }
+
+  async function syncPayrollItemsToBookkeeping(ym, vals, opts = {}) {
+    const {
+      payDate = "",
+      rsuDate = "",
+      respectManual = false,
+      deleteIfZero = false,
+      syncPnl = true,
+      notePrefix = "[自動同步]",
+      rsuNote = "",
+      fxUsd = fxRate("USD"),
+      rsuUsd = 0,
+      skipSave = false,
+      localOnly = false
+    } = opts;
+    if (!ym || !/^\d{4}-\d{2}$/.test(ym)) return { upserted: 0, deleted: 0, skipped: 0, rows: [], deleteIds: [] };
+    const uid = CV.getUser() ? CV.getUser().id : "local";
+    const [yy, mm] = ym.split("-").map(Number);
+    const maxD = new Date(Date.UTC(yy, mm, 0)).getUTCDate();
+    const defPayDay = Math.min(getPayrollConfig().pay_day || 25, maxD);
+    const effPayDate = payDate || `${ym}-${String(defPayDay).padStart(2, "0")}`;
+    const effRsuDate = rsuDate || `${ym}-${String(Math.min(25, maxD)).padStart(2, "0")}`;
+
+    const upsertedRows = [];
+    const deleteIds = [];
+    let skipped = 0;
+
+    for (const key of ["salary", "pension_match", "rsu", "withholding"]) {
+      if (!(key in vals)) continue;
+      const amt = Math.max(0, Math.round(Number(vals[key]) || 0));
+      const def = PAYROLL_BK_DEFS[key];
+      const dkey = `pnl_bk|${ym}|${key}`;
+      const existingSynced = W.transactions.find(tx => tx.dedup_key === dkey);
+      const existingManual = W.transactions.filter(tx =>
+        tx.tx_type === def.tx_type &&
+        tx.symbol === key &&
+        (tx.tx_date || "").startsWith(ym) &&
+        tx.dedup_key !== dkey
+      );
+
+      if (amt <= 0) {
+        if (deleteIfZero && existingSynced) {
+          W.transactions = W.transactions.filter(x => x.id !== existingSynced.id);
+          deleteIds.push(existingSynced.id);
+        }
+        continue;
+      }
+
+      if (respectManual && existingManual.length > 0) {
+        skipped += 1;
+        continue;
+      }
+
+      const txDate = key === "rsu" ? effRsuDate : effPayDate;
+      const note = key === "rsu"
+        ? (rsuNote || `${notePrefix} ${ym} RSU 歸屬收入${rsuUsd > 0 ? ` (USD ${CV.fmt(rsuUsd)} × ${fxUsd})` : ""}`)
+        : `${notePrefix} ${ym} ${def.cat_name}`;
+      const row = Object.assign({}, existingSynced || {
+        id: CV.uuid(),
+        owner_id: uid,
+        tx_type: def.tx_type,
+        symbol: key,
+        currency: "TWD",
+        shares: 1,
+        sell_price: 0,
+        realized_pnl: 0,
+        dividend: 0,
+        dedup_key: dkey
+      }, {
+        tx_date: existingSynced ? existingSynced.tx_date : txDate,
+        sell_date: existingSynced ? existingSynced.sell_date : txDate,
+        name: `${def.icon} ${def.cat_name}`,
+        broker: ym,
+        price: amt,
+        amount: amt,
+        note,
+        meta: Object.assign({}, (existingSynced && existingSynced.meta) || {}, {
+          sync_pnl: true,
+          payroll_auto_sync: true,
+          cat_id: def.cat_id,
+          cat_name: def.cat_name,
+          pnl_key: key,
+          member: "自己",
+          account_id: "acct_bank",
+          account_name: def.acct_name,
+          tag: def.tag,
+          orig_ccy: "TWD",
+          orig_amt: amt,
+          fx_rate: key === "rsu" ? fxUsd : 1
+        })
+      });
+      await upsertRow("fin_transactions", "transactions", row, undefined, { skipSave: true, localOnly: true });
+      upsertedRows.push(row);
+    }
+
+    if (!skipSave && (upsertedRows.length || deleteIds.length)) {
+      saveW();
+    }
+    if (!localOnly && CV.isCloud()) {
+      if (deleteIds.length) {
+        for (let i = 0; i < deleteIds.length; i += 200) {
+          const { error } = await CV.getSb().from("fin_transactions").delete().in("id", deleteIds.slice(i, i + 200));
+          if (error) throw error;
+        }
+      }
+      if (upsertedRows.length) {
+        await batchUpsert("fin_transactions", upsertedRows);
+      }
+    }
+    if (syncPnl && (upsertedRows.length || deleteIds.length)) {
+      const snap = W.snapshots.find(s => s.ym === ym && !s.is_forecast);
+      if (snap) {
+        const d = ensureSnapDetails(snap);
+        const bk = sumMonthBookkeeping(ym);
+        if ("salary" in vals) d.inc.salary = bk.inc.salary;
+        if ("pension_match" in vals) { d.inc.pension_match = bk.inc.pension_match; if (d.cf) d.cf.pension_twd = bk.inc.pension_match; }
+        if ("rsu" in vals && bk.inc.rsu > 0) d.inc.rsu = bk.inc.rsu;
+        if ("withholding" in vals) d.exp.withholding = bk.exp.withholding;
+        await recalcAllSnapshots(true, new Set([ym, nextYmOf(ym)]));
+      }
+    }
+    return { upserted: upsertedRows.length, deleted: deleteIds.length, skipped, rows: upsertedRows, deleteIds };
+  }
+
+  async function syncDuePayrollAndRsuToBookkeeping(ym, opts = {}) {
+    const { onlyDueUpToToday = false, silent = false } = opts;
+    const cfg = getPayrollConfig();
+    const today = CV.localToday();
+    const [yy, mm] = ym.split("-").map(Number);
+    const maxD = new Date(Date.UTC(yy, mm, 0)).getUTCDate();
+    const payDate = `${ym}-${String(Math.min(cfg.pay_day || 25, maxD)).padStart(2, "0")}`;
+    const vals = {};
+    let rsuInfo = null;
+
+    if (cfg.auto_payroll && (!onlyDueUpToToday || payDate <= today)) {
+      if (cfg.salary > 0) vals.salary = cfg.salary;
+      if (cfg.pension_match > 0) vals.pension_match = cfg.pension_match;
+      if (cfg.withholding > 0) vals.withholding = cfg.withholding;
+    }
+    if (cfg.auto_rsu) {
+      rsuInfo = getRsuVestSummaryForMonth(ym, onlyDueUpToToday ? today : "");
+      if (rsuInfo && rsuInfo.twd > 0) {
+        vals.rsu = rsuInfo.twd;
+      }
+    }
+
+    if (!Object.keys(vals).length) {
+      if (!silent) CV.toast(`${ym} 目前沒有待同步的薪資／福儲／預扣或 RSU 歸屬項目`);
+      return 0;
+    }
+
+    // Check if every target dedup_key already exists (skip unnecessary cloud write on silent boot!)
+    const missingKeys = Object.keys(vals).filter(k => {
+      const dkey = `pnl_bk|${ym}|${k}`;
+      const def = PAYROLL_BK_DEFS[k];
+      const hasSynced = W.transactions.some(tx => tx.dedup_key === dkey);
+      const hasManual = W.transactions.some(tx => tx.tx_type === def.tx_type && tx.symbol === k && (tx.tx_date || "").startsWith(ym));
+      return !hasSynced && !hasManual;
+    });
+    if (onlyDueUpToToday && !missingKeys.length) return 0;
+
+    const res = await syncPayrollItemsToBookkeeping(ym, vals, {
+      payDate,
+      rsuDate: rsuInfo ? rsuInfo.vestDate : payDate,
+      respectManual: true,
+      deleteIfZero: false,
+      syncPnl: true,
+      notePrefix: "[每月自動同步]",
+      rsuNote: rsuInfo ? `[RSU自動同步] ${rsuInfo.label}` : "",
+      rsuUsd: rsuInfo ? rsuInfo.costUsd : 0
+    });
+    if (!silent) {
+      CV.renderAll();
+      CV.toast(res.upserted > 0
+        ? `💼 已同步 ${ym} 共 ${res.upserted} 筆薪資／福儲／預扣／RSU 至記帳簿 ✓`
+        : `${ym} 記帳簿已有對應紀錄，無需重複同步 ✓`);
+    }
+    return res.upserted;
+  }
+
+  async function backfillHistoryPayrollToBookkeeping() {
+    const realSnaps = W.snapshots.filter(s => !s.is_forecast).sort((a, b) => a.ym.localeCompare(b.ym));
+    const allRows = [];
+    let monthsTouched = 0;
+    for (const s of realSnaps) {
+      const d = ensureSnapDetails(s);
+      const vals = {};
+      if (Number(d.inc.salary) > 0) vals.salary = Math.round(Number(d.inc.salary));
+      if (Number(d.inc.pension_match) > 0) vals.pension_match = Math.round(Number(d.inc.pension_match));
+      if (Number(d.inc.rsu) > 0) vals.rsu = Math.round(Number(d.inc.rsu));
+      if (Number(d.exp.withholding) > 0) vals.withholding = Math.round(Number(d.exp.withholding));
+      if (!Object.keys(vals).length) continue;
+
+      // Only backfill missing keys (never overwrite existing manual or previously synced entries)
+      const missingVals = {};
+      Object.entries(vals).forEach(([k, v]) => {
+        const def = PAYROLL_BK_DEFS[k];
+        const exists = W.transactions.some(tx =>
+          tx.dedup_key === `pnl_bk|${s.ym}|${k}` ||
+          (tx.tx_type === def.tx_type && tx.symbol === k && (tx.tx_date || "").startsWith(s.ym))
+        );
+        if (!exists) missingVals[k] = v;
+      });
+      if (!Object.keys(missingVals).length) continue;
+
+      const r = await syncPayrollItemsToBookkeeping(s.ym, missingVals, {
+        respectManual: true,
+        deleteIfZero: false,
+        syncPnl: false,
+        notePrefix: "[月損益補齊]",
+        fxUsd: Number(s.fx_usd) || fxRate("USD"),
+        rsuUsd: Number(d.cf && d.cf.rsu_usd) || 0,
+        skipSave: true,
+        localOnly: true
+      });
+      if (r.rows.length) {
+        allRows.push(...r.rows);
+        monthsTouched += 1;
+      }
+    }
+    if (allRows.length) {
+      saveW();
+      if (CV.isCloud()) await batchUpsert("fin_transactions", allRows);
+    }
+    return { count: allRows.length, months: monthsTouched };
+  }
+
+  function openPayrollSyncModal() {
+    const ym = CV.getUi().ym;
+    const cfg = getPayrollConfig();
+    const rsuCur = getRsuVestSummaryForMonth(ym, "");
+    // Count missing historical snapshot items for backfill button label
+    let missingHistCnt = 0;
+    W.snapshots.filter(s => !s.is_forecast).forEach(s => {
+      const d = ensureSnapDetails(s);
+      [["salary", d.inc.salary], ["pension_match", d.inc.pension_match], ["rsu", d.inc.rsu], ["withholding", d.exp.withholding]].forEach(([k, v]) => {
+        if (!(Number(v) > 0)) return;
+        const def = PAYROLL_BK_DEFS[k];
+        const exists = W.transactions.some(tx =>
+          tx.dedup_key === `pnl_bk|${s.ym}|${k}` ||
+          (tx.tx_type === def.tx_type && tx.symbol === k && (tx.tx_date || "").startsWith(s.ym))
+        );
+        if (!exists) missingHistCnt += 1;
+      });
+    });
+
+    document.getElementById("waTitle").textContent = "💼 薪資／福儲／預扣＆RSU 自動同步記帳簿";
+    document.getElementById("waBody").innerHTML = `
+      <div class="small-muted" style="margin-bottom:8px;font-size:11.5px;line-height:1.45;">
+        設定每月固定薪資單項目後，開啟 App 達發薪日將自動寫入「📒 記帳簿」並與「📈 月損益」保持單一真相同步（內建防重複機制，絕不重複計算）。
+      </div>
+      <div class="form-2">
+        <div><label class="lbl">💼 稅前薪資 (TWD・收入)</label><input id="psSal" class="inp" type="number" step="1" min="0" value="${cfg.salary}" /></div>
+        <div><label class="lbl">🏢 福儲提撥 (TWD・收入)</label><input id="psPen" class="inp" type="number" step="1" min="0" value="${cfg.pension_match}" /></div>
+      </div>
+      <div class="form-2">
+        <div><label class="lbl">🏛️ 薪資預扣 (TWD・支出)</label><input id="psWh" class="inp" type="number" step="1" min="0" value="${cfg.withholding}" /></div>
+        <div><label class="lbl">📅 每月入帳日 (1–28)</label><input id="psDay" class="inp" type="number" min="1" max="28" value="${cfg.pay_day}" /></div>
+      </div>
+      <div style="background:var(--surface-soft);border:1px solid var(--border);border-radius:10px;padding:8px 10px;margin-bottom:9px;display:flex;flex-direction:column;gap:6px;font-size:12px;">
+        <label style="display:flex;align-items:center;gap:6px;cursor:pointer;font-weight:700;">
+          <input id="psAutoPay" type="checkbox" ${cfg.auto_payroll ? "checked" : ""} /> 每月達入帳日自動同步「薪資／福儲／薪資預扣」至記帳簿
+        </label>
+        <label style="display:flex;align-items:center;gap:6px;cursor:pointer;font-weight:700;">
+          <input id="psAutoRsu" type="checkbox" ${cfg.auto_rsu ? "checked" : ""} /> RSU 達歸屬日自動同步「🎁 RSU歸屬」收入至記帳簿
+        </label>
+        <div class="small-muted" style="font-size:11px;padding-top:4px;border-top:1px dashed var(--border);">
+          🎁 ${CV.esc(ym)} RSU 歸屬偵測：${rsuCur ? `<b style="color:var(--emerald);">+NT$ ${CV.fmt(rsuCur.twd)}</b>（${CV.esc(rsuCur.label)}）` : "本月尚無 RSU 歸屬排程或資金調度"}
+        </div>
+      </div>
+      <button id="psSaveBtn" type="button" class="primary-btn" style="margin-bottom:7px;">💾 儲存自動同步設定</button>
+      <div class="row-btns" style="gap:6px;">
+        <button id="psRunCurBtn" type="button" class="ghost-btn" style="flex:1;font-size:12px;color:var(--primary);">⚡ 立即同步 ${CV.esc(ym)} 至記帳簿</button>
+        <button id="psBackfillBtn" type="button" class="ghost-btn" style="flex:1;font-size:12px;">📥 補齊歷史月損益 (${missingHistCnt})</button>
+      </div>
+    `;
+
+    const readCfg = () => ({
+      salary: Math.max(0, Math.round(parseFloat(document.getElementById("psSal").value) || 0)),
+      pension_match: Math.max(0, Math.round(parseFloat(document.getElementById("psPen").value) || 0)),
+      withholding: Math.max(0, Math.round(parseFloat(document.getElementById("psWh").value) || 0)),
+      pay_day: Math.max(1, Math.min(28, parseInt(document.getElementById("psDay").value, 10) || 25)),
+      auto_payroll: document.getElementById("psAutoPay").checked,
+      auto_rsu: document.getElementById("psAutoRsu").checked
+    });
+
+    document.getElementById("psSaveBtn").addEventListener("click", async () => {
+      await savePayrollConfig(readCfg());
+      CV.renderAll();
+      CV.toast("已儲存薪資／福儲／預扣＆RSU 自動同步設定 ✓");
+    });
+
+    document.getElementById("psRunCurBtn").addEventListener("click", async () => {
+      const btn = document.getElementById("psRunCurBtn");
+      btn.disabled = true; btn.textContent = "⏳ 同步中...";
+      try {
+        await savePayrollConfig(readCfg());
+        await syncDuePayrollAndRsuToBookkeeping(ym, { onlyDueUpToToday: false, silent: false });
+        wAddModal.classList.remove("open");
+      } catch (err) {
+        CV.toast(`⚠️ 同步失敗：${err && err.message ? err.message : err}`);
+        btn.disabled = false; btn.textContent = `⚡ 立即同步 ${ym} 至記帳簿`;
+      }
+    });
+
+    document.getElementById("psBackfillBtn").addEventListener("click", async () => {
+      if (!missingHistCnt) { CV.toast("所有歷史月損益的薪資／RSU／福儲／預扣皆已在記帳簿中 ✓"); return; }
+      if (!confirm(`將從現有歷史月損益快照補齊 ${missingHistCnt} 筆「稅前薪資／福儲提撥／RSU／薪資預扣」至記帳簿（已存在的月份與手動紀錄會自動跳過，絕不重複計算）。確定繼續？`)) return;
+      const btn = document.getElementById("psBackfillBtn");
+      btn.disabled = true; btn.textContent = "⏳ 補齊中...";
+      try {
+        const res = await backfillHistoryPayrollToBookkeeping();
+        wAddModal.classList.remove("open");
+        CV.renderAll();
+        CV.toast(`🎉 已補齊 ${res.months} 個月共 ${res.count} 筆薪資／RSU／福儲／預扣至記帳簿 ✓`);
+      } catch (err) {
+        CV.toast(`⚠️ 補齊失敗：${err && err.message ? err.message : err}`);
+        btn.disabled = false; btn.textContent = `📥 補齊歷史月損益 (${missingHistCnt})`;
+      }
+    });
+
+    wAddModal.classList.add("open");
+  }
+
   async function applyCashflowToSnapshot(ym, bucket, deltaAmt, deltaTwd) {
     const snap = W.snapshots.find(s => s.ym === ym && !s.is_forecast);
     if (!snap) return;
@@ -756,6 +1203,22 @@
       d.cf.tw_futures_twd = Math.round((Number(d.cf.tw_futures_twd) || 0) + deltaAmt);
     } else if (bucket === "pension") {
       d.cf.pension_twd = Math.round((Number(d.cf.pension_twd) || 0) + deltaAmt);
+    }
+    if (bucket === "rsu") {
+      const led = sumMonthCashflows(ym);
+      const rsuTwd = led.rsu_twd > 0 ? led.rsu_twd : Math.max(0, Math.round((Number(d.cf.rsu_usd) || 0) * fx));
+      if (rsuTwd > 0) d.inc.rsu = rsuTwd;
+      await syncPayrollItemsToBookkeeping(ym, { rsu: rsuTwd }, {
+        respectManual: true, deleteIfZero: true, syncPnl: false,
+        notePrefix: "[資金調度同步]", fxUsd: fx, rsuUsd: Math.max(0, Number(d.cf.rsu_usd) || 0)
+      }).catch(() => {});
+    } else if (bucket === "pension") {
+      const penTwd = Math.max(0, Math.round(Number(d.cf.pension_twd) || 0));
+      d.inc.pension_match = penTwd;
+      await syncPayrollItemsToBookkeeping(ym, { pension_match: penTwd }, {
+        respectManual: true, deleteIfZero: true, syncPnl: false,
+        notePrefix: "[資金調度同步]"
+      }).catch(() => {});
     }
     await recalcAllSnapshots(true, new Set([ym, nextYmOf(ym)]));
   }
@@ -1044,7 +1507,7 @@
   }
 
   function isTxOpen(tx) {
-    if (["dividend", "ipo", "cashflow", "income", "expense", "transfer", "bk_recurring", "rsu_grant", "fire_plan", "etf_target", "policy_cov", "bill_tpl"].includes(tx.tx_type)) return false;
+    if (["dividend", "ipo", "cashflow", "income", "expense", "transfer", "bk_recurring", "rsu_grant", "fire_plan", "etf_target", "policy_cov", "bill_tpl", "bk_payroll"].includes(tx.tx_type)) return false;
     return !tx.sell_date;
   }
 
@@ -1307,7 +1770,7 @@
         irr = computeXirr([{ date: tx.tx_date, amount: -costNative }, { date: endDate, amount: valNative }]);
       }
       cfsTwd = (costNative > 0 && valNative > 0) ? [{ date: tx.tx_date, amount: -costTwd }, { date: endDate, amount: costTwd + pnlTwd }] : [];
-    } else if (["dividend", "ipo", "cashflow", "income", "expense", "transfer", "bk_recurring", "rsu_grant", "fire_plan", "etf_target", "policy_cov", "bill_tpl"].includes(tx.tx_type)) {
+    } else if (["dividend", "ipo", "cashflow", "income", "expense", "transfer", "bk_recurring", "rsu_grant", "fire_plan", "etf_target", "policy_cov", "bill_tpl", "bk_payroll"].includes(tx.tx_type)) {
       pnlNative = tx.tx_type === "dividend" ? (div || costNative) : (tx.tx_type === "ipo" ? (Number(tx.realized_pnl) || 0) : 0);
       pnlTwd = pnlNative * fx;
       valNative = costNative;
@@ -1358,7 +1821,7 @@
   function getPositionLots(pos) {
     const ns = normSym(pos.symbol);
     const matching = W.transactions.filter(tx => {
-      if (["dividend", "ipo", "cashflow", "income", "expense", "transfer", "bk_recurring", "rsu_grant", "option", "fire_plan", "etf_target", "policy_cov", "bill_tpl"].includes(tx.tx_type)) return false;
+      if (["dividend", "ipo", "cashflow", "income", "expense", "transfer", "bk_recurring", "rsu_grant", "option", "fire_plan", "etf_target", "policy_cov", "bill_tpl", "bk_payroll"].includes(tx.tx_type)) return false;
       if (pos.market === "BOND") {
         if (tx.tx_type !== "bond") return false;
         if (tx.name !== pos.name || tx.broker !== pos.broker) return false;
@@ -2193,6 +2656,12 @@
         </div>
       </div>
 
+      <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:7px;margin-bottom:10px;">
+        <button type="button" class="ghost-btn" data-ov-jump="bookkeeping:entry" style="padding:8px 6px;font-size:12px;font-weight:800;border-radius:11px;background:var(--surface);border:1px solid var(--border);">✍️ 記一筆</button>
+        <button type="button" class="ghost-btn" data-ov-jump="cards:perks" style="padding:8px 6px;font-size:12px;font-weight:800;border-radius:11px;background:var(--surface);border:1px solid var(--border);">🎯 刷哪張</button>
+        <button type="button" class="ghost-btn" data-ov-jump="cards:bills" style="padding:8px 6px;font-size:12px;font-weight:800;border-radius:11px;background:var(--surface);border:1px solid var(--border);">🧾 看帳單</button>
+      </div>
+
       ${!hasData ? `
         <div class="card" style="border-left:4px solid var(--primary);">
           <div style="font-weight:800;font-size:14px;margin-bottom:4px;">📥 尚未匯入個人財務總表</div>
@@ -2374,7 +2843,7 @@
     const rqBtn = document.getElementById("ovRefreshQuotesBtn");
     if (rqBtn) rqBtn.addEventListener("click", refreshLiveQuotes);
     const snapBtn = document.getElementById("ovSnapBtn");
-    if (snapBtn) snapBtn.addEventListener("click", openSnapshotModal);
+    if (snapBtn) snapBtn.addEventListener("click", openMonthCloseWizard);
     mount.querySelectorAll("[data-ov-fold]").forEach(b => b.addEventListener("click", () => {
       const k = b.dataset.ovFold;
       foldPref[k] = !foldPref[k];
@@ -2386,6 +2855,10 @@
       if (tab === "assets" && sub) assetsSub = sub;
       if (tab === "pnl" && sub) pnlSub = sub;
       if (tab === "cards" && sub) CV.setWalletSub(sub);
+      if (tab === "bookkeeping" && sub) {
+        bkState.sub = sub;
+        if (sub === "entry") { bkState.date = CV.localToday(); bkState.calcOpen = true; }
+      }
       CV.switchTab(tab);
     }));
     mount.querySelectorAll("[data-ov-opt-exp]").forEach(btn => btn.addEventListener("click", async () => {
@@ -3215,7 +3688,7 @@
     } else {
       // Transactions + Open/Closed Filter + Full Edit + Bond Coupon + XIRR (Cashflow lives in 資金調度; Dividends live inside each lot!)
       const q = txSearchQ.trim().toLowerCase();
-      const nonLedgerTxs = W.transactions.filter(tx => !["income", "expense", "transfer", "bk_recurring", "rsu_grant", "cashflow", "dividend", "fire_plan", "etf_target", "policy_cov", "bill_tpl"].includes(tx.tx_type));
+      const nonLedgerTxs = W.transactions.filter(tx => !["income", "expense", "transfer", "bk_recurring", "rsu_grant", "cashflow", "dividend", "fire_plan", "etf_target", "policy_cov", "bill_tpl", "bk_payroll"].includes(tx.tx_type));
       if (txTypeFilter === "cashflow" || txTypeFilter === "dividend") txTypeFilter = "all";
       const openAllCnt = nonLedgerTxs.filter(isTxOpen).length;
       const closedAllCnt = nonLedgerTxs.length - openAllCnt;
@@ -3341,49 +3814,59 @@
         ? `${singleFxCcy} ${CV.fmt(aggNativeByCcy[singleFxCcy])}${aggDivByCcy[singleFxCcy] > 0 ? `（另含配息 ${singleFxCcy} ${CV.fmt(aggDivByCcy[singleFxCcy])}）` : ""}`
         : (aggDivTwd > 0 ? `純市值（另含配息 NT$${CV.fmt(aggDivTwd)}）` : `共 ${filteredTx.length} 筆現值／總額`);
       const hasTxFilt = !!(txSearchQ || txSymbolFilter !== "all" || txYearFilter !== "all" || txTypeFilter !== "all");
+      const advFiltCnt = (txSymbolFilter !== "all" ? 1 : 0) + (txYearFilter !== "all" ? 1 : 0) + (txTypeFilter !== "all" ? 1 : 0) + (txSortOrder !== "date_desc" ? 1 : 0);
       const showQuickSyms = symOptions.length > 1 && (txTypeFilter !== "all" || symOptions.length <= 16);
 
       bodyHtml = `
         <div class="card" style="padding:11px 13px;">
           <div style="display:flex;gap:5px;margin-bottom:7px;flex-wrap:wrap;">
-            <input id="txSearchInp" class="inp" type="search" value="${CV.esc(txSearchQ)}" placeholder="🔍 搜尋代號/名稱/銀行/備註" style="flex:1;min-width:130px;" />
-            <button id="openBatchDivBtn" type="button" class="ghost-btn" style="flex:0 0 auto;padding:8px 9px;font-size:12px;color:var(--gold);">💵 批次配息</button>
-            <button id="openAddTxBtn" type="button" class="primary-btn" style="width:auto;padding:8px 9px;font-size:12px;">➕ 新增</button>
-            <button id="openPasteModalBtn2" type="button" class="ghost-btn" style="flex:0 0 auto;padding:8px 9px;font-size:12px;">📋 貼上</button>
+            <input id="txSearchInp" class="inp" type="search" value="${CV.esc(txSearchQ)}" placeholder="🔍 搜尋代號/名稱/銀行/備註" style="flex:1;min-width:120px;" />
+            <button id="openRsuModalBtnTx" type="button" class="ghost-btn" style="flex:0 0 auto;padding:7px 8px;font-size:12px;color:var(--primary);">🎁 RSU</button>
+            <button id="openBatchDivBtn" type="button" class="ghost-btn" style="flex:0 0 auto;padding:7px 8px;font-size:12px;color:var(--gold);">💵 配息</button>
+            <button id="openAddTxBtn" type="button" class="primary-btn" style="width:auto;padding:7px 9px;font-size:12px;">➕ 新增</button>
+            <button id="openPasteModalBtn2" type="button" class="ghost-btn" style="flex:0 0 auto;padding:7px 8px;font-size:12px;">📋 貼上</button>
           </div>
-          <div style="display:flex;gap:5px;margin-bottom:7px;align-items:center;flex-wrap:wrap;">
-            <select id="txSymSel" class="sel" style="flex:1;min-width:130px;padding:6px 8px;font-size:12px;">
-              <option value="all" ${txSymbolFilter === "all" ? "selected" : ""}>🎯 全部標的 (${symOptions.length} 檔)</option>
-              ${symOptions.map(o => `<option value="${CV.esc(o.key)}" ${txSymbolFilter === o.key ? "selected" : ""}>${CV.esc(o.label)} (${o.cnt}筆)</option>`).join("")}
-            </select>
-            <select id="txYearSel" class="sel" style="width:auto;min-width:96px;padding:6px 8px;font-size:12px;">
-              <option value="all" ${txYearFilter === "all" ? "selected" : ""}>📅 全部年份</option>
-              ${txYears.map(([yr, cnt]) => `<option value="${yr}" ${txYearFilter === yr ? "selected" : ""}>${yr}年 (${cnt})</option>`).join("")}
-            </select>
-            <select id="txSortSel" class="sel" style="width:auto;min-width:142px;padding:6px 8px;font-size:12px;">
-              <option value="date_desc" ${txSortOrder === "date_desc" ? "selected" : ""}>🕒 買入日 新→舊</option>
-              <option value="date_asc" ${txSortOrder === "date_asc" ? "selected" : ""}>🕒 買入日 舊→新</option>
-              <option value="settle_desc" ${(txSortOrder === "settle_desc" || txSortOrder === "sell_desc") ? "selected" : ""}>🏁 結算／到期日 新→舊</option>
-              <option value="settle_asc" ${txSortOrder === "settle_asc" ? "selected" : ""}>🏁 結算／到期日 舊→新</option>
-              <option value="amt_desc" ${txSortOrder === "amt_desc" ? "selected" : ""}>💰 投入金額 大→小</option>
-              <option value="pnl_desc" ${txSortOrder === "pnl_desc" ? "selected" : ""}>📈 損益 高→低</option>
-              <option value="pnl_asc" ${txSortOrder === "pnl_asc" ? "selected" : ""}>📉 損益 低→高</option>
-              <option value="irr_desc" ${txSortOrder === "irr_desc" ? "selected" : ""}>⚡ XIRR 高→低</option>
-            </select>
-            ${hasTxFilt ? `<button type="button" id="txSymClearBtn" class="mini-btn" style="color:var(--rose);padding:5px 8px;">✕ 清除</button>` : ""}
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;">
+            <div class="pill-bar" style="padding-bottom:0;flex:1;min-width:0;">
+              <button type="button" class="pill ${txStatusFilter === "open" ? "active" : ""}" data-txst="open">🟢 持有中 (${openAllCnt})</button>
+              <button type="button" class="pill ${txStatusFilter === "closed" ? "active" : ""}" data-txst="closed">⚪ 已平倉 (${closedAllCnt})</button>
+              <button type="button" class="pill ${txStatusFilter === "all" ? "active" : ""}" data-txst="all">📋 全部 (${nonLedgerTxs.length})</button>
+            </div>
+            <div style="display:flex;align-items:center;gap:4px;flex-shrink:0;">
+              <button type="button" id="txAdvFilterToggleBtn" class="mini-btn" style="padding:5px 8px;font-size:11.5px;${(foldPref.txAdvFilter || advFiltCnt > 0) ? "color:var(--primary);border-color:var(--primary);" : ""}">🎛️ 篩選${advFiltCnt > 0 ? ` (${advFiltCnt})` : ""} ${foldPref.txAdvFilter ? "▴" : "▾"}</button>
+              ${hasTxFilt ? `<button type="button" id="txSymClearBtn" class="mini-btn" style="color:var(--rose);padding:5px 8px;">✕ 清除</button>` : ""}
+            </div>
           </div>
-          <div class="pill-bar" style="padding-bottom:6px;">
-            <button type="button" class="pill ${txStatusFilter === "open" ? "active" : ""}" data-txst="open">🟢 持有中／未到期 (${openAllCnt})</button>
-            <button type="button" class="pill ${txStatusFilter === "closed" ? "active" : ""}" data-txst="closed">⚪ 已平倉／已到期 (${closedAllCnt})</button>
-            <button type="button" class="pill ${txStatusFilter === "all" ? "active" : ""}" data-txst="all">📋 全部 (${nonLedgerTxs.length})</button>
-          </div>
-          <div class="pill-bar" style="padding-bottom:${showQuickSyms ? "6px" : "0"};">
-            ${[["all", "全部類型"], ...Object.entries(TX_LABELS).filter(([k]) => !["income", "expense", "cashflow", "dividend"].includes(k) && (nonLedgerTxs.some(x => x.tx_type === k) || ["us_stock", "tw_stock", "bond", "option", "twd_cd", "fx_cd"].includes(k)))].map(([k, v]) => `<button type="button" class="pill sub ${txTypeFilter === k ? "active" : ""}" data-txf="${k}">${v}</button>`).join("")}
-          </div>
-          ${showQuickSyms ? `
-          <div class="pill-bar" style="padding-bottom:0;border-top:1px dashed var(--border);padding-top:6px;">
-            <button type="button" class="pill sub ${txSymbolFilter === "all" ? "active" : ""}" data-txsym="all" style="font-size:11px;padding:3px 8px;">🎯 全部 (${yearScopedTx.length})</button>
-            ${symOptions.slice(0, 18).map(o => `<button type="button" class="pill sub ${txSymbolFilter === o.key ? "active" : ""}" data-txsym="${CV.esc(o.key)}" style="font-size:11px;padding:3px 8px;">${CV.esc(o.sym)} (${o.cnt})</button>`).join("")}
+          ${foldPref.txAdvFilter ? `
+          <div style="margin-top:8px;padding-top:8px;border-top:1px dashed var(--border);">
+            <div style="display:flex;gap:5px;margin-bottom:7px;align-items:center;flex-wrap:wrap;">
+              <select id="txSymSel" class="sel" style="flex:1;min-width:130px;padding:6px 8px;font-size:12px;">
+                <option value="all" ${txSymbolFilter === "all" ? "selected" : ""}>🎯 全部標的 (${symOptions.length} 檔)</option>
+                ${symOptions.map(o => `<option value="${CV.esc(o.key)}" ${txSymbolFilter === o.key ? "selected" : ""}>${CV.esc(o.label)} (${o.cnt}筆)</option>`).join("")}
+              </select>
+              <select id="txYearSel" class="sel" style="width:auto;min-width:96px;padding:6px 8px;font-size:12px;">
+                <option value="all" ${txYearFilter === "all" ? "selected" : ""}>📅 全部年份</option>
+                ${txYears.map(([yr, cnt]) => `<option value="${yr}" ${txYearFilter === yr ? "selected" : ""}>${yr}年 (${cnt})</option>`).join("")}
+              </select>
+              <select id="txSortSel" class="sel" style="width:auto;min-width:142px;padding:6px 8px;font-size:12px;">
+                <option value="date_desc" ${txSortOrder === "date_desc" ? "selected" : ""}>🕒 買入日 新→舊</option>
+                <option value="date_asc" ${txSortOrder === "date_asc" ? "selected" : ""}>🕒 買入日 舊→新</option>
+                <option value="settle_desc" ${(txSortOrder === "settle_desc" || txSortOrder === "sell_desc") ? "selected" : ""}>🏁 結算／到期日 新→舊</option>
+                <option value="settle_asc" ${txSortOrder === "settle_asc" ? "selected" : ""}>🏁 結算／到期日 舊→新</option>
+                <option value="amt_desc" ${txSortOrder === "amt_desc" ? "selected" : ""}>💰 投入金額 大→小</option>
+                <option value="pnl_desc" ${txSortOrder === "pnl_desc" ? "selected" : ""}>📈 損益 高→低</option>
+                <option value="pnl_asc" ${txSortOrder === "pnl_asc" ? "selected" : ""}>📉 損益 低→高</option>
+                <option value="irr_desc" ${txSortOrder === "irr_desc" ? "selected" : ""}>⚡ XIRR 高→低</option>
+              </select>
+            </div>
+            <div class="pill-bar" style="padding-bottom:${showQuickSyms ? "6px" : "0"};">
+              ${[["all", "全部類型"], ...Object.entries(TX_LABELS).filter(([k]) => !["income", "expense", "cashflow", "dividend"].includes(k) && (nonLedgerTxs.some(x => x.tx_type === k) || ["us_stock", "tw_stock", "bond", "option", "twd_cd", "fx_cd"].includes(k)))].map(([k, v]) => `<button type="button" class="pill sub ${txTypeFilter === k ? "active" : ""}" data-txf="${k}">${v}</button>`).join("")}
+            </div>
+            ${showQuickSyms ? `
+            <div class="pill-bar" style="padding-bottom:0;border-top:1px dashed var(--border);padding-top:6px;">
+              <button type="button" class="pill sub ${txSymbolFilter === "all" ? "active" : ""}" data-txsym="all" style="font-size:11px;padding:3px 8px;">🎯 全部 (${yearScopedTx.length})</button>
+              ${symOptions.slice(0, 18).map(o => `<button type="button" class="pill sub ${txSymbolFilter === o.key ? "active" : ""}" data-txsym="${CV.esc(o.key)}" style="font-size:11px;padding:3px 8px;">${CV.esc(o.sym)} (${o.cnt})</button>`).join("")}
+            </div>` : ""}
           </div>` : ""}
         </div>
 
@@ -3574,6 +4057,14 @@
     }));
     const obd = document.getElementById("openBatchDivBtn");
     if (obd) obd.addEventListener("click", () => openBatchDivModal(""));
+    const orTx = document.getElementById("openRsuModalBtnTx");
+    if (orTx) orTx.addEventListener("click", openRsuModal);
+    const txAdvBtn = document.getElementById("txAdvFilterToggleBtn");
+    if (txAdvBtn) txAdvBtn.addEventListener("click", () => {
+      foldPref.txAdvFilter = !foldPref.txAdvFilter;
+      saveFoldPref();
+      renderAssets();
+    });
     mount.querySelectorAll("[data-bond-cpn]").forEach(b => b.addEventListener("click", () => {
       const tx = W.transactions.find(x => x.id === b.dataset.bondCpn);
       if (tx) openBondCouponModal(tx);
@@ -4177,8 +4668,6 @@
         <div class="card">
           <div class="row-btns" style="margin-top:0;margin-bottom:10px;">
             <button id="openSnapWizardBtn" type="button" class="primary-btn" style="flex:1;padding:9px 10px;font-size:13px;">📸 月底結算精靈</button>
-            <button id="openSnapModalBtn" type="button" class="ghost-btn" style="flex:0 0 auto;padding:9px 10px;font-size:12px;">✏️ 手動快照</button>
-            <button id="openRsuModalBtn" type="button" class="ghost-btn" style="flex:0 0 auto;padding:9px 10px;font-size:12px;">✨ RSU</button>
           </div>
           <div class="pill-bar" style="padding-bottom:6px;">
             <button type="button" class="pill sub ${pnlChartMode === "invest" ? "active" : ""}" data-pcm="invest">📈 投資總資產</button>
@@ -4203,6 +4692,7 @@
             ${sorted.some(s => s.is_forecast) ? `<button type="button" class="pill sub ${pnlYearFilter === "forecast" ? "active" : ""}" data-pyf="forecast">✨ 預估</button>` : ""}
             ${sorted.some(s => s.is_forecast) ? `<button type="button" class="pill sub ${pnlYearFilter === "all" ? "active" : ""}" data-pyf="all">全部(含預估)</button>` : ""}
             ${years.map(y => `<button type="button" class="pill sub ${pnlYearFilter === y ? "active" : ""}" data-pyf="${y}">${y}</button>`).join("")}
+            <button id="openRsuModalBtn" type="button" class="pill sub" style="color:var(--primary);border-color:var(--primary);">✨ 更新 RSU 預估</button>
           </div>
           ${list.length ? (() => {
             let sumPnl = 0, sumInc = 0, sumExp = 0, sumSettle = 0;
@@ -4479,155 +4969,6 @@
               </table>
             </div>` : ""}
         </div>`;
-    } else if (pnlSub === "incexp") {
-      // Full Monthly Income & Expense Ledger (Linked to Snapshot details.inc / details.exp!)
-      const snap = W.snapshots.find(s => s.ym === ym && !s.is_forecast);
-      const d = snap ? ensureSnapDetails(snap) : { inc: {}, exp: {} };
-      const salTot = (Number(d.inc.salary) || 0) + (Number(d.inc.pension_match) || 0) + (Number(d.inc.rsu) || 0);
-      const intTot = (Number(d.inc.int_cash) || 0) + (Number(d.inc.int_twd_cd) || 0) + (Number(d.inc.int_fx_cd) || 0) +
-                     (Number(d.inc.int_twd_ins) || 0) + (Number(d.inc.int_fx_ins) || 0) + (Number(d.inc.int_card) || 0);
-      const expTot = EXP_CATS.reduce((sum, c) => sum + (Number(d.exp[c.key]) || 0), 0);
-      const loanPrin = (Number(d.exp.mortgage_prin) || 0) + (Number(d.exp.loan_prin) || 0);
-      const monthLogs = W.transactions
-        .filter(tx => (tx.tx_type === "income" || tx.tx_type === "expense") && (tx.tx_date || "").startsWith(ym))
-        .sort((a, b) => (b.tx_date || "").localeCompare(a.tx_date || ""));
-      const loanSched = getLoanScheduleForMonth(ym);
-      const loanAlreadyFilled = loanSched.items.length > 0 &&
-        Math.abs((Number(d.exp.mortgage_prin) || 0) - loanSched.mortgage_prin) < 5 &&
-        Math.abs((Number(d.exp.mortgage_int) || 0) - loanSched.mortgage_int) < 5 &&
-        Math.abs((Number(d.exp.loan_prin) || 0) - loanSched.loan_prin) < 5 &&
-        Math.abs((Number(d.exp.loan_int) || 0) - loanSched.loan_int) < 5;
-
-      bodyHtml = `
-        <div class="card">
-          <div class="sec-title">
-            <span>💵 ${CV.esc(ym)} 收支總覽（與月損益表即時連動）</span>
-            ${snap ? `<span class="badge badge-emerald">已連動快照</span>` : `<span class="badge badge-gold">記錄後自動建月表</span>`}
-          </div>
-          <div class="roi-grid">
-            <div class="roi-box"><small>薪資＋利息收入</small><b style="color:var(--emerald);">NT$ ${CV.fmt(salTot + intTot)}</b></div>
-            <div class="roi-box"><small>本月總支出</small><b style="color:var(--rose);">NT$ ${CV.fmt(expTot)}</b></div>
-            <div class="roi-box"><small>不含投資淨儲蓄<br>(含貸款本金)</small><b style="color:var(--primary);">NT$ ${CV.fmt(salTot + intTot - expTot + loanPrin)}</b></div>
-          </div>
-        </div>
-
-        ${loanSched.items.length ? `
-          <div class="card" style="border-left:4px solid var(--primary);">
-            <div class="sec-title">
-              <span>🏡 ${CV.esc(ym)} 房貸＆信貸本息攤還自動帶入</span>
-              ${loanAlreadyFilled ? `<span class="badge badge-emerald">✓ 已帶入本月</span>` : `<span class="badge badge-gold">待帶入</span>`}
-            </div>
-            ${loanSched.items.map(({ acct, entry, isEstimated }) => `
-              <div class="tl-row" style="font-size:12.5px;">
-                <span><b>${CV.esc(acct.name)}</b>${entry.period ? ` 第${entry.period}期` : ""}${isEstimated ? " (估算)" : ""}</span>
-                <span>還本 <b>NT$${CV.fmt(entry.principal)}</b> ＋ 息 <b style="color:var(--rose);">NT$${CV.fmt(entry.interest)}</b></span>
-              </div>`).join("")}
-            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:8px;flex-wrap:wrap;">
-              <label style="font-size:11.5px;color:var(--muted);display:inline-flex;align-items:center;gap:5px;cursor:pointer;">
-                <input type="checkbox" id="loanSyncBalChk" ${ym === CV.localYm() ? "checked" : ""} /> 同時更新房／信貸剩餘本金餘額
-              </label>
-              <button id="ieApplyLoanBtn" type="button" class="mini-btn" style="background:var(--primary);color:#fff;border:none;padding:6px 11px;font-weight:700;">⚡ 一鍵帶入 ${CV.esc(ym)} 本金＆利息</button>
-            </div>
-          </div>` : ""}
-
-        <div class="card">
-          <div class="sec-title">
-            <span>➕ 記一筆 ${CV.esc(ym)} 收入／支出</span>
-            <div style="display:flex;gap:5px;">
-              <button type="button" class="pill sub ${ieMode === "expense" ? "active" : ""}" data-iemode="expense">💸 記支出</button>
-              <button type="button" class="pill sub ${ieMode === "income" ? "active" : ""}" data-iemode="income">💰 記收入</button>
-            </div>
-          </div>
-          <div class="form-2">
-            <div>
-              <label class="lbl">${ieMode === "expense" ? "支出分類" : "收入分類"}</label>
-              <select id="ieCatSel" class="sel">
-                ${(ieMode === "expense" ? EXP_CATS : INC_CATS).map(c => `<option value="${c.key}">${c.label}</option>`).join("")}
-              </select>
-            </div>
-            <div><label class="lbl">日期</label><input id="ieDateInp" class="inp" type="date" value="${ym === CV.localYm() ? CV.localToday() : `${ym}-15`}" /></div>
-          </div>
-          <div class="fx-bar">
-            <span style="font-weight:700;">幣別</span>
-            <select id="ieCcySel">
-              <option value="TWD">🇹🇼 TWD 台幣</option>
-              <option value="USD">🇺🇸 USD 美金</option>
-              <option value="AUD">🇦🇺 AUD 澳幣</option>
-            </select>
-            <span id="ieFxWrap" style="display:none;align-items:center;gap:5px;flex-wrap:wrap;">
-              <span>即期買入匯率</span>
-              <input id="ieFxInp" type="number" step="0.001" style="width:76px;" value="${fxRate("USD")}" />
-              <span id="ieTwdPrev" style="font-weight:800;color:var(--primary);"></span>
-            </span>
-          </div>
-          <div class="form-2">
-            <div><label class="lbl" id="ieAmtLbl">金額 (TWD) *</label><input id="ieAmtInp" class="inp" type="number" step="any" inputmode="decimal" placeholder="例：15000" /></div>
-            <div><label class="lbl">備註說明</label><input id="ieNoteInp" class="inp" type="text" placeholder="例：RSU 24股、日本機票、王道定存息" /></div>
-          </div>
-          <button id="ieSaveBtn" type="button" class="primary-btn">✅ 記帳並即時更新 ${CV.esc(ym)} 月損益表</button>
-        </div>
-
-        <div class="card" style="padding:11px 13px;">
-          <button type="button" class="fold-hdr-btn" data-pnl-fold="ieCatList">
-            <span style="font-size:13.5px;font-weight:800;">📋 ${CV.esc(ym)} 各分類收支明細</span>
-            <span style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
-              <span class="small-muted" style="font-size:11.5px;">${foldPref.ieCatList ? "收合" : "展開"}</span>
-              <span style="color:var(--muted);font-size:12px;">${foldPref.ieCatList ? "▴" : "▾"}</span>
-            </span>
-          </button>
-          ${foldPref.ieCatList ? `
-            <div style="margin-top:9px;padding-top:9px;border-top:1px solid var(--border);">
-              ${snap ? `<div style="display:flex;justify-content:flex-end;margin-bottom:6px;"><button type="button" class="mini-btn" data-snap-edit="${snap.id}">✏️ 批次調整本月欄位</button></div>` : ""}
-              <div style="font-size:12px;font-weight:800;color:var(--emerald);margin-bottom:4px;">💰 收入細項（合計 NT$${CV.fmt(salTot + intTot)}）</div>
-              ${INC_CATS.filter(c => Number(d.inc[c.key]) > 0).map(c => `
-                <div class="tl-row"><span>${c.label}</span><b class="w-amt" style="color:var(--emerald);">+NT$ ${CV.fmt(d.inc[c.key])}</b></div>
-              `).join("") || `<div class="small-muted" style="margin-bottom:6px;">尚無收入紀錄。</div>`}
-              <div style="font-size:12px;font-weight:800;color:var(--rose);margin:10px 0 4px;">💸 支出細項（合計 NT$${CV.fmt(expTot)}）</div>
-              ${EXP_CATS.filter(c => Number(d.exp[c.key]) > 0).map(c => `
-                <div class="tl-row"><span>${c.label}</span><b class="w-amt" style="color:var(--rose);">-NT$ ${CV.fmt(d.exp[c.key])}</b></div>
-              `).join("") || `<div class="small-muted">尚無支出紀錄。</div>`}
-            </div>` : ""}
-        </div>
-
-        ${monthLogs.length ? (() => {
-          const ieQ = ieLogSearchQ.trim().toLowerCase();
-          const filtIeLogs = monthLogs.filter(tx => {
-            if (ieLogTypeFilter !== "all" && tx.tx_type !== ieLogTypeFilter) return false;
-            if (ieQ && !`${tx.name || ""} ${tx.tx_date || ""} ${tx.note || ""} ${tx.amount || ""}`.toLowerCase().includes(ieQ)) return false;
-            return true;
-          });
-          return `
-          <div class="card" style="padding:11px 13px;">
-            <button type="button" class="fold-hdr-btn" data-pnl-fold="ieLogList">
-              <span style="font-size:13.5px;font-weight:800;">🧾 ${CV.esc(ym)} 逐筆記帳紀錄（${filtIeLogs.length} / ${monthLogs.length} 筆）</span>
-              <span style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
-                <span class="small-muted" style="font-size:11.5px;">${foldPref.ieLogList ? "收合" : "展開"}</span>
-                <span style="color:var(--muted);font-size:12px;">${foldPref.ieLogList ? "▴" : "▾"}</span>
-              </span>
-            </button>
-            ${foldPref.ieLogList ? `
-              <div style="margin-top:9px;padding-top:9px;border-top:1px solid var(--border);">
-                <div style="display:flex;gap:5px;margin-bottom:6px;align-items:center;flex-wrap:wrap;">
-                  <button type="button" class="pill sub ${ieLogTypeFilter === "all" ? "active" : ""}" data-ielogf="all">全部 (${monthLogs.length})</button>
-                  <button type="button" class="pill sub ${ieLogTypeFilter === "expense" ? "active" : ""}" data-ielogf="expense">💸 支出</button>
-                  <button type="button" class="pill sub ${ieLogTypeFilter === "income" ? "active" : ""}" data-ielogf="income">💰 收入</button>
-                  <input id="ieLogSearchInp" class="inp" type="search" value="${CV.esc(ieLogSearchQ)}" placeholder="🔍 搜尋..." style="flex:1;min-width:110px;padding:5px 8px;font-size:12px;" />
-                </div>
-                ${filtIeLogs.length ? filtIeLogs.map(tx => `
-                  <div class="pos-row">
-                    <div style="min-width:0;flex:1;">
-                      <div style="font-weight:700;font-size:13px;">${CV.esc(tx.name)}</div>
-                      <div class="small-muted">${CV.esc(tx.tx_date)}${tx.note ? "・" + CV.esc(tx.note) : ""}</div>
-                    </div>
-                    <b style="color:${tx.tx_type === "income" ? "var(--emerald)" : "var(--rose)"};white-space:nowrap;">${tx.tx_type === "income" ? "+" : "-"}NT$ ${CV.fmt(tx.amount)}</b>
-                    <div style="display:flex;align-items:center;gap:2px;flex-shrink:0;">
-                      <button type="button" class="del-btn" data-ie-clone="${tx.id}" title="一鍵複製到表單">📋</button>
-                      <button type="button" class="del-btn" data-ie-del="${tx.id}" title="刪除">✕</button>
-                    </div>
-                  </div>`).join("") : `<div class="small-muted" style="text-align:center;padding:10px;">查無符合條件的紀錄。</div>`}
-              </div>` : ""}
-          </div>`;
-        })() : ""}`;
     } else {
       // Cashflow & Cross-Bucket Transfers (Point 6!)
       const cfQ = cfSearchQ.trim().toLowerCase();
@@ -8701,6 +9042,9 @@
           <div><label class="lbl">信貸本金（計入儲蓄）</label><input id="esExpLp" class="inp" type="number" value="${d.exp.loan_prin || 0}" /></div>
         </div>
       </details>
+      <label style="display:flex;align-items:center;gap:6px;font-size:11.5px;font-weight:700;margin:0 0 8px;cursor:pointer;">
+        <input id="esSyncBkChk" type="checkbox" checked /> 同步更新記帳簿（稅前薪資／RSU／福儲提撥／薪資預扣）
+      </label>
       <button id="esSaveBtn" type="button" class="primary-btn">💾 儲存並連鎖重算本月＆隔月損益</button>`;
 
     const esFxEl = document.getElementById("esFx");
@@ -8824,10 +9168,28 @@
       d.exp.loan_int = parseFloat(document.getElementById("esExpLi").value) || 0;
       d.exp.loan_prin = parseFloat(document.getElementById("esExpLp").value) || 0;
 
+      let bkSyncNote = "";
+      if (document.getElementById("esSyncBkChk") && document.getElementById("esSyncBkChk").checked) {
+        const sr = await syncPayrollItemsToBookkeeping(s.ym, {
+          salary: d.inc.salary,
+          pension_match: d.inc.pension_match,
+          rsu: d.inc.rsu,
+          withholding: d.exp.withholding
+        }, {
+          respectManual: true,
+          deleteIfZero: true,
+          syncPnl: false,
+          notePrefix: "[月損益同步]",
+          fxUsd: s.fx_usd,
+          rsuUsd: d.cf.rsu_usd
+        });
+        if (sr.upserted || sr.deleted) bkSyncNote = `（並同步 ${sr.upserted + sr.deleted} 筆至記帳簿）`;
+      }
+
       await recalcAllSnapshots(true, new Set([s.ym, nextYmOf(s.ym)]));
       wAddModal.classList.remove("open");
       CV.renderAll();
-      CV.toast(`已更新 ${s.ym} 並連鎖重算 ${nextYmOf(s.ym)} 損益 ✓`);
+      CV.toast(`已更新 ${s.ym} 並連鎖重算 ${nextYmOf(s.ym)} 損益${bkSyncNote} ✓`);
     });
     wAddModal.classList.add("open");
   }
@@ -9082,7 +9444,7 @@
 
         <div class="row-btns">
           <button type="button" id="wizCommitBtn" class="primary-btn" style="flex:1;">✅ 一鍵完成 ${ym} 結算並重算損益</button>
-          ${existSnap ? `<button type="button" id="wizAdvEditBtn" class="ghost-btn" style="flex:0 0 auto;font-size:12px;">✏️ 進階逐欄</button>` : ""}
+          <button type="button" id="wizAdvEditBtn" class="ghost-btn" style="flex:0 0 auto;font-size:12px;">${existSnap ? "✏️ 進階逐欄" : "✏️ 手動快照"}</button>
         </div>`;
 
       const rb = document.getElementById("wizRefreshBtn");
@@ -9120,7 +9482,10 @@
         }
       }));
       const adv = document.getElementById("wizAdvEditBtn");
-      if (adv && existSnap) adv.addEventListener("click", () => openEditSnapModal(existSnap));
+      if (adv) adv.addEventListener("click", () => {
+        if (existSnap) openEditSnapModal(existSnap);
+        else { wAddModal.classList.remove("open"); openSnapshotModal(); }
+      });
       document.getElementById("wizCommitBtn").addEventListener("click", async () => {
         // Persist any manual bond price adjustments entered inside the Month-End Closing Wizard!
         const lockBonds = Boolean(document.getElementById("wizLockBondChk") && document.getElementById("wizLockBondChk").checked);
@@ -9417,7 +9782,20 @@
     const totMktTwd = Math.round(totMktUsd * fx);
     const totGainTwd = totMktTwd - totCostTwd;
 
+      const curYm = CV.getUi().ym;
+      const curRsu = getRsuVestSummaryForMonth(curYm, "");
+      const syncBkRowHtml = curRsu
+        ? `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;background:rgba(16,185,129,.1);border:1px solid rgba(16,185,129,.35);border-radius:10px;padding:8px 10px;margin-bottom:8px;">
+            <div style="font-size:11.5px;min-width:0;">
+              <b style="color:var(--emerald);">🎁 ${CV.esc(curYm)} 偵測到 RSU 歸屬收入</b>
+              <div class="small-muted">${CV.esc(curRsu.label)} ≈ <b>NT$ ${CV.fmt(curRsu.twd)}</b></div>
+            </div>
+            <button type="button" id="wrSyncCurBkBtn" class="mini-btn" style="background:var(--emerald);color:#fff;border:none;padding:6px 10px;font-weight:700;flex-shrink:0;">📒 寫入記帳簿</button>
+          </div>`
+        : "";
+
     mount.innerHTML = `
+      ${syncBkRowHtml}
       <div class="kpi-strip" style="margin:6px 0 8px;">
         <div class="kpi-tile">
           <small>🎁 區間預估歸屬股數</small>
@@ -9494,6 +9872,27 @@
       </details>
     `;
 
+    const syncCurRsuBtn = document.getElementById("wrSyncCurBkBtn");
+    if (syncCurRsuBtn && curRsu) syncCurRsuBtn.addEventListener("click", async () => {
+      syncCurRsuBtn.disabled = true; syncCurRsuBtn.textContent = "同步中...";
+      try {
+        await syncPayrollItemsToBookkeeping(curYm, { rsu: curRsu.twd }, {
+          rsuDate: curRsu.vestDate,
+          respectManual: false,
+          deleteIfZero: false,
+          syncPnl: true,
+          notePrefix: "[RSU歸屬]",
+          rsuNote: `[RSU歸屬] ${curRsu.label}`,
+          rsuUsd: curRsu.costUsd
+        });
+        CV.renderAll();
+        CV.toast(`已將 ${curYm} RSU 歸屬收入（NT$${CV.fmt(curRsu.twd)}）同步至記帳簿與月損益 ✓`);
+        syncCurRsuBtn.textContent = "✓ 已寫入";
+      } catch (err) {
+        CV.toast(`⚠️ 同步失敗：${err && err.message ? err.message : err}`);
+        syncCurRsuBtn.disabled = false; syncCurRsuBtn.textContent = "📒 寫入記帳簿";
+      }
+    });
     mount.querySelectorAll("[data-wr-delgrant]").forEach(b => b.addEventListener("click", async () => {
       const g = W.transactions.find(x => x.id === b.dataset.wrDelgrant);
       if (!g || !confirm(`確定刪除 RSU 獎勵排程「${g.symbol}」？`)) return;
@@ -9840,7 +10239,7 @@
           const snapshots = stamp(p.monthly_snapshots);
           const bills = stamp(p.monthly_bills);
 
-          const ledgerTypes = new Set(["income", "expense", "transfer", "bk_recurring", "rsu_grant", "fire_plan", "etf_target", "policy_cov", "bill_tpl"]);
+          const ledgerTypes = new Set(["income", "expense", "transfer", "bk_recurring", "rsu_grant", "fire_plan", "etf_target", "policy_cov", "bill_tpl", "bk_payroll"]);
           const hasLedgerInJson = transactions.some(x => ledgerTypes.has(x.tx_type));
           const preservedLedger = hasLedgerInJson ? [] : W.transactions.filter(x => ledgerTypes.has(x.tx_type));
           W.accounts = accounts; W.positions = positions; W.transactions = transactions.concat(preservedLedger);
@@ -9857,8 +10256,8 @@
               const { error } = await sb.from("fin_transactions").delete().eq("owner_id", uid);
               if (error) throw error;
             } else {
-              // Preserve existing daily bookkeeping, RSU grant schedules & bill card templates!
-              const { error } = await sb.from("fin_transactions").delete().eq("owner_id", uid).not("tx_type", "in", "(income,expense,transfer,bk_recurring,rsu_grant,fire_plan,etf_target,policy_cov,bill_tpl)");
+              // Preserve existing daily bookkeeping, RSU grant schedules, bill templates & payroll sync config!
+              const { error } = await sb.from("fin_transactions").delete().eq("owner_id", uid).not("tx_type", "in", "(income,expense,transfer,bk_recurring,rsu_grant,fire_plan,etf_target,policy_cov,bill_tpl,bk_payroll)");
               if (error) throw error;
             }
             await batchUpsert("fin_accounts", accounts);
@@ -10022,6 +10421,7 @@
     { id: "study",     icon: "📖", name: "學習深造",   pnlKey: "living" },
     { id: "ins",       icon: "☂️", name: "保險",       pnlKey: "insurance" },
     { id: "tax",       icon: "🧾", name: "稅金",       pnlKey: "tax" },
+    { id: "withhold",  icon: "🏛️", name: "薪資預扣",   pnlKey: "withholding" },
     { id: "med",       icon: "💊", name: "醫療保健",   pnlKey: "living" },
     { id: "edu",       icon: "🎓", name: "教育",       pnlKey: "living" },
     { id: "travel",    icon: "✈️", name: "旅遊",       pnlKey: "travel" },
@@ -10592,10 +10992,18 @@
     recRunning = true;
     try {
       const today = CV.localToday();
-      const loanPosted = await syncLoanScheduleToBookkeeping(today.slice(0, 7), { onlyDueUpToToday: true, silent: true }).catch(() => 0);
+      const curYm = today.slice(0, 7);
+      const loanPosted = await syncLoanScheduleToBookkeeping(curYm, { onlyDueUpToToday: true, silent: true }).catch(() => 0);
+      const payrollPosted = await syncDuePayrollAndRsuToBookkeeping(curYm, { onlyDueUpToToday: true, silent: true }).catch(() => 0);
+      const autoExtra = loanPosted + payrollPosted;
       if (!rules.length) {
-        if (!silent) CV.toast(loanPosted > 0 ? `🏦 已自動補入本月到期房信貸 ${loanPosted} 筆 ✓` : "目前沒有到期固定收支或房信貸需補入");
-        return loanPosted;
+        if (!silent) {
+          const parts = [];
+          if (loanPosted > 0) parts.push(`房信貸 ${loanPosted} 筆`);
+          if (payrollPosted > 0) parts.push(`薪資／福儲／預扣／RSU ${payrollPosted} 筆`);
+          CV.toast(parts.length ? `⚡ 已自動補入本月到期 ${parts.join("、")} ✓` : "目前沒有到期固定收支、薪資或房信貸需補入");
+        }
+        return autoExtra;
       }
       const existingDedup = new Set(W.transactions.map(x => x.dedup_key).filter(Boolean));
       const newRows = [];
@@ -10678,8 +11086,13 @@
       }
 
       if (!newRows.length) {
-        if (!silent) CV.toast(loanPosted > 0 ? `🏦 已自動補入本月到期房信貸 ${loanPosted} 筆 ✓` : "✅ 所有到期固定收支與房信貸皆已入帳，無需補帳");
-        return loanPosted;
+        if (!silent) {
+          const parts = [];
+          if (loanPosted > 0) parts.push(`房信貸 ${loanPosted} 筆`);
+          if (payrollPosted > 0) parts.push(`薪資／福儲／預扣／RSU ${payrollPosted} 筆`);
+          CV.toast(parts.length ? `⚡ 已自動補入本月到期 ${parts.join("、")} ✓` : "✅ 所有到期固定收支、薪資與房信貸皆已入帳，無需補帳");
+        }
+        return autoExtra;
       }
 
       if (CV.isCloud()) {
@@ -11943,6 +12356,7 @@
     wAddModal.classList.add("open");
   }
 
+  let lastSyncedGlobalYm = "";
   function renderBookkeeping() {
     const mount = document.getElementById("bookkeepingMount");
     if (!mount) return;
@@ -11950,6 +12364,15 @@
     const today = CV.localToday();
     if (!bkState.date) bkState.date = today;
     if (!bkState.calDate) bkState.calDate = today;
+    if (ym && ym !== lastSyncedGlobalYm) {
+      lastSyncedGlobalYm = ym;
+      bkState.calYm = ym;
+      bkState.viewYm = ym;
+      bkState.viewYear = ym.slice(0, 4);
+      if (!String(bkState.calDate || "").startsWith(ym)) {
+        bkState.calDate = today.startsWith(ym) ? today : `${ym}-01`;
+      }
+    }
     if (!bkState.calYm) bkState.calYm = (bkState.calDate || today).slice(0, 7);
     if (!bkState.viewYm) bkState.viewYm = ym;
     if (!bkState.viewYear) bkState.viewYear = bkState.viewYm.slice(0, 4);
@@ -12031,7 +12454,7 @@
           ? "bk-cal-day today-pill"
           : `bk-cal-day${st && st.exp > 0 ? " has-exp" : (st && st.inc > 0 ? " has-inc" : "")}`;
         const dotsHtml = st && st.cnt > 0
-          ? `<div class="bk-cal-dots">${st.exp > 0 ? `<span class="bk-cal-dot" style="background:var(--emerald);"></span>` : ""}${st.inc > 0 ? `<span class="bk-cal-dot" style="background:var(--rose);"></span>` : ""}${st.tr > 0 && !st.exp && !st.inc ? `<span class="bk-cal-dot" style="background:var(--primary);"></span>` : ""}</div>`
+          ? `<div class="bk-cal-dots">${st.inc > 0 ? `<span class="bk-cal-dot" style="background:var(--emerald);"></span>` : ""}${st.exp > 0 ? `<span class="bk-cal-dot" style="background:var(--rose);"></span>` : ""}${st.tr > 0 && !st.exp && !st.inc ? `<span class="bk-cal-dot" style="background:var(--primary);"></span>` : ""}</div>`
           : `<div class="bk-cal-dots"></div>`;
         const amtLbl = st ? (st.exp > 0 ? fmtCalAmt(st.exp) : (st.inc > 0 ? `+${fmtCalAmt(st.inc)}` : "")) : "";
 
@@ -12062,6 +12485,11 @@
               ${(bkState.calYm !== today.slice(0, 7) || bkState.calDate !== today) ? `<button type="button" id="bkCalTodayBtn" class="mini-btn" style="color:#D97706;font-size:11px;padding:2px 8px;">回今天</button>` : ""}
             </div>
             <button type="button" id="bkCalNextBtn" class="bk-cal-nav-btn" aria-label="下個月">›</button>
+          </div>
+          <div style="display:flex;justify-content:center;gap:12px;font-size:10.5px;color:var(--muted);margin:-2px 0 6px;">
+            <span style="display:inline-flex;align-items:center;gap:4px;"><span style="width:6px;height:6px;border-radius:50%;background:var(--emerald);display:inline-block;"></span>收入</span>
+            <span style="display:inline-flex;align-items:center;gap:4px;"><span style="width:6px;height:6px;border-radius:50%;background:var(--rose);display:inline-block;"></span>支出</span>
+            <span style="display:inline-flex;align-items:center;gap:4px;"><span style="width:6px;height:6px;border-radius:50%;background:var(--primary);display:inline-block;"></span>轉帳</span>
           </div>
           <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:6px;padding:0 2px 9px;font-size:11.5px;text-align:center;">
             <div style="background:var(--surface-soft);border-radius:10px;padding:5px 4px;"><div class="small-muted" style="font-size:10px;">${cm}月支出</div><b style="color:var(--rose);">NT$ ${CV.fmt(moExpTot)}</b></div>
@@ -12796,9 +13224,10 @@
             <div class="roi-box"><small>進行中分期</small><b>${instActiveCnt} 筆</b><small>未繳餘額 ${fmtWan(instRemainTotal)}</small></div>
             <div class="roi-box"><small>啟用規則</small><b style="color:var(--primary);">${activeRecCnt} / ${recRules.length}</b><small>雲端跨裝置同步</small></div>
           </div>
-          <div class="row-btns" style="gap:6px;">
-            <button type="button" id="recRunNowBtn" class="ghost-btn" style="flex:1;padding:8px 8px;font-size:12px;">⚡ 補入到期排程</button>
-            <button type="button" id="recSyncLoansBtn" class="ghost-btn" style="flex:1;padding:8px 8px;font-size:12px;color:var(--primary);">🏦 預填本月房信貸</button>
+          <div class="row-btns" style="gap:6px;flex-wrap:wrap;">
+            <button type="button" id="recRunNowBtn" class="ghost-btn" style="flex:1;min-width:110px;padding:8px 8px;font-size:12px;">⚡ 補入到期排程</button>
+            <button type="button" id="recSyncLoansBtn" class="ghost-btn" style="flex:1;min-width:110px;padding:8px 8px;font-size:12px;color:var(--primary);">🏦 預填本月房信貸</button>
+            <button type="button" id="recSyncPayrollBtn" class="ghost-btn" style="flex:1;min-width:130px;padding:8px 8px;font-size:12px;color:var(--emerald);border-color:var(--emerald);">💼 薪資＆RSU 同步</button>
           </div>
         </div>
         <div class="card" style="padding:11px 13px;">
@@ -12848,36 +13277,45 @@
 
     // ---- Calendar Sub-tab Events ----
     if (bkState.sub === "calendar") {
+      const syncBkYmToGlobal = (newYm) => {
+        lastSyncedGlobalYm = newYm;
+        bkState.calYm = newYm;
+        bkState.viewYm = newYm;
+        bkState.viewYear = newYm.slice(0, 4);
+        if (CV.setYm) CV.setYm(newYm, true);
+      };
       const cPrev = document.getElementById("bkCalPrevBtn");
       if (cPrev) cPrev.addEventListener("click", () => {
-        bkState.calYm = shiftYmStr(bkState.calYm, -1);
-        bkState.calDate = `${bkState.calYm}-01`;
+        const nYm = shiftYmStr(bkState.calYm, -1);
+        bkState.calDate = `${nYm}-01`;
+        syncBkYmToGlobal(nYm);
         renderBookkeeping();
       });
       const cNext = document.getElementById("bkCalNextBtn");
       if (cNext) cNext.addEventListener("click", () => {
-        bkState.calYm = shiftYmStr(bkState.calYm, 1);
-        bkState.calDate = `${bkState.calYm}-01`;
+        const nYm = shiftYmStr(bkState.calYm, 1);
+        bkState.calDate = `${nYm}-01`;
+        syncBkYmToGlobal(nYm);
         renderBookkeeping();
       });
       const cYmInp = document.getElementById("bkCalYmInp");
       if (cYmInp) cYmInp.addEventListener("change", e => {
         if (e.target.value) {
-          bkState.calYm = e.target.value;
-          bkState.calDate = `${bkState.calYm}-01`;
+          bkState.calDate = `${e.target.value}-01`;
+          syncBkYmToGlobal(e.target.value);
           renderBookkeeping();
         }
       });
       const cToday = document.getElementById("bkCalTodayBtn");
       if (cToday) cToday.addEventListener("click", () => {
         bkState.calDate = today;
-        bkState.calYm = today.slice(0, 7);
+        syncBkYmToGlobal(today.slice(0, 7));
         renderBookkeeping();
       });
       mount.querySelectorAll("[data-bk-calday]").forEach(b => b.addEventListener("click", () => {
         const d = b.dataset.bkCalday;
         bkState.calDate = d;
-        bkState.calYm = d.slice(0, 7);
+        syncBkYmToGlobal(d.slice(0, 7));
         renderBookkeeping();
       }));
       const cAdd = document.getElementById("bkCalAddBtn");
@@ -13245,12 +13683,21 @@
       mount.querySelectorAll("[data-bk-scope]").forEach(b => b.addEventListener("click", () => {
         bkState.viewScope = b.dataset.bkScope; bkState.showLimit = 60; renderBookkeeping();
       }));
+      const syncHistYm = (newYm) => {
+        lastSyncedGlobalYm = newYm;
+        bkState.viewYm = newYm;
+        bkState.calYm = newYm;
+        bkState.viewYear = newYm.slice(0, 4);
+        bkState.showLimit = 60;
+        if (CV.setYm) CV.setYm(newYm, true);
+        renderBookkeeping();
+      };
       const prevYmBtn = document.getElementById("bkPrevYmBtn");
-      if (prevYmBtn) prevYmBtn.addEventListener("click", () => { bkState.viewYm = shiftYmStr(bkState.viewYm, -1); bkState.showLimit = 60; renderBookkeeping(); });
+      if (prevYmBtn) prevYmBtn.addEventListener("click", () => syncHistYm(shiftYmStr(bkState.viewYm, -1)));
       const nextYmBtn = document.getElementById("bkNextYmBtn");
-      if (nextYmBtn) nextYmBtn.addEventListener("click", () => { bkState.viewYm = shiftYmStr(bkState.viewYm, 1); bkState.showLimit = 60; renderBookkeeping(); });
+      if (nextYmBtn) nextYmBtn.addEventListener("click", () => syncHistYm(shiftYmStr(bkState.viewYm, 1)));
       const viewYmInp = document.getElementById("bkViewYmInp");
-      if (viewYmInp) viewYmInp.addEventListener("change", e => { if (e.target.value) { bkState.viewYm = e.target.value; bkState.showLimit = 60; renderBookkeeping(); } });
+      if (viewYmInp) viewYmInp.addEventListener("change", e => { if (e.target.value) syncHistYm(e.target.value); });
       const viewYrSel = document.getElementById("bkViewYrSel");
       if (viewYrSel) viewYrSel.addEventListener("change", e => { bkState.viewYear = e.target.value; bkState.showLimit = 60; renderBookkeeping(); });
 
@@ -13322,6 +13769,8 @@
       if (runRec) runRec.addEventListener("click", () => runDueRecurringRules(false));
       const syncLoansBtn = document.getElementById("recSyncLoansBtn");
       if (syncLoansBtn) syncLoansBtn.addEventListener("click", () => syncLoanScheduleToBookkeeping(CV.getUi().ym, { onlyDueUpToToday: false, silent: false }));
+      const syncPayrollBtn = document.getElementById("recSyncPayrollBtn");
+      if (syncPayrollBtn) syncPayrollBtn.addEventListener("click", openPayrollSyncModal);
       mount.querySelectorAll("[data-rec-toggle]").forEach(chk => chk.addEventListener("change", async () => {
         const rule = W.transactions.find(x => x.id === chk.dataset.recToggle);
         if (!rule) return;
@@ -13590,6 +14039,44 @@
       bkState.calcOpen = true;
       renderBookkeeping();
       try { window.scrollTo({ top: 0, behavior: "smooth" }); } catch {}
+    },
+    focusCardQuickAdd: (cardId) => {
+      bkState.sub = "entry";
+      bkState.mode = "expense";
+      bkState.date = CV.localToday();
+      bkState.calcOpen = true;
+      bkState.syncCardCap = true;
+      if (cardId) {
+        bkState.cardId = cardId;
+        const allAccts = getAllBkAccounts();
+        const hitAcct = allAccts.find(a => a.cardId === cardId);
+        if (hitAcct) bkState.acctKey = hitAcct.id;
+      }
+      CV.switchTab("bookkeeping");
+      renderBookkeeping();
+      try { window.scrollTo({ top: 0, behavior: "smooth" }); } catch {}
+    },
+    resolveCardDatesForYm: (card, targetYm) => {
+      if (!card || !targetYm) return null;
+      const meta = CV.getMeta ? CV.getMeta(card) : {};
+      const { list: activeTpls } = getBillTemplates({ includeInactive: false });
+      const cBank = String(card.bank || "").trim().toLowerCase();
+      const cName = String(card.name || "").trim().toLowerCase();
+      const matchedTpl = activeTpls.find(t => {
+        const tb = String(t.bank || "").trim().toLowerCase();
+        const tc = String(t.card_name || "").trim().toLowerCase();
+        return (tb && cBank && (tb === cBank || cBank.includes(tb) || tb.includes(cBank))) &&
+               (tc && cName && (tc === cName || cName.includes(tc) || tc.includes(cName)));
+      });
+      if (matchedTpl) {
+        const { stmt, due } = resolveBillTplDatesForYm(matchedTpl, targetYm);
+        return { sDate: stmt.date, dDate: due.date, stmtShifted: stmt.shifted, dueShifted: due.shifted, fromTpl: true };
+      }
+      const sDay = Math.max(1, Math.min(31, Number(card.statement_day) || 15));
+      const dDay = meta.due_day ? Math.max(1, Math.min(31, Number(meta.due_day))) : (((sDay + 14) % 28) + 1);
+      const stmt = calcBillRuleDate(targetYm, sDay, "prev_biz", 0);
+      const due = calcBillRuleDate(targetYm, dDay, "next_biz", 0);
+      return { sDate: stmt.date, dDate: due.date, stmtShifted: stmt.shifted, dueShifted: due.shifted, fromTpl: false };
     },
     clearMemory: () => {
       W = emptyWealth();
