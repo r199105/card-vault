@@ -3970,7 +3970,7 @@
       </div>
       <div class="seg-tabs">
         <button type="button" class="seg-btn ${assetsSub === "positions" ? "active" : ""}" data-asub="positions">📈 持股期貨</button>
-        <button type="button" class="seg-btn ${assetsSub === "accounts" ? "active" : ""}" data-asub="accounts">🏦 現金房貸</button>
+        <button type="button" class="seg-btn ${assetsSub === "accounts" ? "active" : ""}" data-asub="accounts">🏦 現金負債</button>
         <button type="button" class="seg-btn ${assetsSub === "tx" ? "active" : ""}" data-asub="tx">📜 交易配息</button>
       </div>
       ${bodyHtml}
@@ -4100,7 +4100,7 @@
       const m = a.meta || {};
       const matDate = m.maturity_date || CV.localToday();
       const expInt = Number(m.expected_interest) || 0;
-      if (!confirm(`確定結清「${a.name}」並移至已到期紀錄？\n（將從現金房貸移除，並把交易配息標記到期日 ${matDate}、利息 ${a.currency} ${expInt}）`)) return;
+      if (!confirm(`確定結清「${a.name}」並移至已到期紀錄？\n（將從現金負債移除，並把交易配息標記到期日 ${matDate}、利息 ${a.currency} ${expInt}）`)) return;
       const matchTx = findMatchingCdTxForAccount(a);
       if (matchTx) {
         const divVal = Number(matchTx.dividend) > 0 ? Number(matchTx.dividend) : expInt;
@@ -8016,7 +8016,7 @@
         const matchAcct = findMatchingCdAccountForTx(row);
         if (matchAcct) {
           await deleteRow("fin_accounts", "accounts", matchAcct.id);
-          cdRemovedMsg = "，並已自動從「現金房貸」移除該筆定存";
+          cdRemovedMsg = "，並已自動從「現金負債」移除該筆定存";
         }
       }
 
@@ -10515,7 +10515,7 @@
   }
 
   // Safe arithmetic calculator parser (supports +, -, *, /, decimals, parentheses, full-width input — ZERO eval()!)
-  function evalCalcExpr(raw) {
+  function evalCalcExpr(raw, maxDecimals = 2) {
     const cleaned = String(raw || "")
       .replace(/[０-９]/g, ch => String.fromCharCode(ch.charCodeAt(0) - 0xFEE0))
       .replace(/．/g, ".")
@@ -10562,8 +10562,274 @@
       return Number.isFinite(n) ? n : NaN;
     }
     const res = parseExpr();
-    return Number.isFinite(res) ? Math.round(res * 100) / 100 : NaN;
+    if (!Number.isFinite(res)) return NaN;
+    const pow = Math.pow(10, Math.max(0, Math.min(8, Number(maxDecimals) || 0)));
+    return Math.round(res * pow) / pow;
   }
+
+  // ---- Universal Floating Calculator for ALL Numeric / Amount Inputs (Alongside Mobile Keyboard) ----
+  let gCalcTarget = null;
+  let gCalcExpr = "";
+  let gCalcDecimals = 2;
+  let gCalcFabEl = null;
+  let gCalcBgEl = null;
+  let gCalcHideTimer = null;
+
+  function isCalcEligibleInput(el) {
+    if (!el || el.tagName !== "INPUT" || el.disabled || el.readOnly) return false;
+    if (el.id === "bkAmtInp") return false; // Entry form already has its own dedicated inline calculator
+    if (el.closest && el.closest("#globalCalcSheet")) return false;
+    const isNum = el.type === "number" || el.dataset.calc === "1";
+    if (!isNum) return false;
+    // Skip day-of-month / small integer pickers (e.g. 1-28, 1-31)
+    const maxVal = el.max !== "" ? Number(el.max) : NaN;
+    if (Number.isFinite(maxVal) && maxVal > 0 && maxVal <= 31) return false;
+    return true;
+  }
+
+  function detectInputDecimals(el) {
+    if (!el) return 2;
+    const step = String(el.getAttribute("step") || "").trim().toLowerCase();
+    if (step === "1") return 0;
+    if (step === "any") return 4;
+    if (step.includes(".")) {
+      const dec = step.split(".")[1].length;
+      return Math.max(2, Math.min(6, dec));
+    }
+    return 2;
+  }
+
+  function detectInputLabel(el) {
+    if (!el) return "數值計算";
+    const wrap = el.closest ? el.closest("div") : null;
+    if (wrap) {
+      const lbl = wrap.querySelector("label.lbl");
+      if (lbl) {
+        const txt = String(lbl.textContent || "").replace(/🧮.*$/, "").replace(/計算機/g, "").replace(/\*/g, "").trim();
+        if (txt) return txt.slice(0, 26);
+      }
+    }
+    return String(el.placeholder || "數值計算").slice(0, 26);
+  }
+
+  function formatCalcNum(val, decimals) {
+    if (!Number.isFinite(val)) return "";
+    const pow = Math.pow(10, Math.max(0, Math.min(6, decimals)));
+    const rounded = Math.round(val * pow) / pow;
+    return String(Object.is(rounded, -0) ? 0 : rounded);
+  }
+
+  function syncGlobalCalcFabPos() {
+    if (!gCalcFabEl || !gCalcFabEl.classList.contains("open")) return;
+    const vv = window.visualViewport;
+    if (vv) {
+      const kbHeight = Math.max(0, window.innerHeight - (vv.height + vv.offsetTop));
+      gCalcFabEl.style.bottom = kbHeight > 60
+        ? `${Math.round(kbHeight + 12)}px`
+        : "calc(74px + env(safe-area-inset-bottom, 0px))";
+    }
+  }
+
+  function renderGlobalCalcDisplay() {
+    const exprEl = document.getElementById("gCalcExprDisp");
+    const prevEl = document.getElementById("gCalcPrevDisp");
+    if (!exprEl || !prevEl) return;
+    const shown = gCalcExpr || "0";
+    exprEl.textContent = shown
+      .replace(/\*/g, " × ")
+      .replace(/\//g, " ÷ ")
+      .replace(/\+/g, " + ")
+      .replace(/(?!^)-/g, " − ");
+    const hasOp = /[+\-*/]/.test(gCalcExpr.replace(/^-/, ""));
+    const val = evalCalcExpr(gCalcExpr, gCalcDecimals);
+    if (hasOp && Number.isFinite(val)) {
+      prevEl.textContent = `= ${CV.fmt(val)}`;
+    } else if (gCalcExpr && !Number.isFinite(val)) {
+      prevEl.textContent = "請完成算式";
+    } else {
+      prevEl.textContent = "";
+    }
+  }
+
+  function closeGlobalCalc(refocusKeyboard) {
+    if (gCalcBgEl) gCalcBgEl.classList.remove("open");
+    if (refocusKeyboard && gCalcTarget && document.body.contains(gCalcTarget)) {
+      setTimeout(() => {
+        try { gCalcTarget.focus(); } catch {}
+      }, 30);
+    }
+  }
+
+  function applyGlobalCalcResult() {
+    if (!gCalcTarget || !document.body.contains(gCalcTarget)) {
+      closeGlobalCalc(false);
+      return;
+    }
+    const raw = gCalcExpr.trim();
+    const val = raw ? evalCalcExpr(raw, gCalcDecimals) : 0;
+    if (!Number.isFinite(val)) {
+      CV.toast("算式尚未完成，請檢查輸入");
+      return;
+    }
+    const minAttr = gCalcTarget.getAttribute("min");
+    const minVal = minAttr !== null && minAttr !== "" ? Number(minAttr) : NaN;
+    const finalVal = (Number.isFinite(minVal) && val < minVal) ? minVal : val;
+    gCalcTarget.value = formatCalcNum(finalVal, gCalcDecimals);
+    gCalcTarget.dispatchEvent(new Event("input", { bubbles: true }));
+    gCalcTarget.dispatchEvent(new Event("change", { bubbles: true }));
+    closeGlobalCalc(false);
+    if (gCalcFabEl) gCalcFabEl.classList.remove("open");
+    // Brief highlight feedback on updated input
+    try {
+      const prevOutline = gCalcTarget.style.boxShadow;
+      gCalcTarget.style.boxShadow = "0 0 0 2.5px var(--emerald)";
+      setTimeout(() => { if (gCalcTarget) gCalcTarget.style.boxShadow = prevOutline; }, 650);
+    } catch {}
+  }
+
+  function handleGlobalCalcKey(k) {
+    if (k === "C") {
+      gCalcExpr = "";
+    } else if (k === "BS") {
+      gCalcExpr = gCalcExpr.slice(0, -1);
+    } else if (k === "=") {
+      const v = evalCalcExpr(gCalcExpr, gCalcDecimals);
+      if (Number.isFinite(v)) gCalcExpr = formatCalcNum(v, gCalcDecimals);
+    } else if (k === "OK") {
+      applyGlobalCalcResult();
+      return;
+    } else if (["+", "-", "*", "/"].includes(k)) {
+      if (!gCalcExpr) {
+        if (k === "-") gCalcExpr = "-";
+      } else if (/[+\-*/]$/.test(gCalcExpr)) {
+        gCalcExpr = gCalcExpr.slice(0, -1) + k;
+      } else {
+        gCalcExpr += k;
+      }
+    } else if (k === ".") {
+      const lastSeg = gCalcExpr.split(/[+\-*/]/).pop() || "";
+      if (!lastSeg.includes(".")) gCalcExpr += lastSeg ? "." : "0.";
+    } else {
+      if (gCalcExpr === "0" && k !== "00") gCalcExpr = k;
+      else if (gCalcExpr === "0" && k === "00") gCalcExpr = "0";
+      else gCalcExpr += k;
+    }
+    renderGlobalCalcDisplay();
+  }
+
+  function openGlobalCalcForInput(targetEl, customTitle) {
+    if (!targetEl) return;
+    ensureGlobalCalcDom();
+    gCalcTarget = targetEl;
+    gCalcDecimals = detectInputDecimals(targetEl);
+    const curRaw = String(targetEl.value || "").trim();
+    gCalcExpr = (curRaw === "0" || curRaw === "0.00") ? "" : curRaw;
+    const titleEl = document.getElementById("gCalcTitle");
+    if (titleEl) titleEl.textContent = `🧮 計算機・${customTitle || detectInputLabel(targetEl)}`;
+    try { targetEl.blur(); } catch {}
+    if (gCalcFabEl) gCalcFabEl.classList.remove("open");
+    renderGlobalCalcDisplay();
+    gCalcBgEl.classList.add("open");
+  }
+
+  function ensureGlobalCalcDom() {
+    if (gCalcFabEl && gCalcBgEl) return;
+    gCalcFabEl = document.createElement("button");
+    gCalcFabEl.id = "globalCalcFab";
+    gCalcFabEl.type = "button";
+    gCalcFabEl.className = "gcalc-fab";
+    gCalcFabEl.textContent = "🧮 計算機";
+    gCalcFabEl.addEventListener("pointerdown", e => {
+      e.preventDefault();
+      if (gCalcHideTimer) { clearTimeout(gCalcHideTimer); gCalcHideTimer = null; }
+      if (gCalcTarget) openGlobalCalcForInput(gCalcTarget);
+    });
+    document.body.appendChild(gCalcFabEl);
+
+    gCalcBgEl = document.createElement("div");
+    gCalcBgEl.id = "globalCalcSheet";
+    gCalcBgEl.className = "gcalc-bg";
+    gCalcBgEl.innerHTML = `
+      <div class="gcalc-sheet" role="dialog" aria-modal="true" aria-label="金額計算機">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:8px;">
+          <span id="gCalcTitle" style="font-size:13.5px;font-weight:900;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">🧮 計算機</span>
+          <div style="display:flex;align-items:center;gap:5px;flex-shrink:0;">
+            <button type="button" id="gCalcUseKbBtn" class="mini-btn" style="padding:4px 8px;font-size:11px;">⌨️ 手機鍵盤</button>
+            <button type="button" id="gCalcCloseBtn" class="icon-btn" style="width:28px;height:28px;font-size:13px;">✕</button>
+          </div>
+        </div>
+        <div class="gcalc-disp">
+          <div id="gCalcExprDisp" class="gcalc-expr">0</div>
+          <div id="gCalcPrevDisp" class="gcalc-prev"></div>
+        </div>
+        <div class="gcalc-grid">
+          <button type="button" class="gcalc-key fn" data-gck="C">C</button>
+          <button type="button" class="gcalc-key fn" data-gck="BS">⌫</button>
+          <button type="button" class="gcalc-key op" data-gck="/">÷</button>
+          <button type="button" class="gcalc-key op" data-gck="*">×</button>
+          <button type="button" class="gcalc-key" data-gck="7">7</button>
+          <button type="button" class="gcalc-key" data-gck="8">8</button>
+          <button type="button" class="gcalc-key" data-gck="9">9</button>
+          <button type="button" class="gcalc-key op" data-gck="-">−</button>
+          <button type="button" class="gcalc-key" data-gck="4">4</button>
+          <button type="button" class="gcalc-key" data-gck="5">5</button>
+          <button type="button" class="gcalc-key" data-gck="6">6</button>
+          <button type="button" class="gcalc-key op" data-gck="+">+</button>
+          <button type="button" class="gcalc-key" data-gck="1">1</button>
+          <button type="button" class="gcalc-key" data-gck="2">2</button>
+          <button type="button" class="gcalc-key" data-gck="3">3</button>
+          <button type="button" class="gcalc-key op" data-gck="=">=</button>
+          <button type="button" class="gcalc-key" data-gck="0">0</button>
+          <button type="button" class="gcalc-key" data-gck="00">00</button>
+          <button type="button" class="gcalc-key" data-gck=".">.</button>
+          <button type="button" class="gcalc-key ok" data-gck="OK">✅ 套用</button>
+        </div>
+      </div>
+    `;
+    document.body.appendChild(gCalcBgEl);
+
+    gCalcBgEl.addEventListener("click", e => { if (e.target === gCalcBgEl) closeGlobalCalc(false); });
+    document.getElementById("gCalcCloseBtn").addEventListener("click", () => closeGlobalCalc(false));
+    document.getElementById("gCalcUseKbBtn").addEventListener("click", () => closeGlobalCalc(true));
+    gCalcBgEl.querySelectorAll("[data-gck]").forEach(btn => {
+      btn.addEventListener("click", () => handleGlobalCalcKey(btn.dataset.gck));
+    });
+  }
+
+  function initGlobalAmountCalculator() {
+    ensureGlobalCalcDom();
+    document.addEventListener("focusin", e => {
+      const el = e.target;
+      if (isCalcEligibleInput(el)) {
+        if (gCalcHideTimer) { clearTimeout(gCalcHideTimer); gCalcHideTimer = null; }
+        gCalcTarget = el;
+        gCalcFabEl.classList.add("open");
+        syncGlobalCalcFabPos();
+      } else if (!el || !el.closest || !el.closest("#globalCalcSheet")) {
+        if (gCalcFabEl) gCalcFabEl.classList.remove("open");
+      }
+    });
+    document.addEventListener("focusout", () => {
+      if (gCalcHideTimer) clearTimeout(gCalcHideTimer);
+      gCalcHideTimer = setTimeout(() => {
+        if (gCalcBgEl && gCalcBgEl.classList.contains("open")) return;
+        const ae = document.activeElement;
+        if (!isCalcEligibleInput(ae) && gCalcFabEl) gCalcFabEl.classList.remove("open");
+      }, 180);
+    });
+    document.addEventListener("keydown", e => {
+      if (!gCalcBgEl || !gCalcBgEl.classList.contains("open")) return;
+      if (e.key === "Escape") { e.preventDefault(); closeGlobalCalc(false); }
+      else if (e.key === "Enter") { e.preventDefault(); applyGlobalCalcResult(); }
+      else if (e.key === "Backspace") { e.preventDefault(); handleGlobalCalcKey("BS"); }
+      else if (/^[0-9.+\-*/]$/.test(e.key)) { e.preventDefault(); handleGlobalCalcKey(e.key); }
+    });
+    if (window.visualViewport) {
+      window.visualViewport.addEventListener("resize", syncGlobalCalcFabPos);
+      window.visualViewport.addEventListener("scroll", syncGlobalCalcFabPos);
+    }
+  }
+  initGlobalAmountCalculator();
 
   function checkCardPoolRules(cardObj, poolId, amtTwd, excludeLogId = "") {
     if (!cardObj || !poolId || poolId === "__none__" || !CV.getCardCapPools) return null;
@@ -11498,7 +11764,13 @@
             <label class="lbl">類別</label>
             <select id="ebkCat" class="sel">${buildCatOpts(editMode, m.cat_id, m.cat_name)}</select>
           </div>` : `<div><label class="lbl">轉帳路徑</label><input class="inp" type="text" value="${CV.esc(tx.name || "")}" disabled /></div>`}
-        <div><label class="lbl">金額 (NT$) *</label><input id="ebkAmt" class="inp" type="number" step="any" value="${Number(tx.amount) || 0}" /></div>
+        <div>
+          <label class="lbl" style="display:flex;justify-content:space-between;align-items:center;">
+            <span>金額 (NT$) *</span>
+            <button id="ebkCalcBtn" type="button" class="mini-btn" style="padding:1px 6px;font-size:10.5px;color:var(--primary);">🧮 計算機</button>
+          </label>
+          <input id="ebkAmt" class="inp" type="text" inputmode="decimal" data-calc="1" value="${Number(tx.amount) || 0}" placeholder="可輸入算式如 120+85" />
+        </div>
       </div>
       <div class="form-2">
         <div>
@@ -11543,7 +11815,8 @@
       const warnEl = document.getElementById("ebkPoolMinWarn");
       if (!warnEl) return;
       const selCard = cards.find(c => c.id === ccCardId) || null;
-      const curAmt = Number(parseFloat(amtInp.value)) || 0;
+      const parsedAmt = evalCalcExpr(amtInp.value, 2);
+      const curAmt = Number.isFinite(parsedAmt) ? parsedAmt : (Number(parseFloat(amtInp.value)) || 0);
       const checkRes = checkCardPoolRules(selCard, ccPoolId, curAmt, oldCcLogId);
       if (checkRes && checkRes.issues.length) {
         warnEl.style.display = "block";
@@ -11673,13 +11946,15 @@
       });
     }
     if (amtInp) amtInp.addEventListener("input", updateCcMinWarn);
+    const ebkCalcBtn = document.getElementById("ebkCalcBtn");
+    if (ebkCalcBtn && amtInp) ebkCalcBtn.addEventListener("click", () => openGlobalCalcForInput(amtInp, "記帳金額 (NT$)"));
     renderCcSection();
 
     document.getElementById("ebkSaveBtn").addEventListener("click", async () => {
       const newMode = isTransferTx ? "transfer" : modeSel.value;
       const newDate = document.getElementById("ebkDate").value || tx.tx_date;
       const newYm = newDate.slice(0, 7);
-      const newAmt = Number(parseFloat(document.getElementById("ebkAmt").value));
+      const newAmt = evalCalcExpr(document.getElementById("ebkAmt").value, 2);
       if (!Number.isFinite(newAmt) || newAmt < 0) { CV.toast("請輸入有效金額"); return; }
       const newMem = document.getElementById("ebkMem").value;
       const newAcctName = document.getElementById("ebkAcct").value;
