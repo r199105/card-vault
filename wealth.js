@@ -251,6 +251,101 @@
     if (!tx) return false;
     return !!(tx.meta && tx.meta.is_third_party) || /媽媽/.test(tx.broker || "") || /媽媽/.test(tx.name || "");
   }
+
+  // ---- Mom Schwab Cashflow Reconciliation Ledger (代管對帳・計算我方代墊款) ----
+  const DEFAULT_MOM_CF_ITEMS = [
+    { id: "mcf_1",  date: "", amount: 21834.23,  note: "現金流 #1" },
+    { id: "mcf_2",  date: "", amount: -21955.37, note: "現金流 #2" },
+    { id: "mcf_3",  date: "", amount: 467.5,     note: "現金流 #3" },
+    { id: "mcf_4",  date: "", amount: -1002.45,  note: "現金流 #4" },
+    { id: "mcf_5",  date: "", amount: 488.75,    note: "現金流 #5" },
+    { id: "mcf_6",  date: "", amount: 23488.75,  note: "現金流 #6" },
+    { id: "mcf_7",  date: "", amount: -23383.21, note: "現金流 #7" },
+    { id: "mcf_8",  date: "", amount: 431.25,    note: "現金流 #8" },
+    { id: "mcf_9",  date: "", amount: -1001.83,  note: "現金流 #9" },
+    { id: "mcf_10", date: "", amount: 450,       note: "現金流 #10" }
+  ];
+
+  function parseMomCfFormula(raw) {
+    const s = String(raw || "").trim().replace(/^=+/, "").replace(/,/g, "").replace(/[−–—]/g, "-").replace(/＋/g, "+").replace(/\s+/g, "");
+    if (!s) return [];
+    const tokens = s.match(/[+-]?\d+(?:\.\d+)?/g);
+    if (!tokens || tokens.join("") !== s) return null;
+    return tokens.map((tok, idx) => ({
+      id: `mcf_${Date.now()}_${idx}`,
+      date: "",
+      amount: Number(parseFloat(tok).toFixed(2)),
+      note: `現金流 #${idx + 1}`
+    })).filter(x => Number.isFinite(x.amount) && x.amount !== 0);
+  }
+
+  function calcMomCfSummary(items) {
+    const list = Array.isArray(items) ? items : [];
+    let centsSum = 0, inCents = 0, outCents = 0;
+    const running = [];
+    list.forEach(it => {
+      const c = Math.round((Number(it && it.amount) || 0) * 100);
+      centsSum += c;
+      if (c >= 0) inCents += c; else outCents += Math.abs(c);
+      running.push(Number((centsSum / 100).toFixed(2)));
+    });
+    const netFlowUsd = Number((centsSum / 100).toFixed(2));
+    const owedUsd = Number((-centsSum / 100).toFixed(2));
+    const inflowUsd = Number((inCents / 100).toFixed(2));
+    const outflowUsd = Number((outCents / 100).toFixed(2));
+    const formula = list.length
+      ? "=" + list.map((it, i) => {
+          const v = Number((Number(it.amount) || 0).toFixed(2));
+          return (v >= 0 && i > 0 ? "+" : "") + String(v);
+        }).join("")
+      : "=0";
+    return { items: list, count: list.length, netFlowUsd, owedUsd, inflowUsd, outflowUsd, running, formula };
+  }
+
+  function getMomCfItems() {
+    const saved = W.transactions.find(tx => tx.tx_type === "mom_cf");
+    if (saved && saved.meta && Array.isArray(saved.meta.items)) {
+      return saved.meta.items.map((it, idx) => ({
+        id: String((it && it.id) || `mcf_${idx + 1}`),
+        date: String((it && it.date) || "").slice(0, 10),
+        amount: Number((Number(it && it.amount) || 0).toFixed(2)),
+        note: String((it && it.note) || "")
+      }));
+    }
+    return DEFAULT_MOM_CF_ITEMS.map(x => Object.assign({}, x));
+  }
+
+  async function saveMomCfItems(items) {
+    const clean = (Array.isArray(items) ? items : []).map((it, idx) => ({
+      id: String((it && it.id) || `mcf_${Date.now()}_${idx}`),
+      date: String((it && it.date) || "").slice(0, 10),
+      amount: Number((Number(it && it.amount) || 0).toFixed(2)),
+      note: String((it && it.note) || "").trim()
+    })).filter(it => Number.isFinite(it.amount) && it.amount !== 0);
+    const sum = calcMomCfSummary(clean);
+    const exist = W.transactions.find(tx => tx.tx_type === "mom_cf");
+    const row = {
+      id: exist ? exist.id : CV.uuid(),
+      tx_type: "mom_cf",
+      tx_date: CV.localToday(),
+      sell_date: null,
+      symbol: "MOM-SCHWAB",
+      name: "媽媽嘉信代墊現金流",
+      broker: "媽媽嘉信",
+      currency: "USD",
+      shares: 1,
+      price: sum.owedUsd,
+      sell_price: 0,
+      amount: sum.owedUsd,
+      realized_pnl: 0,
+      dividend: 0,
+      dedup_key: "mom_schwab_cf_v1",
+      note: sum.formula,
+      meta: { items: clean, net_flow_usd: sum.netFlowUsd, owed_usd: sum.owedUsd }
+    };
+    await upsertRow("fin_transactions", "transactions", row);
+    return sum;
+  }
   function isLastDayOfMonth(y, m, d) {
     return d === new Date(y, m, 0).getDate();
   }
@@ -1504,7 +1599,7 @@
   }
 
   function isTxOpen(tx) {
-    if (["dividend", "ipo", "cashflow", "income", "expense", "transfer", "bk_recurring", "rsu_grant", "fire_plan", "etf_target", "policy_cov", "bill_tpl", "bk_payroll"].includes(tx.tx_type)) return false;
+    if (["dividend", "ipo", "cashflow", "income", "expense", "transfer", "bk_recurring", "rsu_grant", "fire_plan", "etf_target", "policy_cov", "bill_tpl", "bk_payroll", "mom_cf"].includes(tx.tx_type)) return false;
     return !tx.sell_date;
   }
 
@@ -1767,7 +1862,7 @@
         irr = computeXirr([{ date: tx.tx_date, amount: -costNative }, { date: endDate, amount: valNative }]);
       }
       cfsTwd = (costNative > 0 && valNative > 0) ? [{ date: tx.tx_date, amount: -costTwd }, { date: endDate, amount: costTwd + pnlTwd }] : [];
-    } else if (["dividend", "ipo", "cashflow", "income", "expense", "transfer", "bk_recurring", "rsu_grant", "fire_plan", "etf_target", "policy_cov", "bill_tpl", "bk_payroll"].includes(tx.tx_type)) {
+    } else if (["dividend", "ipo", "cashflow", "income", "expense", "transfer", "bk_recurring", "rsu_grant", "fire_plan", "etf_target", "policy_cov", "bill_tpl", "bk_payroll", "mom_cf"].includes(tx.tx_type)) {
       pnlNative = tx.tx_type === "dividend" ? (div || costNative) : (tx.tx_type === "ipo" ? (Number(tx.realized_pnl) || 0) : 0);
       pnlTwd = pnlNative * fx;
       valNative = costNative;
@@ -1818,7 +1913,7 @@
   function getPositionLots(pos) {
     const ns = normSym(pos.symbol);
     const matching = W.transactions.filter(tx => {
-      if (["dividend", "ipo", "cashflow", "income", "expense", "transfer", "bk_recurring", "rsu_grant", "option", "fire_plan", "etf_target", "policy_cov", "bill_tpl", "bk_payroll"].includes(tx.tx_type)) return false;
+      if (["dividend", "ipo", "cashflow", "income", "expense", "transfer", "bk_recurring", "rsu_grant", "option", "fire_plan", "etf_target", "policy_cov", "bill_tpl", "bk_payroll", "mom_cf"].includes(tx.tx_type)) return false;
       if (pos.market === "BOND") {
         if (tx.tx_type !== "bond") return false;
         if (tx.name !== pos.name || tx.broker !== pos.broker) return false;
@@ -2070,10 +2165,20 @@
 
     let usStockUsd = 0, usBondUsd = 0, twStockTwd = 0, futFloatTwd = 0, investTotalTwd = 0;
     let usBondTwd = 0, usSchwabStockTwd = 0, usSchwabEtfTwd = 0, ibkrEtfTwd = 0, hsbcEtfTwd = 0, otherInvTwd = 0;
+    let momSchwabUsd = 0, momSchwabTwd = 0, momPosCount = 0;
+    const fxUsdNow = fxRate("USD");
     W.positions.forEach(p => {
-      if (isThirdPartyPos(p)) return; // Strictly exclude 媽媽代買 bonds from personal net worth!
       const nat = posValueNative(p);
       const twd = nat * fxRate(p.currency);
+      if (isThirdPartyPos(p)) {
+        // Track 媽媽代買 separately for display; never include Mom's holdings in personal net worth!
+        if (Math.abs(Number(p.shares || 0)) > 0 || Math.abs(nat) > 0.01) {
+          momPosCount++;
+          momSchwabTwd += twd;
+          momSchwabUsd += (String(p.currency || "USD").toUpperCase() === "USD" ? nat : (fxUsdNow > 0 ? twd / fxUsdNow : 0));
+        }
+        return;
+      }
       const brk = String(p.broker || "");
       if (p.market === "FUTURES") {
         futFloatTwd += twd;
@@ -2092,6 +2197,18 @@
       }
       investTotalTwd += twd;
     });
+
+    // Include user's personal advance inside Mom's Schwab (媽媽欠我金額 = -現金流淨額) in personal US Schwab holdings so net worth isn't understated!
+    const momCfSum = calcMomCfSummary(getMomCfItems());
+    const momOwedUsd = momCfSum.owedUsd;
+    const momOwedTwd = momOwedUsd * fxUsdNow;
+    if (Math.abs(momOwedUsd) >= 0.01) {
+      usStockUsd += momOwedUsd;
+      usSchwabStockTwd += momOwedTwd;
+      investTotalTwd += momOwedTwd;
+    }
+    const momNetUsd = Number((momSchwabUsd - momOwedUsd).toFixed(2));
+    const momNetTwd = momSchwabTwd - momOwedTwd;
 
     // Exact 13-item Asset Breakdown matching 綜覽!
     const assetRows = [
@@ -2133,6 +2250,9 @@
       fixedAssets, pensionTwd, futuresMargin,
       usStockUsd, usBondUsd, usBondTwd, twStockTwd, futFloatTwd,
       usSchwabStockTwd, usSchwabEtfTwd, ibkrEtfTwd, hsbcEtfTwd,
+      momSchwabUsd: Number(momSchwabUsd.toFixed(2)), momSchwabTwd, momPosCount,
+      momOwedUsd, momOwedTwd, momNetUsd, momNetTwd,
+      momCfCount: momCfSum.count, momCfNetFlowUsd: momCfSum.netFlowUsd,
       assetRows,
       investTotalTwd: investTotalTwd + futuresMargin,
       unpaidCurYm, unpaidNextYm, unpaidBills,
@@ -2821,6 +2941,29 @@
                 <span>💵 現金投資權益：<b class="w-amt" style="color:var(--emerald);">NT$ ${CV.fmt(t.cashEquity)}</b></span>
               </div>
             </div>
+
+            <div style="background:var(--surface-soft);border:1px solid var(--border);border-left:3px solid var(--gold);border-radius:11px;padding:8px 11px;margin-bottom:6px;">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:4px;">
+                <span style="font-size:11.5px;font-weight:800;color:var(--gold);">🏷️ 代管帳戶（不計入個人資產）</span>
+                <button type="button" class="mini-btn" data-open-mom-cf style="padding:1px 7px;font-size:10.5px;color:var(--primary);">💱 現金流對帳</button>
+              </div>
+              <div class="tl-row" style="padding:3px 0;font-size:12.5px;">
+                <span>👩 媽媽嘉信總餘額${t.momPosCount ? `（${t.momPosCount} 檔）` : ""}</span>
+                <span style="text-align:right;">
+                  <b class="w-amt">NT$ ${CV.fmt(t.momSchwabTwd)}</b>
+                  <span class="small-muted" style="font-size:10.5px;margin-left:4px;">USD ${CV.fmt(t.momSchwabUsd)}</span>
+                </span>
+              </div>
+              <div class="tl-row" style="padding:2px 0;font-size:11.5px;color:var(--muted);">
+                <span>${t.momOwedUsd >= 0 ? "🤝 其中我方代墊（已計入美股）" : "🤝 我方應付／預收（已扣減美股）"}</span>
+                <b class="w-amt" style="color:${t.momOwedUsd >= 0 ? "var(--emerald)" : "var(--rose)"};">${t.momOwedUsd >= 0 ? "+" : ""}USD ${CV.fmt(t.momOwedUsd)} <span style="font-weight:600;opacity:0.85;">(NT$${CV.fmt(t.momOwedTwd)})</span></b>
+              </div>
+              ${t.momSchwabUsd > 0 ? `
+                <div class="tl-row" style="padding:2px 0;font-size:11.5px;color:var(--muted);">
+                  <span>📌 媽媽實質淨額</span>
+                  <b class="w-amt" style="color:var(--ink);">USD ${CV.fmt(t.momNetUsd)} <span style="font-weight:600;opacity:0.85;">(NT$${CV.fmt(t.momNetTwd)})</span></b>
+                </div>` : ""}
+            </div>
           </div>` : ""}
 
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:8px 10px;border-radius:10px;background:var(--surface-soft);font-size:12px;margin-top:8px;">
@@ -2841,6 +2984,7 @@
     if (rqBtn) rqBtn.addEventListener("click", refreshLiveQuotes);
     const snapBtn = document.getElementById("ovSnapBtn");
     if (snapBtn) snapBtn.addEventListener("click", openMonthCloseWizard);
+    mount.querySelectorAll("[data-open-mom-cf]").forEach(b => b.addEventListener("click", openMomCfModal));
     mount.querySelectorAll("[data-ov-fold]").forEach(b => b.addEventListener("click", () => {
       const k = b.dataset.ovFold;
       foldPref[k] = !foldPref[k];
@@ -2910,7 +3054,7 @@
         { icon: "🏢", label: "Google福儲帳戶", twd: t.pensionTwd,                   sub: "公司福儲提撥帳戶", acctEditId: pensionAcct ? pensionAcct.id : "" },
         { icon: "🇹🇼", label: "股票(TPE)",      twd: t.twStockTwd,                   sub: "台股現股市值", filter: "TW" },
         { icon: "📉", label: "期貨(TPE)",      twd: t.futuresMargin + t.futFloatTwd, sub: `保證金 NT$${CV.fmt(t.futuresMargin)} ${t.futFloatTwd >= 0 ? "+" : "−"} 浮動 NT$${CV.fmt(Math.abs(t.futFloatTwd))}`, filter: "FUTURES", acctEditId: marginAcct ? marginAcct.id : "" },
-        { icon: "🇺🇸", label: "股票(嘉信)",     twd: t.usSchwabStockTwd,             sub: "美股個股（嘉信）", filter: "US" },
+        { icon: "🇺🇸", label: "股票(嘉信)",     twd: t.usSchwabStockTwd,             sub: t.momOwedUsd !== 0 ? `美股個股（含代墊 ${t.momOwedUsd >= 0 ? "+" : ""}USD ${CV.fmt(t.momOwedUsd)}）` : "美股個股（嘉信）", filter: "US" },
         { icon: "📈", label: "ETF(嘉信)",      twd: t.usSchwabEtfTwd,               sub: "美股 ETF（嘉信）", filter: "US" },
         { icon: "🌍", label: "ETF(盈透)",      twd: t.ibkrEtfTwd,                   sub: "愛爾蘭 ETF（IBKR）", filter: "UK_ETF" },
         { icon: "🏛️", label: "ETF(HSBC)",      twd: t.hsbcEtfTwd,                   sub: "美股 ETF（匯豐）", filter: "US" }
@@ -2944,6 +3088,19 @@
                     </div>
                   </div>`;
               }).join("")}
+              <div class="tl-row" style="margin-top:6px;padding:7px 0 2px;border-top:1px dashed var(--border);font-size:12px;align-items:center;">
+                <div style="min-width:0;flex:1;">
+                  <div><b style="color:var(--gold);">🏷️ 媽媽嘉信（代管・不計入個人）</b></div>
+                  <div class="small-muted" style="font-size:10.5px;">總餘額 USD ${CV.fmt(t.momSchwabUsd)}・我方代墊 ${t.momOwedUsd >= 0 ? "+" : ""}USD ${CV.fmt(t.momOwedUsd)}</div>
+                </div>
+                <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
+                  <div style="text-align:right;">
+                    <b class="w-amt" style="color:var(--muted);">NT$ ${CV.fmt(t.momSchwabTwd)}</b>
+                    <div class="small-muted" style="font-size:10px;">不計合計</div>
+                  </div>
+                  <button type="button" class="mini-btn" data-open-mom-cf style="padding:2px 6px;font-size:10.5px;color:var(--primary);" title="媽媽嘉信現金流對帳">💱</button>
+                </div>
+              </div>
             </div>` : ""}
         </div>`;
 
@@ -3005,7 +3162,25 @@
         return true;
       });
       const thirdPartyCnt = W.positions.filter(p => isThirdPartyPos(p) && Number(p.shares) !== 0).length;
-      const listTwdSum = list.reduce((s, p) => s + (isThirdPartyPos(p) ? 0 : posValueTwd(p)), 0);
+      const showMomAdvRow = (posMarketFilter === "all" || posMarketFilter === "US") && (!posQ || "媽媽嘉信代墊款應收schwab".includes(posQ));
+      const listTwdSum = list.reduce((s, p) => s + (isThirdPartyPos(p) ? 0 : posValueTwd(p)), 0) + (showMomAdvRow ? t.momOwedTwd : 0);
+      const momAdvRowHtml = showMomAdvRow ? `
+        <div style="border-bottom:1px solid var(--border);padding:4px 0;background:color-mix(in srgb,var(--emerald) 5%,transparent);border-radius:8px;margin:2px 0;padding-left:6px;padding-right:4px;">
+          <div class="pos-row" style="border-bottom:none;">
+            <div style="min-width:0;flex:1;">
+              <div style="font-weight:800;font-size:13.5px;display:flex;align-items:center;gap:5px;flex-wrap:wrap;">
+                <span>🤝 ${t.momOwedUsd >= 0 ? "媽媽嘉信代墊款（應收）" : "媽媽嘉信預收款（應付）"}</span>
+                <span class="badge ${t.momOwedUsd >= 0 ? "badge-emerald" : "badge-rose"}" style="font-size:10px;padding:1px 6px;">併入美股資產</span>
+              </div>
+              <div class="small-muted">媽媽嘉信對帳・${t.momCfCount} 筆現金流（淨流 ${t.momCfNetFlowUsd >= 0 ? "+" : ""}USD ${CV.fmt(t.momCfNetFlowUsd)}）</div>
+            </div>
+            <div style="text-align:right;flex-shrink:0;">
+              <div style="font-weight:800;font-size:13.5px;color:${t.momOwedTwd < 0 ? "var(--rose)" : "var(--ink)"};">NT$ ${CV.fmt(t.momOwedTwd)}</div>
+              <div class="small-muted">USD ${CV.fmt(t.momOwedUsd)}</div>
+            </div>
+            <button type="button" class="del-btn" data-open-mom-cf title="編輯媽媽嘉信現金流">✏️</button>
+          </div>
+        </div>` : "";
 
       const quoteTimeShort = W.quotes_updated_at ? String(W.quotes_updated_at).slice(0, 5) : "";
       bodyHtml = `
@@ -3042,6 +3217,7 @@
               </div>
               <button type="button" class="mini-btn" id="openAddPosBtn">➕ 新增持股</button>
             </div>
+          ${momAdvRowHtml}
           ${list.length ? list.map(p => {
             const nat = posValueNative(p);
             const twd = posValueTwd(p);
@@ -3708,7 +3884,7 @@
     } else {
       // Transactions + Open/Closed Filter + Full Edit + Bond Coupon + XIRR (Cashflow lives in 資金調度; Dividends live inside each lot!)
       const q = txSearchQ.trim().toLowerCase();
-      const nonLedgerTxs = W.transactions.filter(tx => !["income", "expense", "transfer", "bk_recurring", "rsu_grant", "cashflow", "dividend", "fire_plan", "etf_target", "policy_cov", "bill_tpl", "bk_payroll"].includes(tx.tx_type));
+      const nonLedgerTxs = W.transactions.filter(tx => !["income", "expense", "transfer", "bk_recurring", "rsu_grant", "cashflow", "dividend", "fire_plan", "etf_target", "policy_cov", "bill_tpl", "bk_payroll", "mom_cf"].includes(tx.tx_type));
       if (txTypeFilter === "cashflow" || txTypeFilter === "dividend") txTypeFilter = "all";
       const openAllCnt = nonLedgerTxs.filter(isTxOpen).length;
       const closedAllCnt = nonLedgerTxs.length - openAllCnt;
@@ -4091,6 +4267,7 @@
       const acct = W.accounts.find(x => x.id === b.dataset.cdRollAcct);
       if (acct) openRollCdModal({ acct });
     }));
+    mount.querySelectorAll("[data-open-mom-cf]").forEach(b => b.addEventListener("click", openMomCfModal));
     mount.querySelectorAll("[data-batch-div]").forEach(b => b.addEventListener("click", () => {
       openBatchDivModal(b.dataset.batchDiv);
     }));
@@ -8171,6 +8348,173 @@
     wAddModal.classList.add("open");
   }
 
+  // ---- Mom Schwab Cashflow Reconciliation Modal (View / Add / Edit / Delete / Formula) ----
+  function openMomCfModal() {
+    let items = getMomCfItems();
+    let addSign = -1; // -1 = 我代墊／買入 (−), +1 = 媽媽入帳／配息 (+)
+    let editingIdx = -1;
+
+    function renderMomModal() {
+      const sum = calcMomCfSummary(items);
+      const t = computeTotals();
+      const fx = fxRate("USD");
+      const owedTwd = Math.round(sum.owedUsd * fx);
+      const momNetUsd = Number((t.momSchwabUsd - sum.owedUsd).toFixed(2));
+      const momNetTwd = Math.round(t.momSchwabTwd - owedTwd);
+
+      document.getElementById("waTitle").textContent = "💱 媽媽嘉信現金流對帳";
+      document.getElementById("waBody").innerHTML = `
+        <div class="roi-grid" style="margin:0 0 9px;">
+          <div class="roi-box">
+            <small>👩 媽媽嘉信總餘額</small>
+            <b class="w-amt" style="font-size:13px;">$${CV.fmt(t.momSchwabUsd)}</b>
+            <small>NT$${CV.fmt(t.momSchwabTwd)}</small>
+          </div>
+          <div class="roi-box">
+            <small>${sum.owedUsd >= 0 ? "🤝 媽媽欠我（代墊）" : "🤝 我欠媽媽（預收）"}</small>
+            <b class="w-amt" style="font-size:13px;color:${sum.owedUsd >= 0 ? "var(--emerald)" : "var(--rose)"};">${sum.owedUsd >= 0 ? "+" : ""}$${CV.fmt(sum.owedUsd)}</b>
+            <small>NT$${CV.fmt(owedTwd)}</small>
+          </div>
+          <div class="roi-box">
+            <small>📌 媽媽實質淨額</small>
+            <b class="w-amt" style="font-size:13px;">$${CV.fmt(momNetUsd)}</b>
+            <small>NT$${CV.fmt(momNetTwd)}</small>
+          </div>
+        </div>
+
+        <div style="background:var(--surface-soft);border:1px solid var(--border);border-radius:10px;padding:8px 10px;margin-bottom:9px;">
+          <div style="display:flex;gap:5px;margin-bottom:7px;">
+            <button type="button" class="pill sub ${addSign < 0 ? "active" : ""}" data-mcf-sign="-1" style="flex:1;font-size:11.5px;padding:5px 8px;">➖ 買入／我代墊 (−)</button>
+            <button type="button" class="pill sub ${addSign > 0 ? "active" : ""}" data-mcf-sign="1" style="flex:1;font-size:11.5px;padding:5px 8px;">➕ 媽媽入帳／息 (+)</button>
+          </div>
+          <div class="form-2" style="margin-bottom:6px;">
+            <div><label class="lbl">金額 (USD) *</label><input id="mcfAddAmt" class="inp" type="number" step="0.01" min="0" placeholder="例：450" /></div>
+            <div><label class="lbl">日期（選填）</label><input id="mcfAddDate" class="inp" type="date" value="${CV.localToday()}" /></div>
+          </div>
+          <div style="display:flex;gap:6px;align-items:center;">
+            <input id="mcfAddNote" class="inp" type="text" placeholder="備註（例：美債買入、債息、還款）" style="flex:1;" />
+            <button id="mcfAddBtn" type="button" class="primary-btn" style="flex:0 0 auto;width:auto;padding:8px 12px;font-size:12px;white-space:nowrap;">➕ 新增</button>
+          </div>
+        </div>
+
+        <div style="display:flex;justify-content:space-between;align-items:center;font-size:11.5px;font-weight:800;margin-bottom:5px;">
+          <span>📜 現金流明細（共 ${sum.count} 筆・淨流 ${sum.netFlowUsd >= 0 ? "+" : ""}USD ${CV.fmt(sum.netFlowUsd)}）</span>
+          <span class="small-muted">＋入帳 / −代墊</span>
+        </div>
+        <div style="max-height:245px;overflow-y:auto;border:1px solid var(--border);border-radius:10px;padding:4px 8px;margin-bottom:9px;background:var(--surface);">
+          ${items.length ? items.map((it, idx) => {
+            const run = sum.running[idx] || 0;
+            if (editingIdx === idx) {
+              return `
+                <div style="padding:7px 0;border-bottom:1px solid var(--border);">
+                  <div class="form-2" style="margin-bottom:5px;">
+                    <div><label class="lbl">金額 (USD，負數＝代墊)</label><input id="mcfEdAmt" class="inp" type="number" step="0.01" value="${it.amount}" /></div>
+                    <div><label class="lbl">日期</label><input id="mcfEdDate" class="inp" type="date" value="${CV.esc(it.date || "")}" /></div>
+                  </div>
+                  <div style="display:flex;gap:5px;align-items:center;">
+                    <input id="mcfEdNote" class="inp" type="text" value="${CV.esc(it.note || "")}" placeholder="備註" style="flex:1;" />
+                    <button type="button" class="mini-btn" id="mcfEdSaveBtn" style="color:var(--emerald);padding:5px 9px;">💾</button>
+                    <button type="button" class="mini-btn" id="mcfEdCancelBtn" style="padding:5px 8px;">✕</button>
+                  </div>
+                </div>`;
+            }
+            return `
+              <div class="pos-row" style="padding:5px 0;">
+                <div style="min-width:0;flex:1;">
+                  <div style="font-size:12.5px;font-weight:800;color:${it.amount >= 0 ? "var(--emerald)" : "var(--rose)"};">
+                    <span class="small-muted" style="font-weight:600;margin-right:4px;">#${idx + 1}</span>
+                    ${it.amount >= 0 ? "+" : ""}USD ${CV.fmt(it.amount)}
+                  </div>
+                  <div class="small-muted" style="font-size:10.5px;">
+                    ${it.date ? `${CV.esc(it.date)}・` : ""}${CV.esc(it.note || (it.amount >= 0 ? "入帳／配息" : "買入／代墊"))}・累計 ${run >= 0 ? "+" : ""}${CV.fmt(run)}
+                  </div>
+                </div>
+                <div style="display:flex;gap:3px;flex-shrink:0;">
+                  <button type="button" class="del-btn" data-mcf-edit="${idx}" title="編輯">✏️</button>
+                  <button type="button" class="del-btn" data-mcf-del="${idx}" title="刪除" style="color:var(--rose);">🗑️</button>
+                </div>
+              </div>`;
+          }).join("") : `<div class="small-muted" style="text-align:center;padding:12px;">尚無現金流紀錄（目前代墊 USD 0）。</div>`}
+        </div>
+
+        <details style="background:var(--surface-soft);border:1px solid var(--border);border-radius:10px;padding:7px 10px;">
+          <summary style="font-size:11.5px;font-weight:800;color:var(--primary);cursor:pointer;">🧮 算式檢視／批次套用（淨流 ${sum.netFlowUsd >= 0 ? "+" : ""}${sum.netFlowUsd}）</summary>
+          <div style="margin-top:7px;">
+            <textarea id="mcfFormulaInp" class="ta" style="min-height:56px;font-size:11.5px;font-family:ui-monospace,monospace;">${CV.esc(sum.formula)}</textarea>
+            <div class="row-btns" style="margin-top:6px;">
+              <button id="mcfApplyFormulaBtn" type="button" class="ghost-btn" style="flex:1;font-size:12px;color:var(--primary);">✅ 依算式更新全部明細</button>
+            </div>
+          </div>
+        </details>
+      `;
+
+      document.querySelectorAll("[data-mcf-sign]").forEach(b => b.addEventListener("click", () => {
+        addSign = Number(b.dataset.mcfSign) || -1;
+        renderMomModal();
+      }));
+
+      document.getElementById("mcfAddBtn").addEventListener("click", async () => {
+        const raw = parseFloat(document.getElementById("mcfAddAmt").value);
+        if (!Number.isFinite(raw) || raw === 0) { CV.toast("請輸入非 0 金額"); return; }
+        const signedAmt = Number((raw < 0 ? raw : Math.abs(raw) * addSign).toFixed(2));
+        const dt = document.getElementById("mcfAddDate").value || "";
+        const note = document.getElementById("mcfAddNote").value.trim() || (signedAmt >= 0 ? "媽媽入帳／配息" : "買入／我代墊");
+        items.push({ id: `mcf_${Date.now()}`, date: dt, amount: signedAmt, note });
+        const nextSum = await saveMomCfItems(items);
+        CV.renderAll();
+        renderMomModal();
+        CV.toast(`已新增 ${signedAmt >= 0 ? "+" : ""}USD ${CV.fmt(signedAmt)}・目前代墊 USD ${CV.fmt(nextSum.owedUsd)} ✓`);
+      });
+
+      document.querySelectorAll("[data-mcf-edit]").forEach(b => b.addEventListener("click", () => {
+        editingIdx = parseInt(b.dataset.mcfEdit, 10);
+        renderMomModal();
+      }));
+      document.querySelectorAll("[data-mcf-del]").forEach(b => b.addEventListener("click", async () => {
+        const idx = parseInt(b.dataset.mcfDel, 10);
+        if (idx < 0 || idx >= items.length) return;
+        items.splice(idx, 1);
+        editingIdx = -1;
+        const nextSum = await saveMomCfItems(items);
+        CV.renderAll();
+        renderMomModal();
+        CV.toast(`已刪除・目前代墊 USD ${CV.fmt(nextSum.owedUsd)} ✓`);
+      }));
+
+      const edSave = document.getElementById("mcfEdSaveBtn");
+      if (edSave) edSave.addEventListener("click", async () => {
+        const val = parseFloat(document.getElementById("mcfEdAmt").value);
+        if (!Number.isFinite(val) || val === 0) { CV.toast("請輸入有效金額"); return; }
+        items[editingIdx] = Object.assign({}, items[editingIdx], {
+          amount: Number(val.toFixed(2)),
+          date: document.getElementById("mcfEdDate").value || "",
+          note: document.getElementById("mcfEdNote").value.trim()
+        });
+        editingIdx = -1;
+        const nextSum = await saveMomCfItems(items);
+        CV.renderAll();
+        renderMomModal();
+        CV.toast(`已更新・目前代墊 USD ${CV.fmt(nextSum.owedUsd)} ✓`);
+      });
+      const edCancel = document.getElementById("mcfEdCancelBtn");
+      if (edCancel) edCancel.addEventListener("click", () => { editingIdx = -1; renderMomModal(); });
+
+      document.getElementById("mcfApplyFormulaBtn").addEventListener("click", async () => {
+        const parsed = parseMomCfFormula(document.getElementById("mcfFormulaInp").value);
+        if (parsed === null) { CV.toast("算式格式錯誤，請輸入加減數字（例：=1000-1182.38）"); return; }
+        items = parsed;
+        editingIdx = -1;
+        const nextSum = await saveMomCfItems(items);
+        CV.renderAll();
+        renderMomModal();
+        CV.toast(`已依算式更新 ${nextSum.count} 筆・目前代墊 USD ${CV.fmt(nextSum.owedUsd)} ✓`);
+      });
+    }
+
+    renderMomModal();
+    wAddModal.classList.add("open");
+  }
+
   // ---- Dedicated Option Editor Modal (Matches 選擇權(NYSE) exact formula!) ----
   function openEditOptionModal(tx, isNewPrefill = false) {
     const isNew = !tx || isNewPrefill;
@@ -11128,7 +11472,7 @@
           const snapshots = stamp(p.monthly_snapshots);
           const bills = stamp(p.monthly_bills);
 
-          const ledgerTypes = new Set(["income", "expense", "transfer", "bk_recurring", "rsu_grant", "fire_plan", "etf_target", "policy_cov", "bill_tpl", "bk_payroll"]);
+          const ledgerTypes = new Set(["income", "expense", "transfer", "bk_recurring", "rsu_grant", "fire_plan", "etf_target", "policy_cov", "bill_tpl", "bk_payroll", "mom_cf"]);
           const hasLedgerInJson = transactions.some(x => ledgerTypes.has(x.tx_type));
           const preservedLedger = hasLedgerInJson ? [] : W.transactions.filter(x => ledgerTypes.has(x.tx_type));
           W.accounts = accounts; W.positions = positions; W.transactions = transactions.concat(preservedLedger);
@@ -11145,8 +11489,8 @@
               const { error } = await sb.from("fin_transactions").delete().eq("owner_id", uid);
               if (error) throw error;
             } else {
-              // Preserve existing daily bookkeeping, RSU grant schedules, bill templates & payroll sync config!
-              const { error } = await sb.from("fin_transactions").delete().eq("owner_id", uid).not("tx_type", "in", "(income,expense,transfer,bk_recurring,rsu_grant,fire_plan,etf_target,policy_cov,bill_tpl,bk_payroll)");
+              // Preserve existing daily bookkeeping, RSU grant schedules, bill templates, payroll sync & Mom Schwab ledger!
+              const { error } = await sb.from("fin_transactions").delete().eq("owner_id", uid).not("tx_type", "in", "(income,expense,transfer,bk_recurring,rsu_grant,fire_plan,etf_target,policy_cov,bill_tpl,bk_payroll,mom_cf)");
               if (error) throw error;
             }
             await batchUpsert("fin_accounts", accounts);
