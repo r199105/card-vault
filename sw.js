@@ -1,4 +1,4 @@
-const CACHE_NAME = "card-vault-v55";
+const CACHE_NAME = "card-vault-v56";
 const APP_SHELL = [
   "./",
   "./index.html",
@@ -26,6 +26,7 @@ self.addEventListener("fetch", (event) => {
   const req = event.request;
   if (req.method !== "GET") return;
   const url = new URL(req.url);
+  if (url.pathname.endsWith("/version.json")) return;
   if (url.hostname.endsWith(".supabase.co") || url.hostname.endsWith(".supabase.in")) return;
   if (url.hostname.includes("cdn.jsdelivr.net")) {
     event.respondWith(

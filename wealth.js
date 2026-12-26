@@ -1103,34 +1103,31 @@
       });
     });
 
-    document.getElementById("waTitle").textContent = "💼 薪資／福儲／預扣＆RSU 自動同步記帳簿";
+    document.getElementById("waTitle").textContent = "💼 薪資／RSU 自動同步";
     document.getElementById("waBody").innerHTML = `
-      <div class="small-muted" style="margin-bottom:8px;font-size:11.5px;line-height:1.45;">
-        設定每月固定薪資單項目後，開啟 App 達發薪日將自動寫入「📒 記帳簿」並與「📈 月損益」保持單一真相同步（內建防重複機制，絕不重複計算）。
+      <div class="form-2">
+        <div><label class="lbl">💼 稅前薪資 (收入)</label><input id="psSal" class="inp" type="number" step="1" min="0" value="${cfg.salary}" /></div>
+        <div><label class="lbl">🏢 福儲提撥 (收入)</label><input id="psPen" class="inp" type="number" step="1" min="0" value="${cfg.pension_match}" /></div>
       </div>
       <div class="form-2">
-        <div><label class="lbl">💼 稅前薪資 (TWD・收入)</label><input id="psSal" class="inp" type="number" step="1" min="0" value="${cfg.salary}" /></div>
-        <div><label class="lbl">🏢 福儲提撥 (TWD・收入)</label><input id="psPen" class="inp" type="number" step="1" min="0" value="${cfg.pension_match}" /></div>
-      </div>
-      <div class="form-2">
-        <div><label class="lbl">🏛️ 薪資預扣 (TWD・支出)</label><input id="psWh" class="inp" type="number" step="1" min="0" value="${cfg.withholding}" /></div>
+        <div><label class="lbl">🏛️ 薪資預扣 (支出)</label><input id="psWh" class="inp" type="number" step="1" min="0" value="${cfg.withholding}" /></div>
         <div><label class="lbl">📅 每月入帳日 (1–28)</label><input id="psDay" class="inp" type="number" min="1" max="28" value="${cfg.pay_day}" /></div>
       </div>
       <div style="background:var(--surface-soft);border:1px solid var(--border);border-radius:10px;padding:8px 10px;margin-bottom:9px;display:flex;flex-direction:column;gap:6px;font-size:12px;">
         <label style="display:flex;align-items:center;gap:6px;cursor:pointer;font-weight:700;">
-          <input id="psAutoPay" type="checkbox" ${cfg.auto_payroll ? "checked" : ""} /> 每月達入帳日自動同步「薪資／福儲／薪資預扣」至記帳簿
+          <input id="psAutoPay" type="checkbox" ${cfg.auto_payroll ? "checked" : ""} /> 發薪日自動同步（薪資／福儲／預扣）
         </label>
         <label style="display:flex;align-items:center;gap:6px;cursor:pointer;font-weight:700;">
-          <input id="psAutoRsu" type="checkbox" ${cfg.auto_rsu ? "checked" : ""} /> RSU 達歸屬日自動同步「🎁 RSU歸屬」收入至記帳簿
+          <input id="psAutoRsu" type="checkbox" ${cfg.auto_rsu ? "checked" : ""} /> RSU 歸屬日自動同步收入
         </label>
         <div class="small-muted" style="font-size:11px;padding-top:4px;border-top:1px dashed var(--border);">
-          🎁 ${CV.esc(ym)} RSU 歸屬偵測：${rsuCur ? `<b style="color:var(--emerald);">+NT$ ${CV.fmt(rsuCur.twd)}</b>（${CV.esc(rsuCur.label)}）` : "本月尚無 RSU 歸屬排程或資金調度"}
+          🎁 ${CV.esc(ym)} RSU：${rsuCur ? `<b style="color:var(--emerald);">+NT$ ${CV.fmt(rsuCur.twd)}</b>（${CV.esc(rsuCur.label)}）` : "本月無歸屬"}
         </div>
       </div>
-      <button id="psSaveBtn" type="button" class="primary-btn" style="margin-bottom:7px;">💾 儲存自動同步設定</button>
+      <button id="psSaveBtn" type="button" class="primary-btn" style="margin-bottom:7px;">💾 儲存設定</button>
       <div class="row-btns" style="gap:6px;">
-        <button id="psRunCurBtn" type="button" class="ghost-btn" style="flex:1;font-size:12px;color:var(--primary);">⚡ 立即同步 ${CV.esc(ym)} 至記帳簿</button>
-        <button id="psBackfillBtn" type="button" class="ghost-btn" style="flex:1;font-size:12px;">📥 補齊歷史月損益 (${missingHistCnt})</button>
+        <button id="psRunCurBtn" type="button" class="ghost-btn" style="flex:1;font-size:12px;color:var(--primary);">⚡ 同步 ${CV.esc(ym)}</button>
+        <button id="psBackfillBtn" type="button" class="ghost-btn" style="flex:1;font-size:12px;">📥 補齊歷史 (${missingHistCnt})</button>
       </div>
     `;
 
@@ -1619,20 +1616,20 @@
     let divEvents = [];
 
     if (tx.tx_type === "twd_cd") {
-      const matDate = meta.maturity_date || tx.sell_date || endDate;
+      const matDate = open ? (meta.maturity_date || endDate) : (tx.sell_date || meta.maturity_date || endDate);
       valNative = costNative + div;
       pnlNative = div;
       costTwd = costNative;
       pnlTwd = div;
-      irr = Number(meta.rate) > 0 ? Number(meta.rate) : computeXirr([
-        { date: tx.tx_date, amount: -costNative },
-        { date: matDate, amount: valNative }
-      ]);
+      const calcIrr = (costNative > 0 && valNative > 0 && daysBetween(tx.tx_date, matDate) >= 1)
+        ? computeXirr([{ date: tx.tx_date, amount: -costNative }, { date: matDate, amount: valNative }])
+        : null;
+      irr = open ? (Number(meta.rate) > 0 ? Number(meta.rate) : calcIrr) : (calcIrr !== null ? calcIrr : (Number(meta.rate) || null));
       irrLabel = open ? "年利率" : "IRR";
       simpleRet = costNative > 0 ? pnlNative / costNative : null;
       cfsTwd = [{ date: tx.tx_date, amount: -costTwd }, { date: matDate, amount: costTwd + pnlTwd }];
     } else if (tx.tx_type === "fx_cd") {
-      const matDate = meta.maturity_date || tx.sell_date || endDate;
+      const matDate = open ? (meta.maturity_date || endDate) : (tx.sell_date || meta.maturity_date || endDate);
       const origTwd = Number(meta.orig_cost_twd) || (costNative * (Number(meta.fx_rate) || fx));
       costTwd = origTwd;
       if (open) {
@@ -2625,7 +2622,7 @@
       <div class="card vault-hero">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
           <span style="font-size:12px;opacity:0.9;font-weight:700;">💎 個人資產負債總覽</span>
-          <span class="badge badge-glass">${CV.isCloud() ? `☁️ 雲端同步${W.quotes_updated_at ? `・${W.quotes_updated_at}` : ""}` : "💾 本機體驗模式"}</span>
+          <span class="badge badge-glass">${CV.isCloud() ? `☁️ 雲端同步${CV.getAppVersion ? `・${CV.getAppVersion()}` : ""}` : `💾 本機模式${CV.getAppVersion ? `・${CV.getAppVersion()}` : ""}`}</span>
         </div>
         <div style="display:flex;justify-content:space-between;align-items:flex-end;gap:8px;margin-top:8px;">
           <div>
@@ -3010,16 +3007,15 @@
       const thirdPartyCnt = W.positions.filter(p => isThirdPartyPos(p) && Number(p.shares) !== 0).length;
       const listTwdSum = list.reduce((s, p) => s + (isThirdPartyPos(p) ? 0 : posValueTwd(p)), 0);
 
+      const quoteTimeShort = W.quotes_updated_at ? String(W.quotes_updated_at).slice(0, 5) : "";
       bodyHtml = `
+        <div style="display:flex;gap:6px;margin-bottom:9px;align-items:center;">
+          <button id="refreshQuotesBtn" type="button" class="primary-btn" style="flex:1;padding:8px 10px;font-size:12.5px;white-space:nowrap;">🔄 更新市價${quoteTimeShort ? ` <span style="opacity:0.84;font-weight:600;font-size:11px;">(${quoteTimeShort})</span>` : ""}</button>
+          <button id="posJumpCfBtn" type="button" class="ghost-btn" style="flex:0 0 auto;padding:8px 10px;font-size:12px;background:var(--surface);border:1px solid var(--border);white-space:nowrap;">💸 匯入/出</button>
+          <button id="openPasteModalBtn" type="button" class="ghost-btn" style="flex:0 0 auto;padding:8px 10px;font-size:12px;background:var(--surface);border:1px solid var(--border);white-space:nowrap;">📋 貼上</button>
+        </div>
         ${invSummaryHtml}
         ${futHtml}
-        <div class="card" style="padding:10px 13px;">
-          <div style="display:flex;gap:6px;">
-            <button id="refreshQuotesBtn" type="button" class="primary-btn" style="flex:1;padding:8px 8px;font-size:12px;">🔄 市價＆即期買入${W.quotes_updated_at ? ` (${W.quotes_updated_at})` : ""}</button>
-            <button id="posJumpCfBtn" type="button" class="ghost-btn" style="flex:0 0 auto;padding:8px 9px;font-size:12px;">💸 匯入/出</button>
-            <button id="openPasteModalBtn" type="button" class="ghost-btn" style="flex:0 0 auto;padding:8px 9px;font-size:12px;">📋 貼上</button>
-          </div>
-        </div>
         <div class="card" style="padding:11px 13px;">
           <button type="button" class="fold-hdr-btn" data-pos-fold="posHoldings">
             <span style="font-size:13.5px;font-weight:800;">📈 持有股票／標的明細（${list.length} 檔）</span>
@@ -3385,7 +3381,10 @@
         const m = a.meta || {};
         if (editingAcctId === a.id) {
           const isLoanAcct = a.acct_type === "mortgage" || a.acct_type === "loan";
+          const isCdAcct = a.acct_type === "twd_cd" || a.acct_type === "fx_cd";
+          const isFxCdAcct = a.acct_type === "fx_cd";
           const editBalVal = isLoanAcct && effLoan ? effLoan.actualBal : a.balance;
+          const curCdFx = isFxCdAcct ? (Number(m.fx_rate) || (Number(m.orig_cost_twd) > 0 && Number(a.balance) > 0 ? Number((Number(m.orig_cost_twd) / Number(a.balance)).toFixed(4)) : fxRate(a.currency))) : 1;
           return `
             <div class="inline-edit" style="margin-bottom:8px;">
               <div class="form-2">
@@ -3401,8 +3400,23 @@
                   <div><label class="lbl">高利額度上限 (TWD，0=無上限)</label><input id="eaCap" class="inp" type="number" step="1000" value="${Number(m.cap) || 0}" /></div>
                   <div><label class="lbl">發息日 (例: 21號 / 月底)</label><input id="eaIntDay" class="inp" type="text" value="${CV.esc(m.interest_day || "")}" /></div>
                 </div>` : ""}
+              ${isCdAcct ? `
+                <div class="form-2" style="margin-top:6px;">
+                  <div><label class="lbl">起息日</label><input id="eaStartDate" class="inp" type="date" value="${CV.esc(m.start_date || "")}" /></div>
+                  <div><label class="lbl">到期日</label><input id="eaMatDate" class="inp" type="date" value="${CV.esc(m.maturity_date || "")}" /></div>
+                </div>
+                <div class="form-2" style="margin-top:6px;">
+                  <div><label class="lbl">預估到期息 (${a.currency})</label><input id="eaExpInt" class="inp" type="number" step="any" value="${Number(m.expected_interest) || 0}" /></div>
+                  ${isFxCdAcct ? `<div><label class="lbl">進場匯率</label><input id="eaFxRate" class="inp" type="number" step="0.0001" value="${curCdFx}" /></div>` : `<div></div>`}
+                </div>
+                ${isFxCdAcct ? `
+                <div style="margin-top:6px;">
+                  <label class="lbl">原台幣成本 (NT$，留空自動＝本金×進場匯率)</label>
+                  <input id="eaOrigTwd" class="inp" type="number" step="1" value="${Number(m.orig_cost_twd) || Math.round(Number(a.balance || 0) * curCdFx)}" />
+                </div>` : ""}` : ""}
               <div class="row-btns">
                 <button type="button" class="primary-btn" style="flex:1;" data-ea-save="${a.id}">💾 儲存</button>
+                ${isCdAcct ? `<button type="button" class="mini-btn" style="color:var(--primary);" data-cd-roll-acct="${a.id}">🔄 轉期</button>` : ""}
                 <button type="button" class="ghost-btn" data-ea-cancel>取消</button>
                 <button type="button" class="mini-btn" style="color:var(--rose);" data-ea-del="${a.id}">刪除</button>
               </div>
@@ -3437,13 +3451,15 @@
           const dLeft = m.maturity_date ? daysBetween(today, m.maturity_date) : null;
           subLine = `${m.start_date || ""} → ${m.maturity_date || ""}・利率 ${(a.rate * 100).toFixed(2)}%${m.expected_interest ? `・預估息 NT$${CV.fmt(m.expected_interest)}` : ""}${dLeft !== null ? ` (${dLeft >= 0 ? `剩${dLeft}天` : "已到期"})` : ""}`;
         } else if (a.acct_type === "fx_cd") {
-          const origTwd = Number(m.orig_cost_twd) || 0;
+          const dLeft = m.maturity_date ? daysBetween(today, m.maturity_date) : null;
+          const origTwd = Number(m.orig_cost_twd) || (Number(m.fx_rate) > 0 ? Math.round(Number(a.balance || 0) * Number(m.fx_rate)) : 0);
           const liveTwd = (Number(a.balance) + (Number(m.expected_interest) || 0)) * fxRate(a.currency);
           const fxPnl = origTwd > 0 ? liveTwd - origTwd : 0;
           const fxIrr = origTwd > 0 && m.start_date ? computeXirr([{ date: m.start_date, amount: -origTwd }, { date: today, amount: liveTwd }]) : null;
-          subLine = `${m.start_date || ""} → ${m.maturity_date || ""}・${a.currency} ${CV.fmt(a.balance)}・利率 ${(a.rate * 100).toFixed(2)}%`;
+          const entryFxDisp = Number(m.fx_rate) > 0 ? Number(m.fx_rate) : (origTwd > 0 && Number(a.balance) > 0 ? Number((origTwd / Number(a.balance)).toFixed(4)) : 0);
+          subLine = `${m.start_date || ""} → ${m.maturity_date || ""}・${a.currency} ${CV.fmt(a.balance)}・利率 ${(a.rate * 100).toFixed(2)}%${dLeft !== null ? ` (${dLeft >= 0 ? `剩${dLeft}天` : "已到期"})` : ""}`;
           if (origTwd > 0) {
-            extraHtml = `<div style="font-size:11px;margin-top:2px;color:${fxPnl >= 0 ? "var(--emerald)" : "var(--rose)"};font-weight:700;">原台幣成本 NT$${CV.fmt(origTwd)}・含息匯損益 ${fxPnl >= 0 ? "+" : ""}NT$${CV.fmt(fxPnl)}${fxIrr !== null ? `・台幣XIRR ${fmtPct(fxIrr, 1)}` : ""}</div>`;
+            extraHtml = `<div style="font-size:11px;margin-top:2px;color:${fxPnl >= 0 ? "var(--emerald)" : "var(--rose)"};font-weight:700;">${entryFxDisp ? `匯率 ${entryFxDisp}・` : ""}原台幣成本 NT$${CV.fmt(origTwd)}・含息匯損益 ${fxPnl >= 0 ? "+" : ""}NT$${CV.fmt(fxPnl)}${fxIrr !== null ? `・台幣XIRR ${fmtPct(fxIrr, 1)}` : ""}</div>`;
           }
         } else if (a.acct_type === "insurance") {
           const cfsNat = calcInsuranceCashflows(m, a.currency, today, a.balance, false);
@@ -3527,10 +3543,14 @@
           <div style="border-bottom:1px solid var(--border);padding:7px 0;">
             <div class="pos-row" style="border-bottom:none;padding:0;">
               <div style="min-width:0;flex:1;">
-                <div style="font-weight:700;font-size:13.5px;">${CV.esc(a.name)}</div>
+                <div style="font-weight:700;font-size:13.5px;display:flex;align-items:center;gap:4px;flex-wrap:wrap;">
+                  <span>${CV.esc(a.name)}</span>
+                  ${isCdRow && Number(m.roll_count) > 0 ? `<span class="badge badge-primary" style="font-size:9.5px;padding:1px 5px;">🔄 轉期#${m.roll_count}</span>` : ""}
+                </div>
                 <div class="small-muted">${subLine}</div>
               </div>
               <div style="font-weight:800;font-size:13.5px;color:${DEBT_TYPES.has(a.acct_type) ? "var(--rose)" : "var(--ink)"};flex-shrink:0;">NT$ ${CV.fmt(twd)}</div>
+              ${isCdRow ? `<button type="button" class="mini-btn" data-cd-roll-acct="${a.id}" style="padding:3px 7px;font-size:11px;color:var(--primary);" title="定存一鍵轉期：結算本期損益並開立新一期">🔄轉期</button>` : ""}
               ${isCdRow ? `<button type="button" class="mini-btn" data-cd-settle="${a.id}" style="padding:3px 7px;font-size:11px;color:var(--emerald);" title="標記到期並同步平倉交易配息">✅結清</button>` : ""}
               <button type="button" class="del-btn" data-ea-edit="${a.id}">✏️</button>
             </div>
@@ -3921,13 +3941,23 @@
                     ${stBadge}
                     ${tx.tx_type === "option" && tx.meta && tx.meta.rolled_to ? `<span class="badge" style="background:var(--primary-soft);color:var(--primary);font-size:9.5px;padding:1px 5px;">🔄 已轉倉</span>` : ""}
                     ${tx.tx_type === "option" && tx.meta && tx.meta.rolled_from ? `<span class="badge badge-primary" style="font-size:9.5px;padding:1px 5px;">🔄 轉倉#${tx.meta.roll_count || 1}</span>` : ""}
+                    ${(tx.tx_type === "twd_cd" || tx.tx_type === "fx_cd") && tx.meta && tx.meta.rolled_to ? `<span class="badge" style="background:var(--primary-soft);color:var(--primary);font-size:9.5px;padding:1px 5px;">🔄 已轉期</span>` : ""}
+                    ${(tx.tx_type === "twd_cd" || tx.tx_type === "fx_cd") && tx.meta && tx.meta.rolled_from ? `<span class="badge badge-primary" style="font-size:9.5px;padding:1px 5px;">🔄 轉期#${tx.meta.roll_count || 1}</span>` : ""}
                     ${isThirdPartyTx(tx) ? `<span class="badge badge-gold" style="font-size:9.5px;padding:1px 5px;">🏷️ 代買不計入</span>` : ""}
                   </div>
                   <div class="small-muted">
                     ${tx.tx_type === "option" && m.optInfo
                       ? `${CV.esc(tx.tx_date)}${tx.sell_date ? ` → ${CV.esc(tx.sell_date)}${tx.meta && tx.meta.rolled_to ? " (轉倉平倉)" : (m.optInfo.expired ? " (到期結算)" : " (平倉)")}` : (m.optInfo.expDate ? `・到期 ${CV.esc(m.optInfo.expDate)}` : ` → 持有 ${m.days} 天`)}・${tx.shares}口・賣$${m.optInfo.sellPrice}／買$${m.optInfo.buyPrice}・${CV.esc(tx.broker)}`
-                      : `${CV.esc(tx.tx_date)}${tx.sell_date && tx.tx_type !== "cashflow" ? " → " + CV.esc(tx.sell_date) : (m.open ? ` → 持有 ${m.days} 天` : "")}・${CV.esc(tx.broker)}${!["twd_cd", "fx_cd", "insurance", "cashflow"].includes(tx.tx_type) ? `・${tx.shares} × ${tx.currency} ${tx.price}` : ""}`}
+                      : ((tx.tx_type === "twd_cd" || tx.tx_type === "fx_cd")
+                        ? `${CV.esc(tx.tx_date)}${tx.sell_date ? ` → ${CV.esc(tx.sell_date)}${tx.meta && tx.meta.rolled_to ? " (轉期結算)" : ""}` : (tx.meta && tx.meta.maturity_date ? ` → 到期 ${CV.esc(tx.meta.maturity_date)}` : ` → 持有 ${m.days} 天`)}${tx.broker ? `・${CV.esc(tx.broker)}` : ""}${tx.meta && Number(tx.meta.rate) > 0 ? `・利率 ${(Number(tx.meta.rate) * 100).toFixed(2)}%` : ""}`
+                        : `${CV.esc(tx.tx_date)}${tx.sell_date && tx.tx_type !== "cashflow" ? " → " + CV.esc(tx.sell_date) : (m.open ? ` → 持有 ${m.days} 天` : "")}・${CV.esc(tx.broker)}${!["twd_cd", "fx_cd", "insurance", "cashflow"].includes(tx.tx_type) ? `・${tx.shares} × ${tx.currency} ${tx.price}` : ""}`)}
                   </div>
+                  ${tx.tx_type === "fx_cd" && tx.meta && (Number(tx.meta.fx_rate) > 0 || Number(tx.meta.exit_fx_rate) > 0) ? `
+                    <div style="font-size:10.5px;color:var(--primary);font-weight:700;">
+                      💱 ${!m.open && Number(tx.meta.exit_fx_rate) > 0
+                        ? `匯率 ${tx.meta.fx_rate || "—"} → ${tx.meta.exit_fx_rate}${tx.meta.fx_pnl_twd !== undefined ? `（匯損益 ${tx.meta.fx_pnl_twd >= 0 ? "+" : ""}NT$${CV.fmt(tx.meta.fx_pnl_twd)}）` : ""}`
+                        : `進場匯率 ${tx.meta.fx_rate}・原台幣成本 NT$${CV.fmt(tx.meta.orig_cost_twd || Math.round((Number(tx.amount) || 0) * Number(tx.meta.fx_rate)))}`}
+                    </div>` : ""}
                   ${tx.tx_type === "option" && m.optInfo ? `<div style="font-size:10.5px;color:var(--primary);font-weight:700;">💰 權利金 ${m.optInfo.premium >= 0 ? "+" : ""}$${CV.fmt(m.optInfo.premium)}・${m.open ? `未平倉價值 ${m.optInfo.openVal >= 0 ? "+" : ""}$${CV.fmt(m.optInfo.openVal)}` : `平倉價值 ${m.optInfo.closeVal >= 0 ? "+" : ""}$${CV.fmt(m.optInfo.closeVal)}`}</div>` : ""}
                   ${m.effDiv > 0 && !["dividend", "cashflow", "ipo"].includes(tx.tx_type) ? (
                     m.divEvents && m.divEvents.length
@@ -3950,6 +3980,7 @@
                 <div style="display:flex;align-items:center;gap:2px;flex-shrink:0;">
                   ${tx.tx_type === "bond" && m.open ? `<button type="button" class="mini-btn" data-bond-cpn="${tx.id}" style="padding:2px 6px;font-size:10.5px;color:var(--gold);">💵+息</button>` : ""}
                   ${m.open && tx.tx_type === "option" ? `<button type="button" class="mini-btn" data-opt-roll="${tx.id}" style="padding:2px 6px;font-size:10.5px;color:var(--primary);" title="轉倉 Roll Position">🔄</button>` : ""}
+                  ${m.open && (tx.tx_type === "twd_cd" || tx.tx_type === "fx_cd") ? `<button type="button" class="mini-btn" data-cd-roll-tx="${tx.id}" style="padding:2px 6px;font-size:10.5px;color:var(--primary);" title="定存一鍵轉期 (Rollover)">🔄</button>` : ""}
                   ${m.open && Number(tx.shares) > 0 && !["twd_cd", "fx_cd", "insurance", "option"].includes(tx.tx_type) ? `<button type="button" class="mini-btn" data-tx-partial="${tx.id}" style="padding:2px 6px;font-size:10.5px;color:var(--primary);" title="部分平倉拆單">✂️</button>` : ""}
                   <button type="button" class="del-btn" data-tx-clone="${tx.id}" title="一鍵複製新增">📋</button>
                   <button type="button" class="del-btn" data-tx-edit="${tx.id}" title="編輯">✏️</button>
@@ -4052,6 +4083,14 @@
       const tx = W.transactions.find(x => x.id === b.dataset.optRoll);
       if (tx) openRollOptionModal(tx);
     }));
+    mount.querySelectorAll("[data-cd-roll-tx]").forEach(b => b.addEventListener("click", () => {
+      const tx = W.transactions.find(x => x.id === b.dataset.cdRollTx);
+      if (tx) openRollCdModal({ tx });
+    }));
+    mount.querySelectorAll("[data-cd-roll-acct]").forEach(b => b.addEventListener("click", () => {
+      const acct = W.accounts.find(x => x.id === b.dataset.cdRollAcct);
+      if (acct) openRollCdModal({ acct });
+    }));
     mount.querySelectorAll("[data-batch-div]").forEach(b => b.addEventListener("click", () => {
       openBatchDivModal(b.dataset.batchDiv);
     }));
@@ -4104,11 +4143,26 @@
       const matchTx = findMatchingCdTxForAccount(a);
       if (matchTx) {
         const divVal = Number(matchTx.dividend) > 0 ? Number(matchTx.dividend) : expInt;
+        const prin = Number(matchTx.amount || a.balance) || 0;
+        const matNative = prin + divVal;
+        const nextTxMeta = Object.assign({}, matchTx.meta || {}, { maturity_date: matDate });
+        let finalPnl = divVal;
+        if (a.acct_type === "fx_cd" || a.currency !== "TWD") {
+          const curFx = fxRate(a.currency);
+          const origTwd = Number(nextTxMeta.orig_cost_twd || m.orig_cost_twd) || Math.round(prin * (Number(nextTxMeta.fx_rate || m.fx_rate) || curFx));
+          const matTwd = Math.round(matNative * curFx);
+          finalPnl = matTwd - origTwd;
+          nextTxMeta.exit_fx_rate = curFx;
+          nextTxMeta.orig_cost_twd = origTwd;
+          nextTxMeta.maturity_twd = matTwd;
+          nextTxMeta.pnl_twd = finalPnl;
+        }
         await upsertRow("fin_transactions", "transactions", Object.assign({}, matchTx, {
           sell_date: matDate,
           dividend: divVal,
-          sell_price: Number(matchTx.amount || a.balance) + divVal,
-          realized_pnl: divVal
+          sell_price: matNative,
+          realized_pnl: finalPnl,
+          meta: nextTxMeta
         }));
       }
       await deleteRow("fin_accounts", "accounts", a.id);
@@ -4201,6 +4255,9 @@
       if (capEl) nextMeta.cap = Math.max(0, parseFloat(capEl.value) || 0);
       if (intDayEl) nextMeta.interest_day = intDayEl.value.trim();
       const newBal = parseFloat(document.getElementById("eaBal").value) || 0;
+      const newName = document.getElementById("eaName").value.trim() || a.name;
+      const newInst = document.getElementById("eaInst").value.trim();
+      const newRate = parseFloat(document.getElementById("eaRate").value) || 0;
       const isLoan = a.acct_type === "mortgage" || a.acct_type === "loan";
       if (isLoan) {
         const curYm = CV.getUi().ym;
@@ -4210,11 +4267,49 @@
           nextMeta.base_ym = curYm;
         }
       }
+      const isCd = a.acct_type === "twd_cd" || a.acct_type === "fx_cd";
+      if (isCd) {
+        const sdEl = document.getElementById("eaStartDate");
+        const mdEl = document.getElementById("eaMatDate");
+        const eiEl = document.getElementById("eaExpInt");
+        const fxEl = document.getElementById("eaFxRate");
+        const otEl = document.getElementById("eaOrigTwd");
+        if (sdEl && sdEl.value) nextMeta.start_date = sdEl.value;
+        if (mdEl && mdEl.value) nextMeta.maturity_date = mdEl.value;
+        if (eiEl) nextMeta.expected_interest = Math.max(0, parseFloat(eiEl.value) || 0);
+        if (a.acct_type === "fx_cd") {
+          const fxv = fxEl ? (parseFloat(fxEl.value) || 0) : 0;
+          if (fxv > 0) nextMeta.fx_rate = fxv;
+          const otv = otEl ? (parseFloat(otEl.value) || 0) : 0;
+          nextMeta.orig_cost_twd = otv > 0 ? Math.round(otv) : (fxv > 0 ? Math.round(newBal * fxv) : (nextMeta.orig_cost_twd || 0));
+        }
+        const matchTx = findMatchingCdTxForAccount(a);
+        if (matchTx) {
+          const txMeta = Object.assign({}, matchTx.meta || {}, {
+            start_date: nextMeta.start_date || matchTx.tx_date,
+            maturity_date: nextMeta.maturity_date || (matchTx.meta && matchTx.meta.maturity_date) || "",
+            rate: newRate,
+            expected_interest: nextMeta.expected_interest || 0
+          });
+          if (a.acct_type === "fx_cd") {
+            if (nextMeta.fx_rate) txMeta.fx_rate = nextMeta.fx_rate;
+            if (nextMeta.orig_cost_twd) txMeta.orig_cost_twd = nextMeta.orig_cost_twd;
+          }
+          await upsertRow("fin_transactions", "transactions", Object.assign({}, matchTx, {
+            tx_date: nextMeta.start_date || matchTx.tx_date,
+            name: newName,
+            broker: newInst,
+            price: newBal,
+            amount: newBal,
+            meta: txMeta
+          }));
+        }
+      }
       await upsertRow("fin_accounts", "accounts", Object.assign({}, a, {
-        name: document.getElementById("eaName").value.trim() || a.name,
+        name: newName,
         balance: newBal,
-        institution: document.getElementById("eaInst").value.trim(),
-        rate: parseFloat(document.getElementById("eaRate").value) || 0,
+        institution: newInst,
+        rate: newRate,
         meta: nextMeta
       }));
       editingAcctId = null; CV.renderAll(); CV.toast("已更新帳戶 ✓");
@@ -5013,11 +5108,6 @@
               <button type="button" class="pill sub ${cfMode === "transfer" ? "active" : ""}" data-cfmode="transfer">🔁 跨桶互轉</button>
               <button type="button" class="pill sub ${cfMode === "single" ? "active" : ""}" data-cfmode="single">➕ 單邊入出金</button>
             </div>
-          </div>
-          <div class="small-muted" style="margin-bottom:8px;">
-            ${cfMode === "transfer"
-              ? "例：把<b>美債配息轉去買美股</b> → 自動同時記一筆「美債流出 (−)」＋「美股流入 (+)」，並即時重算當月兩個項目的損益！"
-              : "例：銀行匯款入金美股、期貨出金回活存，寫入後自動更新對應月份的現金流量並重算損益！"}
           </div>
           ${cfMode === "transfer" ? `
             <div class="form-2">
@@ -6413,9 +6503,9 @@
             </div>
           </div>
           <div id="btPreviewBox" style="background:var(--surface-2,var(--surface-soft));border:1px solid var(--border);border-radius:10px;padding:8px 10px;font-size:11.5px;margin-bottom:8px;"></div>
-          <label style="display:flex;align-items:flex-start;gap:6px;font-size:11.5px;margin-bottom:10px;cursor:pointer;">
-            <input id="btSyncFuture" type="checkbox" checked style="margin-top:2px;" />
-            <span><b>同步套用至目前與未來已建立月份</b>（${CV.esc(futureHint)}）<br><span class="small-muted">${formMode === "add" ? "會自動將這張新卡加入上述尚未包含它的月份" : "會更新上述月份中尚未繳清的該卡結帳日／繳款日，不影響歷史已繳紀錄"}</span></span>
+          <label style="display:flex;align-items:center;gap:6px;font-size:12px;margin-bottom:10px;cursor:pointer;">
+            <input id="btSyncFuture" type="checkbox" checked />
+            <span><b>同步套用至未繳與未來月份</b>（${CV.esc(futureHint)}）</span>
           </label>
           <button id="btSaveBtn" type="button" class="primary-btn">💾 儲存卡片設定</button>
         `;
@@ -6538,11 +6628,6 @@
 
       // ---- List Mode ----
       document.getElementById("waBody").innerHTML = `
-        <div class="small-muted" style="margin-bottom:8px;font-size:11.5px;line-height:1.45;">
-          ${isSeeded
-            ? "管理未來每個月要自動列出的信用卡／貸款項目，以及各卡的結帳日與繳款日假日調整規則。"
-            : `已自動從最近月份讀取 <b>${activeTpls.length}</b> 張卡片／帳單項目；您可以新增新卡、編輯假日規則或移除剪卡，變更會自動同步雲端並套用至後續月份。`}
-        </div>
         <div class="row-btns" style="margin-bottom:9px;">
           <button id="btAddNewBtn" type="button" class="primary-btn" style="flex:1;padding:8px 10px;font-size:12.5px;">➕ 新增信用卡／項目</button>
           <button id="btRecalcCurYmBtn" type="button" class="ghost-btn" style="padding:8px 10px;font-size:12px;">🔄 重算 ${CV.esc(curYm)} 日期</button>
@@ -6700,10 +6785,9 @@
     <div id="wPasteModal" class="modal-bg" role="dialog" aria-modal="true">
       <div class="modal-box">
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
-          <span style="font-size:15.5px;font-weight:800;">📋 批次貼上表格 / CSV / JSON 匯入</span>
+          <span style="font-size:15.5px;font-weight:800;">📋 批次貼上匯入 (Tab / CSV / JSON)</span>
           <button id="wpCloseBtn" type="button" class="icon-btn">✕</button>
         </div>
-        <div class="small-muted" style="margin-bottom:8px;">從試算表或券商複製多列貼上即可（自動辨識 Tab / CSV / JSON 並防重複）！</div>
         <div class="form-2">
           <div>
             <label class="lbl">預設資料類型</label>
@@ -6739,7 +6823,7 @@
     <div id="wSnapModal" class="modal-bg" role="dialog" aria-modal="true">
       <div class="modal-box">
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
-          <span style="font-size:15.5px;font-weight:800;">📸 一鍵建立／更新月損益快照</span>
+          <span style="font-size:15.5px;font-weight:800;">📸 建立／更新月損益快照</span>
           <button id="wsCloseBtn" type="button" class="icon-btn">✕</button>
         </div>
         <div id="wsAutoSummary" style="background:var(--surface-soft);border-radius:10px;padding:9px 11px;font-size:12px;margin-bottom:9px;"></div>
@@ -6751,8 +6835,8 @@
           </div>
         </div>
         <div style="display:flex;justify-content:space-between;align-items:center;margin:2px 0 6px;">
-          <span style="font-size:11.5px;font-weight:800;">💸 本月各帳戶淨匯入／匯出（防損益失真）</span>
-          <button type="button" id="wsPullCfBtn" class="mini-btn" style="color:var(--primary);font-size:10.5px;">🔄 帶入資金調度表</button>
+          <span style="font-size:11.5px;font-weight:800;">💸 本月淨匯入／匯出</span>
+          <button type="button" id="wsPullCfBtn" class="mini-btn" style="color:var(--primary);font-size:10.5px;">🔄 帶入資金調度</button>
         </div>
         <div class="form-2">
           <div><label class="lbl">美股現金流 (USD)</label><input id="wsCfUs" class="inp" type="number" step="any" value="0" /><div id="wsCfUsTwdLbl" class="small-muted" style="font-size:10.5px;"></div></div>
@@ -6766,8 +6850,7 @@
           <div><label class="lbl">期貨現金流 (TWD)</label><input id="wsCfFut" class="inp" type="number" step="any" value="0" /></div>
           <div><label class="lbl">福儲提撥 (TWD)</label><input id="wsCfPen" class="inp" type="number" step="any" value="0" /></div>
         </div>
-        <div class="small-muted" style="margin-bottom:8px;">儲存後將自動套用 81 欄連鎖公式計算各項損益，並以你指定的匯率換算美金項目！</div>
-        <button id="wsCommitBtn" type="button" class="primary-btn">✅ 儲存並動態重算本月＆隔月損益</button>
+        <button id="wsCommitBtn" type="button" class="primary-btn">✅ 儲存並重算本月＆隔月損益</button>
       </div>
     </div>
 
@@ -6775,10 +6858,9 @@
     <div id="wRsuModal" class="modal-bg" role="dialog" aria-modal="true">
       <div class="modal-box" style="max-width:480px;">
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
-          <span style="font-size:15.5px;font-weight:800;">✨ RSU 獎勵排程＆未來預估（免預扣稅）</span>
+          <span style="font-size:15.5px;font-weight:800;">✨ RSU 歸屬排程＆預估</span>
           <button id="wrCloseBtn" type="button" class="icon-btn">✕</button>
         </div>
-        <div class="small-muted" style="margin-bottom:8px;">依各獎勵 ID 歸屬時間表計算：<b>歸屬現金流 = 各筆股數 × 獎勵成本 (USD)</b>，<b>預估市值 = 總股數 × 預估股價 (100% 實拿)</b>。</div>
         <div class="form-2">
           <div><label class="lbl">預估起始月份</label><input id="wrStartYm" class="inp" type="month" /></div>
           <div><label class="lbl">預估結束月份</label><input id="wrEndYm" class="inp" type="month" /></div>
@@ -6832,7 +6914,6 @@
 
     document.getElementById("waTitle").textContent = isNew ? "💸 新增出入金／資金調度" : "✏️ 編輯出入金／現金流";
     document.getElementById("waBody").innerHTML = `
-      <div class="small-muted" style="margin-bottom:8px;">修改資產桶、流向、日期或金額後，會自動扣回原月份現金流並重算新月份投資損益！</div>
       <div class="form-2">
         <div>
           <label class="lbl">所屬投資項目（資產桶）</label>
@@ -7395,6 +7476,701 @@
     wAddModal.classList.add("open");
   }
 
+  // ---- Time Deposit (TWD / FX CD) Rollover Helpers & Modal ----
+  function addCdTenorDate(baseYmd, mode) {
+    const ref = (baseYmd && String(baseYmd).length >= 10) ? String(baseYmd).slice(0, 10) : CV.localToday();
+    const [y, m, d] = ref.split("-").map(Number);
+    if (!y || !m || !d) return CV.localToday();
+    const fmtUtc = (dt) => `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, "0")}-${String(dt.getUTCDate()).padStart(2, "0")}`;
+    const mDay = String(mode || "").match(/^\+?(\d+)d$/i);
+    if (mDay) {
+      const addD = parseInt(mDay[1], 10) || 0;
+      return fmtUtc(new Date(Date.UTC(y, m - 1, d + addD)));
+    }
+    const mMon = String(mode || "").match(/^\+?(\d+)m$/i);
+    if (mMon) {
+      const addM = parseInt(mMon[1], 10) || 0;
+      const targetIdx = (m - 1) + addM;
+      const ny = y + Math.floor(targetIdx / 12);
+      const nm = ((targetIdx % 12) + 12) % 12;
+      const lastDay = new Date(Date.UTC(ny, nm + 1, 0)).getUTCDate();
+      return fmtUtc(new Date(Date.UTC(ny, nm, Math.min(d, lastDay))));
+    }
+    return ref;
+  }
+
+  function inferCdTenorMode(startDate, matDate) {
+    if (!startDate || !matDate) return "+3m";
+    const days = daysBetween(startDate, matDate);
+    if (!(days > 0)) return "+3m";
+    if (days <= 21) return "+14d";
+    if (days <= 45) return "+1m";
+    if (days <= 120) return "+3m";
+    if (days <= 220) return "+6m";
+    if (days <= 310) return "+9m";
+    return "+12m";
+  }
+
+  function calcCdExpectedInterest(principal, annualRate, startDate, endDate, isFx) {
+    const p = Math.max(0, Number(principal) || 0);
+    const r = Math.max(0, Number(annualRate) || 0);
+    const days = (startDate && endDate) ? Math.max(0, daysBetween(startDate, endDate)) : 0;
+    const raw = p * r * days / 365;
+    return isFx ? Number(raw.toFixed(2)) : Math.round(raw);
+  }
+
+  function calcCdRolloverMetrics(cfg) {
+    const isFx = !!cfg.isFx;
+    const dec = isFx ? 2 : 0;
+    const roundNat = v => isFx ? Number((Number(v) || 0).toFixed(2)) : Math.round(Number(v) || 0);
+    const oldPrincipal = Math.max(0, Number(cfg.oldPrincipal) || 0);
+    const oldInterest = Math.max(0, Number(cfg.oldInterest) || 0);
+    const oldMaturityNative = roundNat(oldPrincipal + oldInterest);
+    const oldStartDate = cfg.oldStartDate || "";
+    const settleDate = cfg.settleDate || "";
+    const oldDays = (oldStartDate && settleDate) ? Math.max(0, daysBetween(oldStartDate, settleDate)) : 0;
+
+    const effOldEntryFx = isFx ? (Number(cfg.oldEntryFx) > 0 ? Number(cfg.oldEntryFx) : 1) : 1;
+    const effSettleFx = isFx ? (Number(cfg.settleFx) > 0 ? Number(cfg.settleFx) : effOldEntryFx) : 1;
+    const origCostTwd = isFx
+      ? (Number(cfg.oldOrigCostTwd) > 0 ? Number(cfg.oldOrigCostTwd) : Math.round(oldPrincipal * effOldEntryFx))
+      : Math.round(oldPrincipal);
+    const oldMaturityTwd = isFx ? (oldMaturityNative * effSettleFx) : oldMaturityNative;
+    const interestTwd = isFx ? (oldInterest * effSettleFx) : oldInterest;
+    const fxPnlTwd = isFx ? (oldPrincipal * effSettleFx - origCostTwd) : 0;
+    const pnlTwd = isFx ? (oldMaturityTwd - origCostTwd) : oldInterest;
+
+    const nativeRet = oldPrincipal > 0 ? (oldInterest / oldPrincipal) : null;
+    const twdRet = origCostTwd > 0 ? (pnlTwd / origCostTwd) : null;
+    const oldIrrTwd = (origCostTwd > 0 && oldMaturityTwd > 0 && oldDays >= 1)
+      ? computeXirr([{ date: oldStartDate, amount: -origCostTwd }, { date: settleDate, amount: oldMaturityTwd }])
+      : null;
+    const oldIrrNative = (oldPrincipal > 0 && oldMaturityNative > 0 && oldDays >= 1)
+      ? computeXirr([{ date: oldStartDate, amount: -oldPrincipal }, { date: settleDate, amount: oldMaturityNative }])
+      : null;
+
+    const newPrincipal = Math.max(0, Number(cfg.newPrincipal) || 0);
+    const newStartDate = cfg.newStartDate || settleDate;
+    const newMatDate = cfg.newMatDate || "";
+    const newDays = (newStartDate && newMatDate) ? Math.max(0, daysBetween(newStartDate, newMatDate)) : 0;
+    const newRate = Math.max(0, Number(cfg.newRate) || 0);
+    const effNewEntryFx = isFx ? (Number(cfg.newEntryFx) > 0 ? Number(cfg.newEntryFx) : effSettleFx) : 1;
+    const newOrigCostTwd = isFx
+      ? (Number(cfg.newOrigCostTwdOverride) > 0 ? Math.round(Number(cfg.newOrigCostTwdOverride)) : Math.round(newPrincipal * effNewEntryFx))
+      : Math.round(newPrincipal);
+    const newExpectedInterest = calcCdExpectedInterest(newPrincipal, newRate, newStartDate, newMatDate, isFx);
+    const newExpectedMaturityNative = roundNat(newPrincipal + newExpectedInterest);
+    const cashDiffNative = roundNat(oldMaturityNative - newPrincipal);
+    const cashDiffTwd = Math.round(cashDiffNative * effSettleFx);
+    const chainRealizedPnlTwd = Math.round((Number(cfg.priorChainPnlTwd) || 0) + pnlTwd);
+
+    return {
+      isFx, dec,
+      oldPrincipal, oldInterest, oldMaturityNative, oldDays,
+      effOldEntryFx, effSettleFx,
+      origCostTwd: Math.round(origCostTwd),
+      oldMaturityTwd: Math.round(oldMaturityTwd),
+      interestTwd: Math.round(interestTwd),
+      fxPnlTwd: Math.round(fxPnlTwd),
+      pnlTwd: Math.round(pnlTwd),
+      nativeRet, twdRet, oldIrrTwd, oldIrrNative,
+      newPrincipal, newStartDate, newMatDate, newDays, newRate,
+      effNewEntryFx, newOrigCostTwd,
+      newExpectedInterest, newExpectedMaturityNative,
+      cashDiffNative, cashDiffTwd, chainRealizedPnlTwd
+    };
+  }
+
+  function openRollCdModal(target = {}) {
+    const oldAcct = target.acct || (target.tx ? findMatchingCdAccountForTx(target.tx) : null);
+    const oldTx = target.tx || (target.acct ? findMatchingCdTxForAccount(target.acct) : null);
+    if (!oldAcct && !oldTx) return;
+
+    const cdType = (oldTx && (oldTx.tx_type === "fx_cd" || oldTx.tx_type === "twd_cd"))
+      ? oldTx.tx_type
+      : ((oldAcct && (oldAcct.acct_type === "fx_cd" || oldAcct.acct_type === "twd_cd")) ? oldAcct.acct_type : "twd_cd");
+    const ccy = String((oldTx && oldTx.currency) || (oldAcct && oldAcct.currency) || (cdType === "fx_cd" ? "USD" : "TWD")).toUpperCase();
+    const isFx = cdType === "fx_cd" || ccy !== "TWD";
+    const tm = (oldTx && oldTx.meta) || {};
+    const am = (oldAcct && oldAcct.meta) || {};
+
+    const oldName = (oldAcct && oldAcct.name) || (oldTx && (oldTx.name || oldTx.symbol)) || (isFx ? `${ccy} 外幣定存` : "台幣定存");
+    const oldBroker = (oldAcct && oldAcct.institution) || (oldTx && oldTx.broker) || "";
+    const oldSymbol = (oldTx && oldTx.symbol) || (isFx ? `${ccy}-CD` : "TWD-CD");
+    const oldPrincipal = Number((oldTx && oldTx.amount) || (oldAcct && oldAcct.balance) || 0);
+    const oldStartDate = String((oldTx && oldTx.tx_date) || am.start_date || CV.localToday()).slice(0, 10);
+    const oldMatDate = String(tm.maturity_date || am.maturity_date || CV.localToday()).slice(0, 10);
+    const oldRate = Number((oldAcct && oldAcct.rate) || tm.rate || 0);
+    const liveFx = isFx ? fxRate(ccy) : 1;
+    const storedOrigTwd = Number(tm.orig_cost_twd || am.orig_cost_twd || 0);
+    const initOldEntryFx = isFx
+      ? (Number(tm.fx_rate || am.fx_rate) || (storedOrigTwd > 0 && oldPrincipal > 0 ? Number((storedOrigTwd / oldPrincipal).toFixed(4)) : liveFx))
+      : 1;
+    const initSettleDate = oldMatDate || CV.localToday();
+    const initOldInt = Number(oldTx && oldTx.dividend) > 0
+      ? Number(oldTx.dividend)
+      : (Number(am.expected_interest || tm.expected_interest) > 0
+        ? Number(am.expected_interest || tm.expected_interest)
+        : calcCdExpectedInterest(oldPrincipal, oldRate, oldStartDate, initSettleDate, isFx));
+    const initTenor = inferCdTenorMode(oldStartDate, oldMatDate);
+    const initNewStart = initSettleDate;
+    const initNewMat = addCdTenorDate(initNewStart, initTenor);
+    const initNewPrincipal = isFx ? Number((oldPrincipal + initOldInt).toFixed(2)) : Math.round(oldPrincipal + initOldInt);
+    const priorRollCount = Number(tm.roll_count || am.roll_count || 0);
+    const priorChainPnlTwd = Number(tm.roll_chain_pnl_twd || am.roll_chain_pnl_twd || 0);
+    const initOrigTwdDisplay = isFx ? (storedOrigTwd > 0 ? Math.round(storedOrigTwd) : Math.round(oldPrincipal * initOldEntryFx)) : Math.round(oldPrincipal);
+
+    let rollMode = "principal_plus_interest";
+    let activeTenor = initTenor;
+    let userEditedNewStart = false;
+    let userEditedNewMat = false;
+    let userEditedOldEntryFx = false;
+    let userEditedNewEntryFx = false;
+    let userEditedNewOrigTwd = false;
+
+    document.getElementById("waTitle").textContent = `🔄 定存一鍵轉期：${oldName}`;
+    document.getElementById("waBody").innerHTML = `
+      <div style="background:var(--surface-soft);border:1px solid var(--border);border-radius:10px;padding:9px 11px;font-size:12px;margin-bottom:9px;line-height:1.55;">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">
+          <b>${isFx ? "💱" : "🏦"} 原定存：${CV.esc(oldName)}（${ccy} ${CV.fmt(oldPrincipal)}）</b>
+          ${target.fromTxModal && oldTx ? `<button type="button" id="rcBackEditBtn" class="mini-btn" style="padding:1px 7px;font-size:10.5px;">← 返回編輯</button>` : ""}
+        </div>
+        <div class="small-muted" style="margin-top:2px;">
+          原期間 ${CV.esc(oldStartDate)} → ${CV.esc(oldMatDate)}・原年利率 <b>${(oldRate * 100).toFixed(2)}%</b>${oldBroker ? `・${CV.esc(oldBroker)}` : ""}
+        </div>
+        ${isFx ? `<div class="small-muted" style="margin-top:1px;">原進場匯率 <b>${initOldEntryFx}</b>・原台幣成本 <b style="color:var(--ink);">NT$ ${CV.fmt(initOrigTwdDisplay)}</b></div>` : ""}
+        ${priorRollCount > 0 ? `<div style="font-size:11px;color:var(--primary);font-weight:700;margin-top:2px;">🔄 此定存已歷經 ${priorRollCount} 次轉期・前期累計已實現損益 ${priorChainPnlTwd >= 0 ? "+" : ""}NT$ ${CV.fmt(priorChainPnlTwd)}</div>` : ""}
+      </div>
+
+      <div style="font-size:12px;font-weight:800;color:var(--rose);margin-bottom:6px;">① 🏁 結算本期定存（本金＋利息${isFx ? "＋匯率" : ""}）</div>
+      <div class="form-2">
+        <div><label class="lbl">本期到期／結算日 *</label><input id="rcSettleDate" class="inp" type="date" value="${CV.esc(initSettleDate)}" /></div>
+        <div>
+          <label class="lbl" style="display:flex;justify-content:space-between;align-items:center;gap:4px;">
+            <span>本期實際利息 (${ccy}) *</span>
+            <button type="button" id="rcCalcOldIntBtn" class="mini-btn" style="padding:0 5px;font-size:10px;color:var(--primary);">🧮 利率試算</button>
+          </label>
+          <input id="rcOldInt" class="inp" type="number" step="any" min="0" value="${initOldInt}" />
+        </div>
+      </div>
+      ${isFx ? `
+        <div class="form-2">
+          <div>
+            <label class="lbl">本期原進場匯率</label>
+            <input id="rcOldEntryFx" class="inp" type="number" step="0.0001" min="0.0001" value="${initOldEntryFx}" />
+          </div>
+          <div>
+            <label class="lbl" style="display:flex;justify-content:space-between;align-items:center;gap:4px;">
+              <span>本期結算匯率 *</span>
+              <button type="button" id="rcLiveSettleFxBtn" class="mini-btn" style="padding:0 5px;font-size:10px;color:var(--primary);">即期 ${liveFx}</button>
+            </label>
+            <input id="rcSettleFx" class="inp" type="number" step="0.0001" min="0.0001" value="${liveFx}" />
+          </div>
+        </div>` : ""}
+
+      <div style="font-size:12px;font-weight:800;color:var(--emerald);margin:8px 0 6px;padding-top:8px;border-top:1px dashed var(--border);">② ⚡ 設定新一期定存（起迄日・利率${isFx ? "・匯率" : ""}）</div>
+      <div style="display:flex;gap:5px;flex-wrap:wrap;margin-bottom:7px;">
+        <button type="button" class="pill sub active" data-rc-mode="principal_plus_interest" style="font-size:11px;padding:4px 9px;">💰 本息續存</button>
+        <button type="button" class="pill sub" data-rc-mode="principal_only" style="font-size:11px;padding:4px 9px;">🏦 僅本金續存</button>
+        <button type="button" class="pill sub" data-rc-mode="custom" style="font-size:11px;padding:4px 9px;">✏️ 自訂新本金</button>
+      </div>
+      <div class="form-2">
+        <div><label class="lbl">新期本金 (${ccy}) *</label><input id="rcNewPrincipal" class="inp" type="number" step="any" min="0" value="${initNewPrincipal}" /></div>
+        <div><label class="lbl">新期年利率 (%) *</label><input id="rcNewRatePct" class="inp" type="number" step="0.01" min="0" value="${Number((oldRate * 100).toFixed(4))}" placeholder="例：4.25" /></div>
+      </div>
+      <div class="form-2">
+        <div><label class="lbl">新期起息日 *</label><input id="rcNewStart" class="inp" type="date" value="${CV.esc(initNewStart)}" /></div>
+        <div><label class="lbl">新期到期日 *</label><input id="rcNewMat" class="inp" type="date" value="${CV.esc(initNewMat)}" /></div>
+      </div>
+      <div style="display:flex;gap:4px;flex-wrap:wrap;margin:-2px 0 8px;">
+        <span class="small-muted" style="font-size:10.5px;align-self:center;margin-right:2px;">快選存期：</span>
+        ${[["+14d", "14天"], ["+1m", "1個月"], ["+3m", "3個月"], ["+6m", "6個月"], ["+9m", "9個月"], ["+12m", "1年"]].map(([k, lbl]) =>
+          `<button type="button" class="mini-btn" data-rc-tenor="${k}" style="padding:1px 6px;font-size:10.5px;color:var(--primary);${k === initTenor ? "background:var(--primary-soft);font-weight:800;" : ""}">${lbl}</button>`
+        ).join("")}
+      </div>
+      ${isFx ? `
+        <div class="form-2">
+          <div>
+            <label class="lbl" style="display:flex;justify-content:space-between;align-items:center;gap:3px;flex-wrap:wrap;">
+              <span>新期匯率 *</span>
+              <span style="display:inline-flex;gap:2px;">
+                <button type="button" id="rcNewFxSameBtn" class="mini-btn" style="padding:0 4px;font-size:9.5px;color:var(--primary);">同結算</button>
+                <button type="button" id="rcNewFxLiveBtn" class="mini-btn" style="padding:0 4px;font-size:9.5px;">即期</button>
+                <button type="button" id="rcNewFxOrigBtn" class="mini-btn" style="padding:0 4px;font-size:9.5px;">原匯率</button>
+              </span>
+            </label>
+            <input id="rcNewEntryFx" class="inp" type="number" step="0.0001" min="0.0001" value="${liveFx}" />
+          </div>
+          <div>
+            <label class="lbl">新期台幣成本 (NT$)</label>
+            <input id="rcNewOrigTwd" class="inp" type="number" step="1" min="0" value="${Math.round(initNewPrincipal * liveFx)}" />
+          </div>
+        </div>` : ""}
+      <div class="form-2">
+        <div><label class="lbl">新期定存名稱</label><input id="rcNewName" class="inp" type="text" value="${CV.esc(oldName)}" /></div>
+        <div><label class="lbl">銀行／機構</label><input id="rcNewBroker" class="inp" type="text" value="${CV.esc(oldBroker)}" /></div>
+      </div>
+      <div style="margin-bottom:8px;">
+        <label class="lbl">備註（選填・留空自動帶入轉期摘要）</label>
+        <input id="rcNote" class="inp" type="text" placeholder="例：到期本息自動轉期優利定存" />
+      </div>
+
+      <div id="rcSummaryBox" style="background:var(--primary-soft);border:1px solid color-mix(in srgb,var(--primary) 25%,transparent);border-radius:10px;padding:10px 11px;margin-bottom:8px;font-size:12px;line-height:1.58;"></div>
+
+      <label style="font-size:11.5px;display:flex;align-items:flex-start;gap:6px;margin-bottom:10px;cursor:pointer;font-weight:700;">
+        <input type="checkbox" id="rcSyncBkChk" style="margin-top:2px;" />
+        <span id="rcSyncBkLbl">📒 同步將本期定存利息寫入「記帳簿」與「月損益」（避免漏記利息收入）</span>
+      </label>
+
+      <div class="row-btns">
+        <button id="rcCommitBtn" type="button" class="primary-btn" style="flex:1;">🔄 確認轉期（結算本期損益＋開立新一期）</button>
+      </div>`;
+
+    function setRollModeUi(mode) {
+      rollMode = mode;
+      document.querySelectorAll("[data-rc-mode]").forEach(b => b.classList.toggle("active", b.dataset.rcMode === mode));
+    }
+
+    function syncPrincipalFromMode() {
+      const oldInt = Math.max(0, parseFloat(document.getElementById("rcOldInt").value) || 0);
+      const npEl = document.getElementById("rcNewPrincipal");
+      if (rollMode === "principal_plus_interest") {
+        npEl.value = isFx ? Number((oldPrincipal + oldInt).toFixed(2)) : Math.round(oldPrincipal + oldInt);
+        userEditedNewOrigTwd = false;
+      } else if (rollMode === "principal_only") {
+        npEl.value = isFx ? Number(oldPrincipal.toFixed(2)) : Math.round(oldPrincipal);
+        userEditedNewOrigTwd = false;
+      }
+    }
+
+    function readCdRollState() {
+      const settleDate = document.getElementById("rcSettleDate").value || CV.localToday();
+      const oldInterest = Math.max(0, parseFloat(document.getElementById("rcOldInt").value) || 0);
+      const oldEntryFx = isFx ? (parseFloat(document.getElementById("rcOldEntryFx").value) || liveFx) : 1;
+      const settleFx = isFx ? (parseFloat(document.getElementById("rcSettleFx").value) || liveFx) : 1;
+      const newPrincipal = Math.max(0, parseFloat(document.getElementById("rcNewPrincipal").value) || 0);
+      const newRatePct = Math.max(0, parseFloat(document.getElementById("rcNewRatePct").value) || 0);
+      const newRate = Number((newRatePct / 100).toFixed(6));
+      const newStartDate = document.getElementById("rcNewStart").value || settleDate;
+      const newMatDate = document.getElementById("rcNewMat").value || "";
+      const newEntryFx = isFx ? (parseFloat(document.getElementById("rcNewEntryFx").value) || settleFx) : 1;
+      const newOrigTwdEl = document.getElementById("rcNewOrigTwd");
+      if (isFx && newOrigTwdEl && !userEditedNewOrigTwd) {
+        newOrigTwdEl.value = Math.round(newPrincipal * newEntryFx);
+      }
+      const newOrigCostTwdOverride = (isFx && newOrigTwdEl && userEditedNewOrigTwd) ? (parseFloat(newOrigTwdEl.value) || 0) : null;
+      const oldOrigCostTwd = (isFx && !userEditedOldEntryFx && storedOrigTwd > 0) ? storedOrigTwd : Math.round(oldPrincipal * oldEntryFx);
+      const newName = document.getElementById("rcNewName").value.trim() || oldName;
+      const newBroker = document.getElementById("rcNewBroker").value.trim();
+      const customNote = document.getElementById("rcNote").value.trim();
+      const syncBk = document.getElementById("rcSyncBkChk").checked;
+
+      const calc = calcCdRolloverMetrics({
+        isFx, oldPrincipal, oldStartDate, settleDate, oldInterest,
+        oldEntryFx, oldOrigCostTwd, settleFx,
+        newPrincipal, newStartDate, newMatDate, newRate,
+        newEntryFx, newOrigCostTwdOverride, priorChainPnlTwd
+      });
+      return {
+        settleDate, oldInterest, oldEntryFx, settleFx,
+        newPrincipal, newRatePct, newRate, newStartDate, newMatDate,
+        newEntryFx, newName, newBroker, customNote, syncBk, rollMode, calc
+      };
+    }
+
+    function refreshCdRollPreview() {
+      const s = readCdRollState();
+      const c = s.calc;
+      const box = document.getElementById("rcSummaryBox");
+      const bkLbl = document.getElementById("rcSyncBkLbl");
+      if (bkLbl) {
+        bkLbl.textContent = `📒 同步將本期定存利息（NT$ ${CV.fmt(c.interestTwd)}）寫入「記帳簿」與「月損益」（${s.settleDate.slice(0, 7)}）`;
+      }
+      if (!box) return;
+      const cashDiffNote = Math.abs(c.cashDiffNative) > (isFx ? 0.01 : 0.5)
+        ? (c.cashDiffNative > 0
+          ? `💵 本次領回活存：<b>${ccy} ${CV.fmt(c.cashDiffNative)}</b>${isFx ? `（≈ NT$ ${CV.fmt(c.cashDiffTwd)}）` : ""}`
+          : `➕ 本次額外增存本金：<b>${ccy} ${CV.fmt(Math.abs(c.cashDiffNative))}</b>${isFx ? `（≈ NT$ ${CV.fmt(Math.abs(c.cashDiffTwd))}）` : ""}`)
+        : `🔁 完整本息續存（無額外現金進出）`;
+
+      box.innerHTML = `
+        <div style="font-weight:800;margin-bottom:4px;color:var(--ink);">📊 本期定存結算損益試算（持有 ${c.oldDays} 天）</div>
+        <div style="display:flex;justify-content:space-between;gap:8px;">
+          <span>🏁 本期到期本息（本金 ${CV.fmt(c.oldPrincipal)} ＋ 息 ${CV.fmt(c.oldInterest)}）</span>
+          <b>${ccy} ${CV.fmt(c.oldMaturityNative)}</b>
+        </div>
+        ${isFx ? `
+          <div style="display:flex;justify-content:space-between;gap:8px;font-size:11.5px;">
+            <span class="small-muted">原台幣成本（匯率 ${c.effOldEntryFx}）→ 到期換算（匯率 ${c.effSettleFx}）</span>
+            <span>NT$ ${CV.fmt(c.origCostTwd)} → <b>NT$ ${CV.fmt(c.oldMaturityTwd)}</b></span>
+          </div>
+          <div style="display:flex;justify-content:space-between;gap:8px;font-size:11.5px;">
+            <span>💵 利息損益（${ccy} ${CV.fmt(c.oldInterest)} × ${c.effSettleFx}）</span>
+            <b style="color:var(--emerald);">+NT$ ${CV.fmt(c.interestTwd)}</b>
+          </div>
+          <div style="display:flex;justify-content:space-between;gap:8px;font-size:11.5px;">
+            <span>💱 匯兌損益（本金匯差 ${c.effOldEntryFx} → ${c.effSettleFx}）</span>
+            <b style="color:${c.fxPnlTwd >= 0 ? "var(--emerald)" : "var(--rose)"};">${c.fxPnlTwd >= 0 ? "+" : ""}NT$ ${CV.fmt(c.fxPnlTwd)}</b>
+          </div>
+          <div style="display:flex;justify-content:space-between;gap:8px;margin-top:4px;padding-top:4px;border-top:1px dashed var(--border);font-size:13px;">
+            <span><b>📈 本期含息含匯總損益${c.twdRet !== null ? ` (${fmtPct(c.twdRet, 2)})` : ""}</b></span>
+            <b style="color:${c.pnlTwd >= 0 ? "var(--emerald)" : "var(--rose)"};">${c.pnlTwd >= 0 ? "+" : ""}NT$ ${CV.fmt(c.pnlTwd)}</b>
+          </div>
+          <div class="small-muted" style="display:flex;justify-content:space-between;gap:8px;font-size:11px;">
+            <span>原幣報酬 ${fmtPct(c.nativeRet, 2)}${c.oldIrrNative !== null ? `・原幣年化 ${fmtPct(c.oldIrrNative, 2)}` : ""}</span>
+            <span>${c.oldIrrTwd !== null ? `台幣實質 IRR <b style="color:${c.oldIrrTwd >= 0 ? "var(--emerald)" : "var(--rose)"};">${fmtPct(c.oldIrrTwd, 2)}</b>` : ""}</span>
+          </div>
+        ` : `
+          <div style="display:flex;justify-content:space-between;gap:8px;margin-top:4px;padding-top:4px;border-top:1px dashed var(--border);font-size:13px;">
+            <span><b>📈 本期已實現利息損益${c.nativeRet !== null ? ` (${fmtPct(c.nativeRet, 2)})` : ""}</b></span>
+            <b style="color:${c.pnlTwd >= 0 ? "var(--emerald)" : "var(--rose)"};">${c.pnlTwd >= 0 ? "+" : ""}NT$ ${CV.fmt(c.pnlTwd)}</b>
+          </div>
+          ${c.oldIrrNative !== null ? `<div class="small-muted" style="text-align:right;font-size:11px;">實質年化 IRR <b style="color:var(--emerald);">${fmtPct(c.oldIrrNative, 2)}</b></div>` : ""}
+        `}
+
+        <div style="margin-top:6px;padding-top:6px;border-top:1px dashed var(--border);">
+          <div style="display:flex;justify-content:space-between;gap:8px;">
+            <span>⚡ 新一期本金（${CV.esc(s.newStartDate)} → ${CV.esc(s.newMatDate || "未選")}・${c.newDays}天）</span>
+            <b>${ccy} ${CV.fmt(c.newPrincipal)}</b>
+          </div>
+          ${isFx ? `
+            <div style="display:flex;justify-content:space-between;gap:8px;font-size:11.5px;">
+              <span class="small-muted">新期進場匯率 ${c.effNewEntryFx}・新期台幣成本</span>
+              <b>NT$ ${CV.fmt(c.newOrigCostTwd)}</b>
+            </div>` : ""}
+          <div style="display:flex;justify-content:space-between;gap:8px;font-size:11.5px;">
+            <span>🎯 預估新期到期息（年利率 ${s.newRatePct.toFixed(2)}%）</span>
+            <b style="color:var(--emerald);">+${ccy} ${CV.fmt(c.newExpectedInterest)}${isFx ? ` (≈NT$${CV.fmt(Math.round(c.newExpectedInterest * c.effNewEntryFx))})` : ""}</b>
+          </div>
+          <div class="small-muted" style="font-size:11px;margin-top:2px;">${cashDiffNote}</div>
+        </div>
+        ${priorRollCount > 0 ? `
+          <div style="display:flex;justify-content:space-between;gap:8px;margin-top:4px;padding-top:4px;border-top:1px dashed var(--border);font-size:11.5px;color:var(--primary);">
+            <span>🔗 轉期鏈累計已實現損益（第 ${priorRollCount + 1} 次）</span>
+            <b>${c.chainRealizedPnlTwd >= 0 ? "+" : ""}NT$ ${CV.fmt(c.chainRealizedPnlTwd)}</b>
+          </div>` : ""}
+        <div class="small-muted" style="margin-top:5px;padding-top:5px;border-top:1px solid color-mix(in srgb,var(--primary) 20%,transparent);font-size:11px;">
+          將同步更新：①「交易配息」結算本期並開立新一期 ②「現金負債」更新為新一期定存（${CV.esc(s.newStartDate)} → ${CV.esc(s.newMatDate || "未選")}）
+        </div>`;
+    }
+
+    const backBtn = document.getElementById("rcBackEditBtn");
+    if (backBtn && oldTx) backBtn.addEventListener("click", () => openEditTxModal(oldTx, false));
+
+    document.getElementById("rcCalcOldIntBtn").addEventListener("click", () => {
+      const sd = document.getElementById("rcSettleDate").value || CV.localToday();
+      const est = calcCdExpectedInterest(oldPrincipal, oldRate, oldStartDate, sd, isFx);
+      document.getElementById("rcOldInt").value = est;
+      syncPrincipalFromMode();
+      refreshCdRollPreview();
+      CV.toast(`已依原利率 ${(oldRate * 100).toFixed(2)}%（${daysBetween(oldStartDate, sd)}天）試算利息 ${ccy} ${CV.fmt(est)} ✓`);
+    });
+
+    document.getElementById("rcSettleDate").addEventListener("change", e => {
+      const sd = e.target.value;
+      if (sd && !userEditedNewStart) {
+        document.getElementById("rcNewStart").value = sd;
+        if (!userEditedNewMat) {
+          document.getElementById("rcNewMat").value = addCdTenorDate(sd, activeTenor);
+        }
+      }
+      refreshCdRollPreview();
+    });
+
+    document.getElementById("rcNewStart").addEventListener("change", e => {
+      userEditedNewStart = true;
+      if (e.target.value && !userEditedNewMat) {
+        document.getElementById("rcNewMat").value = addCdTenorDate(e.target.value, activeTenor);
+      }
+      refreshCdRollPreview();
+    });
+    document.getElementById("rcNewMat").addEventListener("change", () => { userEditedNewMat = true; refreshCdRollPreview(); });
+
+    document.querySelectorAll("[data-rc-mode]").forEach(btn => btn.addEventListener("click", () => {
+      setRollModeUi(btn.dataset.rcMode);
+      syncPrincipalFromMode();
+      refreshCdRollPreview();
+    }));
+
+    document.querySelectorAll("[data-rc-tenor]").forEach(btn => btn.addEventListener("click", () => {
+      activeTenor = btn.dataset.rcTenor;
+      userEditedNewMat = false;
+      const base = document.getElementById("rcNewStart").value || document.getElementById("rcSettleDate").value || CV.localToday();
+      document.getElementById("rcNewMat").value = addCdTenorDate(base, activeTenor);
+      document.querySelectorAll("[data-rc-tenor]").forEach(b => {
+        const on = b.dataset.rcTenor === activeTenor;
+        b.style.background = on ? "var(--primary-soft)" : "";
+        b.style.fontWeight = on ? "800" : "";
+      });
+      refreshCdRollPreview();
+    }));
+
+    document.getElementById("rcOldInt").addEventListener("input", () => {
+      syncPrincipalFromMode();
+      refreshCdRollPreview();
+    });
+
+    document.getElementById("rcNewPrincipal").addEventListener("input", () => {
+      setRollModeUi("custom");
+      userEditedNewOrigTwd = false;
+      refreshCdRollPreview();
+    });
+
+    if (isFx) {
+      document.getElementById("rcOldEntryFx").addEventListener("input", () => { userEditedOldEntryFx = true; refreshCdRollPreview(); });
+      document.getElementById("rcSettleFx").addEventListener("input", e => {
+        if (!userEditedNewEntryFx) {
+          document.getElementById("rcNewEntryFx").value = e.target.value;
+          userEditedNewOrigTwd = false;
+        }
+        refreshCdRollPreview();
+      });
+      document.getElementById("rcLiveSettleFxBtn").addEventListener("click", () => {
+        document.getElementById("rcSettleFx").value = liveFx;
+        if (!userEditedNewEntryFx) {
+          document.getElementById("rcNewEntryFx").value = liveFx;
+          userEditedNewOrigTwd = false;
+        }
+        refreshCdRollPreview();
+      });
+      document.getElementById("rcNewEntryFx").addEventListener("input", () => {
+        userEditedNewEntryFx = true;
+        userEditedNewOrigTwd = false;
+        refreshCdRollPreview();
+      });
+      document.getElementById("rcNewOrigTwd").addEventListener("input", () => {
+        userEditedNewOrigTwd = true;
+        refreshCdRollPreview();
+      });
+      document.getElementById("rcNewFxSameBtn").addEventListener("click", () => {
+        document.getElementById("rcNewEntryFx").value = document.getElementById("rcSettleFx").value || liveFx;
+        userEditedNewEntryFx = false;
+        userEditedNewOrigTwd = false;
+        refreshCdRollPreview();
+      });
+      document.getElementById("rcNewFxLiveBtn").addEventListener("click", () => {
+        document.getElementById("rcNewEntryFx").value = liveFx;
+        userEditedNewEntryFx = true;
+        userEditedNewOrigTwd = false;
+        refreshCdRollPreview();
+      });
+      document.getElementById("rcNewFxOrigBtn").addEventListener("click", () => {
+        document.getElementById("rcNewEntryFx").value = document.getElementById("rcOldEntryFx").value || initOldEntryFx;
+        userEditedNewEntryFx = true;
+        userEditedNewOrigTwd = false;
+        refreshCdRollPreview();
+      });
+    }
+
+    ["rcNewRatePct", "rcNewName", "rcNewBroker"].forEach(id => {
+      const el = document.getElementById(id);
+      if (el) { el.addEventListener("input", refreshCdRollPreview); el.addEventListener("change", refreshCdRollPreview); }
+    });
+    refreshCdRollPreview();
+
+    document.getElementById("rcCommitBtn").addEventListener("click", async () => {
+      const s = readCdRollState();
+      const c = s.calc;
+      if (!s.settleDate) { CV.toast("請選擇本期到期／結算日"); return; }
+      if (!s.newStartDate || !s.newMatDate) { CV.toast("請選擇新一期的起息日與到期日"); return; }
+      if (s.newMatDate <= s.newStartDate) { CV.toast("新期到期日必須晚於新期起息日"); return; }
+      if (!(s.newPrincipal > 0)) { CV.toast("新期本金必須大於 0"); return; }
+      if (isFx && (!(s.oldEntryFx > 0) || !(s.settleFx > 0) || !(s.newEntryFx > 0))) {
+        CV.toast("外幣定存匯率必須大於 0"); return;
+      }
+
+      const btn = document.getElementById("rcCommitBtn");
+      btn.disabled = true;
+      btn.textContent = "⏳ 轉期結算儲存中...";
+      try {
+        const oldTxId = (oldTx && oldTx.id) ? oldTx.id : CV.uuid();
+        const newTxId = CV.uuid();
+        const ts = Date.now();
+        const oldDedupKey = (oldTx && oldTx.dedup_key) || `${cdType}|${oldStartDate}|${oldSymbol}|${oldPrincipal}|${ts}`;
+        const newDedupKey = `${cdType}|${s.newStartDate}|${oldSymbol}|${s.newPrincipal}|roll_${ts}`;
+
+        const rollToTag = `轉期至 ${s.newStartDate}→${s.newMatDate}`;
+        const pnlSummaryStr = isFx
+          ? `含息匯損益 ${c.pnlTwd >= 0 ? "+" : ""}NT$${CV.fmt(c.pnlTwd)}（息${ccy} ${CV.fmt(c.oldInterest)}・匯率 ${c.effOldEntryFx}→${c.effSettleFx}）`
+          : `利息 +NT$${CV.fmt(c.oldInterest)}`;
+        const rollFromTag = `轉期自 ${oldStartDate}→${s.settleDate}（${pnlSummaryStr}）`;
+        const oldNoteParts = [oldTx && oldTx.note && oldTx.note.trim(), rollToTag].filter(Boolean);
+        const newNote = s.customNote ? `${rollFromTag}・${s.customNote}` : rollFromTag;
+
+        const closedOldMeta = Object.assign({}, tm, {
+          start_date: oldStartDate,
+          maturity_date: s.settleDate,
+          rate: oldRate,
+          interest_twd: c.interestTwd,
+          fx_pnl_twd: c.fxPnlTwd,
+          pnl_twd: c.pnlTwd,
+          rolled_to: newTxId,
+          rolled_date: s.settleDate,
+          rolled_to_label: `${s.newStartDate} → ${s.newMatDate}`
+        });
+        if (isFx) {
+          closedOldMeta.fx_rate = c.effOldEntryFx;
+          closedOldMeta.orig_cost_twd = c.origCostTwd;
+          closedOldMeta.exit_fx_rate = c.effSettleFx;
+          closedOldMeta.maturity_twd = c.oldMaturityTwd;
+        }
+
+        const closedOldTxRow = Object.assign({
+          id: oldTxId,
+          tx_type: cdType,
+          tx_date: oldStartDate,
+          symbol: oldSymbol,
+          name: oldName,
+          broker: oldBroker,
+          currency: ccy,
+          shares: 1,
+          price: oldPrincipal,
+          amount: oldPrincipal,
+          dedup_key: oldDedupKey
+        }, oldTx || {}, {
+          id: oldTxId,
+          sell_date: s.settleDate,
+          sell_price: c.oldMaturityNative,
+          dividend: c.oldInterest,
+          realized_pnl: isFx ? c.pnlTwd : c.oldInterest,
+          dedup_key: oldDedupKey,
+          note: oldNoteParts.join("・"),
+          meta: closedOldMeta
+        });
+
+        const newOpenMeta = {
+          start_date: s.newStartDate,
+          maturity_date: s.newMatDate,
+          rate: s.newRate,
+          expected_interest: c.newExpectedInterest,
+          rolled_from: oldTxId,
+          rolled_date: s.settleDate,
+          rolled_from_label: `${oldStartDate} → ${s.settleDate}`,
+          rolled_from_pnl_twd: c.pnlTwd,
+          roll_chain_pnl_twd: c.chainRealizedPnlTwd,
+          roll_count: priorRollCount + 1,
+          roll_mode: s.rollMode
+        };
+        if (isFx) {
+          newOpenMeta.fx_rate = c.effNewEntryFx;
+          newOpenMeta.orig_cost_twd = c.newOrigCostTwd;
+        }
+
+        const newOpenTxRow = {
+          id: newTxId,
+          tx_type: cdType,
+          tx_date: s.newStartDate,
+          sell_date: null,
+          symbol: oldSymbol,
+          name: s.newName,
+          broker: s.newBroker,
+          currency: ccy,
+          shares: 1,
+          price: s.newPrincipal,
+          sell_price: 0,
+          amount: s.newPrincipal,
+          realized_pnl: 0,
+          dividend: 0,
+          dedup_key: newDedupKey,
+          note: newNote,
+          meta: newOpenMeta
+        };
+
+        const nextAcctMeta = Object.assign({}, am, {
+          start_date: s.newStartDate,
+          maturity_date: s.newMatDate,
+          expected_interest: c.newExpectedInterest,
+          tx_dedup_key: newDedupKey,
+          rolled_from: oldTxId,
+          rolled_date: s.settleDate,
+          roll_chain_pnl_twd: c.chainRealizedPnlTwd,
+          roll_count: priorRollCount + 1
+        });
+        delete nextAcctMeta.lot_idx;
+        if (isFx) {
+          nextAcctMeta.fx_rate = c.effNewEntryFx;
+          nextAcctMeta.orig_cost_twd = c.newOrigCostTwd;
+        }
+
+        const nextAcctRow = oldAcct
+          ? Object.assign({}, oldAcct, {
+              name: s.newName,
+              institution: s.newBroker || oldAcct.institution || s.newName,
+              currency: ccy,
+              balance: s.newPrincipal,
+              rate: s.newRate,
+              meta: nextAcctMeta
+            })
+          : {
+              acct_type: cdType,
+              name: s.newName,
+              institution: s.newBroker || s.newName,
+              currency: ccy,
+              balance: s.newPrincipal,
+              rate: s.newRate,
+              meta: nextAcctMeta,
+              sort_order: W.accounts.length + 1
+            };
+
+        await upsertRow("fin_transactions", "transactions", closedOldTxRow);
+        await upsertRow("fin_transactions", "transactions", newOpenTxRow);
+        await upsertRow("fin_accounts", "accounts", nextAcctRow);
+
+        let bkSyncedMsg = "";
+        if (s.syncBk && c.interestTwd > 0) {
+          const pnlKey = isFx ? "int_fx_cd" : "int_twd_cd";
+          const bkCatId = isFx ? "int_fx" : "int_cd";
+          const bkDedup = `cd_int|${oldTxId}|${s.settleDate}`;
+          const existingBk = W.transactions.find(x => x.dedup_key === bkDedup);
+          const bkRow = {
+            id: existingBk ? existingBk.id : CV.uuid(),
+            tx_type: "income",
+            tx_date: s.settleDate,
+            sell_date: null,
+            symbol: pnlKey,
+            name: `${oldName} 定存轉期息`,
+            broker: oldBroker,
+            currency: "TWD",
+            shares: 1,
+            price: c.interestTwd,
+            sell_price: 0,
+            amount: c.interestTwd,
+            realized_pnl: 0,
+            dividend: 0,
+            dedup_key: bkDedup,
+            note: isFx ? `外幣定存轉期息 ${ccy} ${CV.fmt(c.oldInterest)} × ${c.effSettleFx}` : `台幣定存轉期息（${oldStartDate}→${s.settleDate}）`,
+            meta: {
+              cat: pnlKey,
+              bk_cat: bkCatId,
+              orig_ccy: ccy,
+              orig_amt: c.oldInterest,
+              fx_rate: c.effSettleFx,
+              cd_tx_id: oldTxId
+            }
+          };
+          await upsertRow("fin_transactions", "transactions", bkRow);
+          const settleYm = s.settleDate.slice(0, 7);
+          const snap = W.snapshots.find(x => x.ym === settleYm && !x.is_forecast);
+          if (snap) {
+            const d = ensureSnapDetails(snap);
+            applyIncomePnlSync(d, settleYm, pnlKey, c.interestTwd);
+            await recalcAllSnapshots(true, new Set([settleYm, nextYmOf(settleYm)]));
+          }
+          bkSyncedMsg = `・已記帳息 NT$${CV.fmt(c.interestTwd)}`;
+        }
+
+        wAddModal.classList.remove("open");
+        CV.renderAll();
+        CV.toast(`已完成定存轉期（${s.newStartDate} → ${s.newMatDate}）！本期損益 ${c.pnlTwd >= 0 ? "+" : ""}NT$ ${CV.fmt(c.pnlTwd)}${bkSyncedMsg} ✓`);
+      } catch (err) {
+        btn.disabled = false;
+        btn.textContent = "🔄 確認轉期（結算本期損益＋開立新一期）";
+        CV.toast("定存轉期儲存失敗：" + (err && err.message ? err.message : err));
+      }
+    });
+    wAddModal.classList.add("open");
+  }
+
   // ---- Dedicated Option Editor Modal (Matches 選擇權(NYSE) exact formula!) ----
   function openEditOptionModal(tx, isNewPrefill = false) {
     const isNew = !tx || isNewPrefill;
@@ -7423,8 +8199,8 @@
 
     document.getElementById("waTitle").textContent = isNew ? "⚡ 新增選擇權交易" : `⚡ 編輯選擇權：${o.symbol} ${initSide} ${initOptType}${initStrike ? ` $${initStrike}` : ""}`;
     document.getElementById("waBody").innerHTML = `
-      <div class="small-muted" style="margin-bottom:8px;line-height:1.45;">
-        比照 <b>選擇權(NYSE)</b> 公式：每口 100 股、單邊手續費 <b>$0.65 (commission) + $0.01 (industry fee)</b>；未平倉價值為反向；到期自動結算不計平倉手續費。
+      <div class="small-muted" style="margin-bottom:8px;font-size:11px;">
+        每口 100 股・單邊費 $0.66・到期自動結算免平倉費
       </div>
       ${rollLineageHtml}
       <div class="form-2">
@@ -7672,6 +8448,17 @@
           <div id="etxBondBreakdown" class="small-muted" style="font-size:11px;line-height:1.5;"></div>
         </div>
       </details>
+      <div id="etxCdPanel" style="display:${(o.tx_type === "twd_cd" || o.tx_type === "fx_cd") ? "block" : "none"};background:var(--primary-soft);border:1px solid color-mix(in srgb,var(--primary) 25%,transparent);border-radius:10px;padding:8px 10px;margin-bottom:8px;">
+        <div style="font-size:11.5px;font-weight:800;color:var(--primary);margin-bottom:6px;">🏦 定存起迄與匯率設定</div>
+        <div class="form-2">
+          <div><label class="lbl">預定到期日</label><input id="etxCdMat" class="inp" type="date" value="${CV.esc(m.maturity_date || "")}" /></div>
+          <div><label class="lbl">預估到期息（原幣）</label><input id="etxCdExpInt" class="inp" type="number" step="any" value="${Number(m.expected_interest) || 0}" /></div>
+        </div>
+        <div id="etxCdFxRow" class="form-2" style="display:${o.tx_type === "fx_cd" ? "grid" : "none"};margin-top:6px;">
+          <div><label class="lbl">進場匯率</label><input id="etxCdFx" class="inp" type="number" step="0.0001" value="${Number(m.fx_rate) || (o.tx_type === "fx_cd" ? fxRate(o.currency) : 1)}" /></div>
+          <div><label class="lbl">原台幣成本 (NT$)</label><input id="etxCdOrigTwd" class="inp" type="number" step="1" value="${Number(m.orig_cost_twd) || ""}" placeholder="留空＝本金×匯率" /></div>
+        </div>
+      </div>
       <div class="form-2">
         <div>
           <label class="lbl" style="display:flex;justify-content:space-between;"><span id="etxAmtLbl">${o.tx_type === "bond" ? "實際交割總成本（全價）" : "投入成本總額"}</span><button type="button" id="etxCalcAmtBtn" class="mini-btn" style="padding:0 5px;font-size:10px;">${o.tx_type === "bond" ? "=全價重算" : "=股×買價"}</button></label>
@@ -7714,6 +8501,7 @@
       </div>
       <div class="row-btns">
         <button id="etxSaveBtn" type="button" class="primary-btn" style="flex:1;">💾 儲存明細</button>
+        ${!isNew && !o.sell_date && (o.tx_type === "twd_cd" || o.tx_type === "fx_cd") ? `<button id="etxCdRollBtn" type="button" class="mini-btn" style="color:var(--primary);">🔄 一鍵轉期</button>` : ""}
         ${!isNew && !o.sell_date && Number(o.shares) > 0 && !["twd_cd", "fx_cd", "insurance"].includes(o.tx_type) ? `<button id="etxPartialBtn" type="button" class="mini-btn" style="color:var(--primary);">✂️ 部分平倉</button>` : ""}
         ${!isNew && isStockDivScheduleRow(o) ? `<button id="etxBatchDelDivBtn" type="button" class="mini-btn" style="color:var(--rose);">🗑️ 批次扣回刪除</button>` : ""}
         ${!isNew ? `<button id="etxDelBtn" type="button" class="mini-btn" style="color:var(--rose);">🗑️ 刪除</button>` : ""}
@@ -7729,8 +8517,13 @@
         return;
       }
       const isBond = tp === "bond";
+      const isCd = tp === "twd_cd" || tp === "fx_cd";
       const bp = document.getElementById("etxBondPanel");
       if (bp) bp.style.display = isBond ? "block" : "none";
+      const cp = document.getElementById("etxCdPanel");
+      if (cp) cp.style.display = isCd ? "block" : "none";
+      const cfx = document.getElementById("etxCdFxRow");
+      if (cfx) cfx.style.display = tp === "fx_cd" ? "grid" : "none";
       const bsc = document.getElementById("etxBondSyncCpnBtn");
       if (bsc) bsc.style.display = isBond ? "inline-flex" : "none";
       const sl = document.getElementById("etxSharesLbl"); if (sl) sl.textContent = isBond ? "面額 Face Value (USD)" : "股數／口數／面額";
@@ -7977,6 +8770,21 @@
         newMeta.buy_accrued = bAcc;
         newMeta.buy_fee = bFee;
         if (Array.isArray(pendingBondCouponLogs)) newMeta.coupon_logs = pendingBondCouponLogs;
+      } else if (tp === "twd_cd" || tp === "fx_cd") {
+        if (rateVal > 0) newMeta.rate = rateVal;
+        newMeta.start_date = dt;
+        const cdMatEl = document.getElementById("etxCdMat");
+        const cdExpEl = document.getElementById("etxCdExpInt");
+        if (cdMatEl && cdMatEl.value) newMeta.maturity_date = cdMatEl.value;
+        if (cdExpEl) newMeta.expected_interest = Math.max(0, parseFloat(cdExpEl.value) || 0);
+        if (tp === "fx_cd") {
+          const cdFxEl = document.getElementById("etxCdFx");
+          const cdOrigEl = document.getElementById("etxCdOrigTwd");
+          const fxv = cdFxEl ? (parseFloat(cdFxEl.value) || 0) : 0;
+          if (fxv > 0) newMeta.fx_rate = fxv;
+          const otv = cdOrigEl ? (parseFloat(cdOrigEl.value) || 0) : 0;
+          newMeta.orig_cost_twd = otv > 0 ? Math.round(otv) : (fxv > 0 ? Math.round(amt * fxv) : (newMeta.orig_cost_twd || 0));
+        }
       } else if (rateVal > 0) {
         newMeta.rate = rateVal;
       }
@@ -8010,13 +8818,33 @@
         }
       }
 
-      // 2-Way Sync: When a TWD/FX CD is closed (sell_date set), auto-remove matching active CD from fin_accounts!
+      // 2-Way Sync: When a TWD/FX CD is closed (sell_date set), auto-remove matching active CD from fin_accounts; if open, sync changes!
       let cdRemovedMsg = "";
-      if ((tp === "twd_cd" || tp === "fx_cd") && sd) {
+      if (tp === "twd_cd" || tp === "fx_cd") {
         const matchAcct = findMatchingCdAccountForTx(row);
-        if (matchAcct) {
-          await deleteRow("fin_accounts", "accounts", matchAcct.id);
-          cdRemovedMsg = "，並已自動從「現金負債」移除該筆定存";
+        if (sd) {
+          if (matchAcct) {
+            await deleteRow("fin_accounts", "accounts", matchAcct.id);
+            cdRemovedMsg = "，並已自動從「現金負債」移除該筆定存";
+          }
+        } else if (matchAcct) {
+          const am = Object.assign({}, matchAcct.meta || {}, {
+            start_date: dt,
+            maturity_date: newMeta.maturity_date || (matchAcct.meta && matchAcct.meta.maturity_date) || "",
+            expected_interest: newMeta.expected_interest || 0,
+            tx_dedup_key: row.dedup_key
+          });
+          if (tp === "fx_cd") {
+            if (newMeta.fx_rate) am.fx_rate = newMeta.fx_rate;
+            if (newMeta.orig_cost_twd) am.orig_cost_twd = newMeta.orig_cost_twd;
+          }
+          await upsertRow("fin_accounts", "accounts", Object.assign({}, matchAcct, {
+            name: row.name,
+            institution: row.broker || matchAcct.institution,
+            balance: row.amount,
+            rate: rateVal || matchAcct.rate || 0,
+            meta: am
+          }));
         }
       }
 
@@ -8024,6 +8852,9 @@
       CV.renderAll();
       CV.toast((isNew ? "已新增明細" : "已更新明細與 IRR") + cdRemovedMsg + " ✓");
     });
+
+    const cdRollBtn = document.getElementById("etxCdRollBtn");
+    if (cdRollBtn) cdRollBtn.addEventListener("click", () => openRollCdModal({ tx: o, fromTxModal: true }));
 
     const partBtn = document.getElementById("etxPartialBtn");
     if (partBtn) partBtn.addEventListener("click", () => openPartialCloseModal(o));
@@ -8536,7 +9367,7 @@
           <button id="bdDelSelectAllBtn" type="button" class="mini-btn" style="padding:6px 9px;font-size:11.5px;">☑️ 全選</button>
         </div>
         <div class="small-muted" style="margin-bottom:7px;font-size:11px;">
-          💡 勾選誤記的配息事件並刪除，系統會<b>同步移除除息排程</b>並<b>扣回所有受影響持股明細的已配息金額</b>（保留其他正常配息與手動紀錄）。
+          勾選刪除將同步移除排程並扣回受影響明細的配息。
         </div>
         <div id="bdDelList" style="max-height:280px;overflow-y:auto;display:flex;flex-direction:column;gap:7px;margin-bottom:10px;"></div>
         <div id="bdDelSummary" class="small-muted" style="margin-bottom:7px;font-size:11.5px;font-weight:700;"></div>
@@ -8912,9 +9743,9 @@
       <div style="margin-bottom:8px;">
         <label class="lbl">備註</label><input id="bcNote" class="inp" type="text" value="半年配息" />
       </div>
-      <label style="font-size:12px;display:flex;align-items:flex-start;gap:6px;margin-bottom:10px;padding:8px;border-radius:9px;background:var(--surface-soft);cursor:pointer;">
-        <input type="checkbox" id="bcTransferStock" style="margin-top:2px;" />
-        <span><b>🔁 同步記錄資金調度：美債流出 → 美股流入</b><br><span class="small-muted">勾選後會自動在「資金調度」記美債 (−) 與美股 (+)，確保當月美債損益不會少算！</span></span>
+      <label style="font-size:12px;display:flex;align-items:center;gap:6px;margin-bottom:10px;padding:8px;border-radius:9px;background:var(--surface-soft);cursor:pointer;">
+        <input type="checkbox" id="bcTransferStock" />
+        <span><b>🔁 同步資金調度：美債流出 → 美股流入</b></span>
       </label>
       <button id="bcSaveBtn" type="button" class="primary-btn">✅ 寫入美債配息並重算含息 XIRR</button>
       ${logs.length ? `
@@ -8975,9 +9806,8 @@
     const rsuUsdInit = Number(d.cf.rsu_usd) || (initFx > 0 && d.inc.rsu ? Number((d.inc.rsu / initFx).toFixed(2)) : 0);
     const monthCfPreview = sumMonthCashflows(s.ym);
     const monthBkPreview = sumMonthBookkeeping(s.ym);
-    document.getElementById("waTitle").textContent = `✏️ 編輯 ${s.ym} 月損益資料（支援美金＆手動改匯率）`;
+    document.getElementById("waTitle").textContent = `✏️ 編輯 ${s.ym} 月損益`;
     document.getElementById("waBody").innerHTML = `
-      <div class="small-muted" style="margin-bottom:8px;">美股／美債／RSU 皆可直接填 <b>美金 (USD)</b>，調整匯率時自動連動換算台幣並重算 <b>${s.ym}</b> 與 <b>${nextYmOf(s.ym)}</b>！</div>
       <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:5px;flex-wrap:wrap;">
         <span style="font-weight:800;font-size:12px;">📈 期末投資資產＆匯率</span>
         <button type="button" id="esPullLiveBtn" class="mini-btn" style="background:var(--primary-soft);color:var(--primary);font-size:11px;padding:2px 8px;">🔄 帶入目前即時市值</button>
@@ -9393,12 +10223,8 @@
           </div>
         </details>` : "";
 
-      document.getElementById("waTitle").textContent = `📸 ${ym} 月底一鍵結算精靈`;
+      document.getElementById("waTitle").textContent = `📸 ${ym} 月底結算`;
       document.getElementById("waBody").innerHTML = `
-        <div class="small-muted" style="margin-bottom:9px;line-height:1.45;">
-          3 步驟完成本月結算：自動整合即時市值、資金調度、記帳收支與房信貸攤還，寫入月快照並連鎖重算隔月！
-        </div>
-
         <div style="background:var(--surface-soft);border:1px solid var(--border);border-radius:11px;padding:9px 11px;margin-bottom:8px;">
           <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:6px;">
             <b style="font-size:12.5px;">① 即時股價、美債與匯率（USD ${fx}）</b>
@@ -10086,26 +10912,89 @@
   }
 
   function openAddAcctModal() {
-    document.getElementById("waTitle").textContent = "➕ 新增銀行帳戶／定存／儲蓄險／貸款";
+    const today = CV.localToday();
+    const defMat = addCdTenorDate(today, "+3m");
+    document.getElementById("waTitle").textContent = "➕ 新增帳戶／定存／貸款";
     document.getElementById("waBody").innerHTML = `
       <div class="form-2">
         <div><label class="lbl">類型</label><select id="naType" class="sel">${Object.entries(ACCT_TYPES).map(([k, v]) => `<option value="${k}">${v}</option>`).join("")}</select></div>
-        <div><label class="lbl">幣別</label><select id="naCcy" class="sel"><option value="TWD">TWD</option><option value="USD">USD</option><option value="AUD">AUD</option><option value="JPY">JPY</option></select></div>
+        <div><label class="lbl">幣別</label><select id="naCcy" class="sel"><option value="TWD">TWD</option><option value="USD">USD</option><option value="AUD">AUD</option><option value="JPY">JPY</option><option value="EUR">EUR</option></select></div>
       </div>
       <div class="form-2">
-        <div><label class="lbl">名稱 *</label><input id="naName" class="inp" type="text" placeholder="例：永豐大戶活存" /></div>
-        <div><label class="lbl">餘額（原幣）</label><input id="naBal" class="inp" type="number" step="any" value="0" /></div>
+        <div><label class="lbl">名稱 *</label><input id="naName" class="inp" type="text" placeholder="例：永豐大戶活存 / 玉山美金定存" /></div>
+        <div><label class="lbl">餘額／本金（原幣）</label><input id="naBal" class="inp" type="number" step="any" value="0" /></div>
+      </div>
+      <div id="naCdFields" style="display:none;">
+        <div class="form-2">
+          <div><label class="lbl">起息日</label><input id="naStart" class="inp" type="date" value="${today}" /></div>
+          <div><label class="lbl">到期日</label><input id="naMat" class="inp" type="date" value="${defMat}" /></div>
+        </div>
+        <div class="form-2">
+          <div><label class="lbl">年利率 (%)</label><input id="naRatePct" class="inp" type="number" step="0.01" value="1.7" /></div>
+          <div id="naFxWrap" style="display:none;"><label class="lbl">進場匯率</label><input id="naFx" class="inp" type="number" step="0.0001" value="${fxRate("USD")}" /></div>
+        </div>
       </div>
       <button id="naSaveBtn" type="button" class="primary-btn">新增帳戶</button>`;
+    const syncNaCd = () => {
+      const tp = document.getElementById("naType").value;
+      const isCd = tp === "twd_cd" || tp === "fx_cd";
+      const isFx = tp === "fx_cd";
+      document.getElementById("naCdFields").style.display = isCd ? "block" : "none";
+      document.getElementById("naFxWrap").style.display = isFx ? "block" : "none";
+      if (isFx && document.getElementById("naCcy").value === "TWD") {
+        document.getElementById("naCcy").value = "USD";
+        document.getElementById("naFx").value = fxRate("USD");
+      } else if (tp === "twd_cd") {
+        document.getElementById("naCcy").value = "TWD";
+      }
+    };
+    document.getElementById("naType").addEventListener("change", syncNaCd);
+    document.getElementById("naCcy").addEventListener("change", e => {
+      if (document.getElementById("naType").value === "fx_cd") {
+        document.getElementById("naFx").value = fxRate(e.target.value);
+      }
+    });
     document.getElementById("naSaveBtn").addEventListener("click", async () => {
       const name = document.getElementById("naName").value.trim();
       if (!name) { CV.toast("請輸入名稱"); return; }
+      const tp = document.getElementById("naType").value;
+      const ccy = document.getElementById("naCcy").value;
+      const bal = parseFloat(document.getElementById("naBal").value) || 0;
+      const isCd = tp === "twd_cd" || tp === "fx_cd";
+      const isFx = tp === "fx_cd";
+      let rate = 0;
+      const meta = {};
+      if (isCd) {
+        const sd = document.getElementById("naStart").value || today;
+        const md = document.getElementById("naMat").value || defMat;
+        rate = Number(((parseFloat(document.getElementById("naRatePct").value) || 0) / 100).toFixed(6));
+        const expInt = calcCdExpectedInterest(bal, rate, sd, md, isFx);
+        const dedupKey = `${tp}|${sd}|${ccy}-CD|${bal}|${Date.now()}`;
+        meta.start_date = sd;
+        meta.maturity_date = md;
+        meta.expected_interest = expInt;
+        meta.tx_dedup_key = dedupKey;
+        const txMeta = { start_date: sd, maturity_date: md, rate, expected_interest: expInt };
+        if (isFx) {
+          const fxv = parseFloat(document.getElementById("naFx").value) || fxRate(ccy);
+          meta.fx_rate = fxv;
+          meta.orig_cost_twd = Math.round(bal * fxv);
+          txMeta.fx_rate = fxv;
+          txMeta.orig_cost_twd = Math.round(bal * fxv);
+        }
+        await upsertRow("fin_transactions", "transactions", {
+          tx_type: tp, tx_date: sd, sell_date: null,
+          symbol: `${ccy}-CD`, name, broker: name, currency: ccy,
+          shares: 1, price: bal, sell_price: 0, amount: bal,
+          realized_pnl: 0, dividend: 0, dedup_key: dedupKey, note: "", meta: txMeta
+        });
+      }
       await upsertRow("fin_accounts", "accounts", {
-        acct_type: document.getElementById("naType").value, name, institution: name,
-        currency: document.getElementById("naCcy").value, balance: parseFloat(document.getElementById("naBal").value) || 0,
-        rate: 0, meta: {}, sort_order: W.accounts.length + 1
+        acct_type: tp, name, institution: name,
+        currency: ccy, balance: bal,
+        rate, meta, sort_order: W.accounts.length + 1
       });
-      wAddModal.classList.remove("open"); CV.renderAll(); CV.toast("已新增帳戶 ✓");
+      wAddModal.classList.remove("open"); CV.renderAll(); CV.toast(isCd ? "已新增定存並同步至交易配息 ✓" : "已新增帳戶 ✓");
     });
     wAddModal.classList.add("open");
   }
@@ -10130,9 +11019,9 @@
         <div><label class="lbl">繳款截止日</label><input id="nbillDue" class="inp" type="date" value="${ym}-10" /></div>
       </div>
       <div style="background:var(--surface-soft);border:1px solid var(--border);border-radius:10px;padding:8px 10px;margin-bottom:10px;">
-        <label style="display:flex;align-items:flex-start;gap:6px;font-size:12px;font-weight:700;cursor:pointer;">
-          <input id="nbillAddToTpl" type="checkbox" style="margin-top:2px;" />
-          <span>同步加入常駐帳單卡片清單<br><span class="small-muted" style="font-weight:400;">勾選後，之後月份會自動列出此卡並依假日規則計算日期</span></span>
+        <label style="display:flex;align-items:center;gap:6px;font-size:12px;font-weight:700;cursor:pointer;">
+          <input id="nbillAddToTpl" type="checkbox" />
+          <span>同步加入常駐帳單卡片清單（未來月份自動套用）</span>
         </label>
         <div id="nbillTplRulesWrap" style="display:none;margin-top:8px;padding-top:8px;border-top:1px dashed var(--border);">
           <div class="form-2">
@@ -11791,12 +12680,8 @@
         <div><label class="lbl">備註</label><input id="ebkNote" class="inp" type="text" value="${CV.esc(tx.note || "")}" /></div>
       </div>
       <div id="ebkCcWrap" style="display:none;background:var(--surface-soft);border:1px solid var(--border);border-radius:10px;padding:9px 11px;margin-bottom:9px;"></div>
-      <div class="small-muted" style="margin-bottom:10px;">
-        ${isTransferTx
-          ? "⇄ 轉帳紀錄不計入月損益支出與收入。"
-          : (syncPnl
-            ? "💡 此筆為 App 新增紀錄，儲存後將自動同步更新月損益表差額與信用卡額度。"
-            : "📥 此筆為歷史 CSV 匯入紀錄（不重複計入歷史月損益快照），修改僅更新記帳明細與所選信用卡額度。")}
+      <div class="small-muted" style="margin-bottom:10px;font-size:11px;">
+        ${isTransferTx ? "⇄ 轉帳不計入月損益。" : (syncPnl ? "儲存後自動同步月損益與刷卡額度。" : "歷史 CSV 紀錄，修改僅更新記帳與額度。")}
       </div>
       <button id="ebkSaveBtn" type="button" class="primary-btn">💾 儲存修改</button>
     `;
@@ -12115,19 +13000,15 @@
   }
 
   function openImportBkCsvModal() {
-    document.getElementById("waTitle").textContent = "📥 匯入歷史記帳 CSV（天天記帳）";
+    document.getElementById("waTitle").textContent = "📥 匯入天天記帳 CSV";
     document.getElementById("waBody").innerHTML = `
-      <div class="small-muted" style="line-height:1.55;margin-bottom:10px;">
-        支援天天記帳匯出之收支 CSV（欄位：<code>日期,類別,金額,幣別,帳戶,成員,備註,收支區分,UUID</code>）。<br/>
-        • 自動依 <b>UUID</b> 去除重複，之後匯出新版 CSV 再匯入也只會補入新紀錄。<br/>
-        • 預設<b>不重複灌水</b>你已從 Excel 匯入的歷史月損益快照，僅匯入至記帳明細庫供查詢與統計。
-      </div>
+      <div class="small-muted" style="font-size:11.5px;margin-bottom:9px;">自動依 UUID 防重複，預設僅寫入記帳明細。</div>
       <div style="margin-bottom:10px;">
         <input id="bkCsvFileInp" class="inp" type="file" accept=".csv,text/csv" />
       </div>
       <div id="bkCsvPreview" style="display:none;background:var(--surface-soft);border:1px solid var(--border);border-radius:10px;padding:10px;font-size:12.5px;margin-bottom:10px;"></div>
       <label style="font-size:12px;color:var(--muted);display:flex;align-items:center;gap:6px;margin-bottom:10px;cursor:pointer;">
-        <input type="checkbox" id="bkCsvSyncPnlChk" /> 同時累加到對應月份的月損益表（若歷史月損益已從 Excel 匯入請勿勾選）
+        <input type="checkbox" id="bkCsvSyncPnlChk" /> 同步累加至對應月份損益快照
       </label>
       <div id="bkCsvProg" class="small-muted" style="margin-bottom:8px;font-weight:700;color:var(--primary);"></div>
       <button id="bkCsvRunBtn" type="button" class="primary-btn" disabled>🚀 開始匯入至資料庫</button>
@@ -14233,9 +15114,8 @@
       return { buy: +(base).toFixed(4), sell: +(base + spread).toFixed(4) };
     };
     const init = defRate("USD");
-    document.getElementById("waTitle").textContent = "💱 換匯與外幣定存損益試算器";
+    document.getElementById("waTitle").textContent = "💱 外幣定存損益試算";
     document.getElementById("waBody").innerHTML = `
-      <div class="small-muted" style="margin-bottom:8px;">快速比較「銀行賣出價換匯 → 承作外幣定存 → 到期依銀行買入價換回台幣」的實質台幣報酬與損益兩平匯率。</div>
       <div class="form-2">
         <div>
           <label class="lbl">幣別</label>
