@@ -1012,11 +1012,11 @@
         <div class="brand-ic">💳</div>
         <div>
           <div class="brand-title">財務＆卡庫中樞</div>
-          <div class="month-nav">
+          <div class="month-nav" style="white-space:nowrap;flex-wrap:nowrap;">
             <button id="prevMonthBtn" type="button" aria-label="上個月">◀</button>
-            <span id="currentYmLabel">2026-12</span>
+            <span id="currentYmLabel" style="white-space:nowrap;">2026-12</span>
             <button id="nextMonthBtn" type="button" aria-label="下個月">▶</button>
-            <button id="todayMonthBtn" type="button" style="display:none;font-size:11px;color:var(--primary);padding:1px 6px;">回今日</button>
+            <button id="todayMonthBtn" type="button" style="display:none;font-size:11px;color:var(--primary);padding:1px 6px;white-space:nowrap;">回今日</button>
           </div>
         </div>
       </div>
@@ -1449,7 +1449,7 @@
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;gap:8px;">
         <div style="display:flex;align-items:center;gap:6px;min-width:0;">
           <span style="font-size:15.5px;font-weight:800;">☁️ Supabase 雲端同步</span>
-          <span id="cloudVersionBadge" class="badge badge-primary" style="font-size:10.5px;padding:2px 7px;">v60</span>
+          <span id="cloudVersionBadge" class="badge badge-primary" style="font-size:10.5px;padding:2px 7px;">v61</span>
         </div>
         <button id="cloudCloseBtn" type="button" class="icon-btn">✕</button>
       </div>
@@ -1494,8 +1494,8 @@
           <input id="backupPinInp" class="inp" type="password" placeholder="PIN" style="width:74px;" />
           <button id="backupUrlSaveBtn" type="button" class="mini-btn" style="padding:0 10px;border-radius:10px;">儲存</button>
         </div>
-        <button id="checkUpdateManualBtn" type="button" class="ghost-btn" style="width:100%;margin-bottom:6px;">🔄 檢查是否有新版本 (目前 v60)</button>
-        <button id="forceReloadBtn" type="button" class="ghost-btn" style="width:100%;">⚡ 強制清快取並更新到最新版 (v60)</button>
+        <button id="checkUpdateManualBtn" type="button" class="ghost-btn" style="width:100%;margin-bottom:6px;">🔄 檢查是否有新版本 (目前 v61)</button>
+        <button id="forceReloadBtn" type="button" class="ghost-btn" style="width:100%;">⚡ 強制清快取並更新到最新版 (v61)</button>
       </div>
     </div>
   </div>
@@ -1574,7 +1574,7 @@
   (() => {
     "use strict";
 
-    const APP_VERSION = "v60";
+    const APP_VERSION = "v61";
     const STORE_KEY = "card_vault_db_v1";
     const SB_CFG_KEY = "card_vault_sb_cfg_v1";
     const TRAVEL_HUB_SB_KEY = "travel_hub_sb_cfg_v1"; // Auto-inherits your Travel Hub Supabase URL/Key!
@@ -4012,9 +4012,19 @@
       }
     }
 
+    function isValidBankName(raw) {
+      const s = String(raw || "").trim();
+      if (!s) return false;
+      if (/^\d{4}[-/]\d{1,2}[-/]\d{1,2}/.test(s)) return false;
+      if (/\d{2}:\d{2}(:\d{2})?/.test(s)) return false;
+      if (/^\d+(\.\d+)?$/.test(s)) return false;
+      return true;
+    }
+
     function normBankName(name) {
       let s = String(name || "").trim().toLowerCase().replace(/\s+/g, "");
       if (!s) return "";
+      s = s.replace(/^\d{3}[-_]?/, "");
       s = s.replace(/國際商業銀行|商業銀行|儲蓄銀行|商銀|銀行|信用卡/g, "");
       if (/^(台北)?富邦/.test(s)) return "富邦";
       if (/^國泰(世華)?/.test(s)) return "國泰";
@@ -4028,6 +4038,7 @@
       if (/^玉山/.test(s)) return "玉山";
       if (/^台新/.test(s)) return "台新";
       if (/^台中/.test(s)) return "台中";
+      if (/^(台灣企|臺灣企|台企)/.test(s)) return "台企銀";
       if (/^(台灣|臺灣|台銀)/.test(s)) return "台銀";
       if (/^(土地|土銀)/.test(s)) return "土銀";
       if (/^永豐/.test(s)) return "永豐";
@@ -4042,15 +4053,54 @@
       if (/^(linebank|連線)/.test(s)) return "連線";
       if (/^上海/.test(s)) return "上海";
       if (/^元大/.test(s)) return "元大";
+      if (/^京城/.test(s)) return "京城";
+      if (/^華泰/.test(s)) return "華泰";
+      if (/^陽信/.test(s)) return "陽信";
+      if (/^板信/.test(s)) return "板信";
+      if (/^三信/.test(s)) return "三信";
+      if (/^安泰/.test(s)) return "安泰";
+      if (/^(中華郵政|郵局)/.test(s)) return "郵局";
       if (/^(美國運通|amex)/.test(s)) return "美國運通";
       return s;
     }
 
-    const COMMON_TW_BANKS = [
-      "華南", "玉山", "台新", "富邦", "國泰", "中信", "永豐", "聯邦",
-      "渣打", "星展", "匯豐", "第一", "兆豐", "遠東", "凱基", "新光",
-      "合庫", "彰銀", "上海", "元大", "樂天", "美國運通"
+    const TW_BANK_CATALOG = [
+      { code: "004", name: "臺灣銀行", norm: "台銀" },
+      { code: "005", name: "土地銀行", norm: "土銀" },
+      { code: "006", name: "合作金庫", norm: "合庫" },
+      { code: "007", name: "第一銀行", norm: "第一" },
+      { code: "008", name: "華南銀行", norm: "華南" },
+      { code: "009", name: "彰化銀行", norm: "彰銀" },
+      { code: "011", name: "上海商銀", norm: "上海" },
+      { code: "012", name: "台北富邦", norm: "富邦" },
+      { code: "013", name: "國泰世華", norm: "國泰" },
+      { code: "017", name: "兆豐銀行", norm: "兆豐" },
+      { code: "050", name: "臺灣企銀", norm: "台企銀" },
+      { code: "052", name: "渣打銀行", norm: "渣打" },
+      { code: "053", name: "台中銀行", norm: "台中" },
+      { code: "054", name: "京城銀行", norm: "京城" },
+      { code: "081", name: "滙豐銀行", norm: "匯豐" },
+      { code: "102", name: "華泰銀行", norm: "華泰" },
+      { code: "103", name: "新光銀行", norm: "新光" },
+      { code: "108", name: "陽信銀行", norm: "陽信" },
+      { code: "118", name: "板信銀行", norm: "板信" },
+      { code: "147", name: "三信商銀", norm: "三信" },
+      { code: "700", name: "中華郵政", norm: "郵局" },
+      { code: "803", name: "聯邦銀行", norm: "聯邦" },
+      { code: "805", name: "遠東商銀", norm: "遠東" },
+      { code: "806", name: "元大銀行", norm: "元大" },
+      { code: "807", name: "永豐銀行", norm: "永豐" },
+      { code: "808", name: "玉山銀行", norm: "玉山" },
+      { code: "809", name: "凱基銀行", norm: "凱基" },
+      { code: "810", name: "星展銀行", norm: "星展" },
+      { code: "812", name: "台新銀行", norm: "台新" },
+      { code: "816", name: "安泰銀行", norm: "安泰" },
+      { code: "822", name: "中國信託", norm: "中信" },
+      { code: "823", name: "將來銀行", norm: "將來" },
+      { code: "824", name: "連線銀行", norm: "連線" },
+      { code: "826", name: "樂天銀行", norm: "樂天" }
     ];
+    const TW_BANK_BY_NORM = new Map(TW_BANK_CATALOG.map(b => [b.norm, b]));
 
     function getCardBankOptions() {
       const billRaw = (window.__WEALTH && window.__WEALTH.getBankBillOptions)
@@ -4061,11 +4111,15 @@
       const byNorm = new Map();
 
       (Array.isArray(billRaw) ? billRaw : []).forEach(item => {
-        const bank = String((item && item.bank) || "").trim();
-        const nk = normBankName(bank);
-        if (!bank || !nk || byNorm.has(nk)) return;
+        const rawBank = String((item && item.bank) || "").trim();
+        if (!isValidBankName(rawBank)) return;
+        const nk = normBankName(rawBank);
+        if (!nk || byNorm.has(nk)) return;
+        const cat = TW_BANK_BY_NORM.get(nk);
         const entry = {
-          bank,
+          code: cat ? cat.code : "",
+          bank: cat ? cat.name : rawBank,
+          label: cat ? `${cat.code}-${cat.name}` : rawBank,
           normKey: nk,
           stmt_day: Number(item.stmt_day) || 0,
           due_day: Number(item.due_day) || 0,
@@ -4075,28 +4129,40 @@
         byNorm.set(nk, entry);
         billBanks.push(entry);
       });
+      billBanks.sort((a, b) => (a.code || "999").localeCompare(b.code || "999") || a.label.localeCompare(b.label));
+
+      TW_BANK_CATALOG.forEach(cat => {
+        if (byNorm.has(cat.norm)) return;
+        const entry = {
+          code: cat.code,
+          bank: cat.name,
+          label: `${cat.code}-${cat.name}`,
+          normKey: cat.norm,
+          stmt_day: 0,
+          due_day: 0,
+          autopay: false,
+          fromBill: false
+        };
+        byNorm.set(cat.norm, entry);
+        otherBanks.push(entry);
+      });
 
       (store.cards || []).forEach(c => {
-        const bank = String((c && c.bank) || "").trim();
-        const nk = normBankName(bank);
-        if (!bank || !nk || byNorm.has(nk)) return;
+        const rawBank = String((c && c.bank) || "").trim();
+        if (!isValidBankName(rawBank)) return;
+        const nk = normBankName(rawBank);
+        if (!nk || byNorm.has(nk)) return;
         const meta = getMeta(c);
         const entry = {
-          bank,
+          code: "",
+          bank: rawBank,
+          label: rawBank,
           normKey: nk,
           stmt_day: Number(c.statement_day) || 0,
           due_day: Number(meta && meta.due_day) || 0,
           autopay: false,
           fromBill: false
         };
-        byNorm.set(nk, entry);
-        otherBanks.push(entry);
-      });
-
-      COMMON_TW_BANKS.forEach(bank => {
-        const nk = normBankName(bank);
-        if (!nk || byNorm.has(nk)) return;
-        const entry = { bank, normKey: nk, stmt_day: 0, due_day: 0, autopay: false, fromBill: false };
         byNorm.set(nk, entry);
         otherBanks.push(entry);
       });
@@ -4111,16 +4177,13 @@
       const optHtml = (item) => {
         const isSel = selNorm && item.normKey === selNorm;
         if (isSel && !matchedVal) matchedVal = item.bank;
-        const dayHint = item.fromBill && item.stmt_day > 0
-          ? `（帳單結帳 ${item.stmt_day === 31 ? "月底" : `${item.stmt_day}日`}）`
-          : "";
-        return `<option value="${esc(item.bank)}" ${isSel ? "selected" : ""}>${esc(item.bank)}${dayHint}</option>`;
+        return `<option value="${esc(item.bank)}" ${isSel ? "selected" : ""}>${esc(item.label)}</option>`;
       };
       const billGroupHtml = billBanks.length
-        ? `<optgroup label="📋 銀行帳單清單（自動帶入結帳日）">${billBanks.map(optHtml).join("")}</optgroup>`
+        ? `<optgroup label="📋 帳單銀行">${billBanks.map(optHtml).join("")}</optgroup>`
         : "";
       const otherGroupHtml = otherBanks.length
-        ? `<optgroup label="🏦 其他銀行">${otherBanks.map(optHtml).join("")}</optgroup>`
+        ? `<optgroup label="🏦 台灣銀行列表">${otherBanks.map(optHtml).join("")}</optgroup>`
         : "";
       const isCustom = !!(selectedBank && String(selectedBank).trim() && !matchedVal);
       return {
@@ -4189,6 +4252,79 @@
       if (!selEl || !inpEl) return;
       const cur = selEl.value === "__custom__" ? inpEl.value : (selEl.value || inpEl.value);
       populateBankSelectControl("ncBankSel", "ncBank", cur);
+    }
+
+    const STMT_SYNC_KEY = "card_vault_stmt_sync_v61";
+    let stmtSyncRunning = false;
+    async function syncCardsStatementDaysFromBills(opts) {
+      const o = opts || {};
+      if (stmtSyncRunning) return { updated: 0 };
+      const { byNorm } = getCardBankOptions();
+      const onlyBank = o.onlyBankNorm ? normBankName(o.onlyBankNorm) : "";
+      const uid = user ? user.id : "local";
+      const changed = [];
+      (store.cards || []).forEach((c, idx) => {
+        const nk = normBankName(c && c.bank);
+        if (!nk) return;
+        if (onlyBank && nk !== onlyBank) return;
+        const opt = byNorm.get(nk);
+        if (!opt || !opt.fromBill || !(opt.stmt_day > 0)) return;
+        const nextStmt = Math.max(1, Math.min(31, Number(opt.stmt_day)));
+        const meta = getMeta(c);
+        const curDue = Number(meta && meta.due_day) || 0;
+        const nextDue = opt.due_day > 0 ? Math.max(1, Math.min(31, Number(opt.due_day))) : curDue;
+        const stmtChanged = Number(c.statement_day || 0) !== nextStmt;
+        const dueChanged = nextDue > 0 && curDue !== nextDue;
+        if (!stmtChanged && !dueChanged) return;
+        const nextMeta = Object.assign({}, meta);
+        if (nextDue > 0) nextMeta.due_day = nextDue;
+        const nextNote = dueChanged ? joinMeta(plainNote(c.note), nextMeta) : c.note;
+        const nextCard = Object.assign({}, c, {
+          owner_id: c.owner_id || uid,
+          statement_day: nextStmt,
+          note: nextNote
+        });
+        store.cards[idx] = nextCard;
+        changed.push(nextCard);
+      });
+
+      if (!changed.length) {
+        if (!o.silent) toast("卡夾所有信用卡結帳日皆已與銀行帳單同步 ✓");
+        return { updated: 0 };
+      }
+
+      stmtSyncRunning = true;
+      try {
+        saveStore();
+        renderAll();
+        if (isCloud()) {
+          const payload = changed.map(c => Object.assign({}, c, { owner_id: user.id }));
+          let { error } = await sb.from("cc_cards").upsert(payload);
+          if (error && isSchemaColErr(error)) {
+            ({ error } = await sb.from("cc_cards").upsert(payload.map(stripExtCardCols)));
+          }
+          if (error) throw error;
+        }
+        if (!o.silent) toast(`已依銀行帳單同步更新 ${changed.length} 張卡片結帳日 ✓`);
+        return { updated: changed.length };
+      } catch (err) {
+        console.error("syncCardsStatementDaysFromBills failed:", err);
+        if (!o.silent) toast(`⚠️ 結帳日雲端同步失敗：${err && err.message ? err.message : err}`);
+        return { updated: changed.length, error: err };
+      } finally {
+        stmtSyncRunning = false;
+      }
+    }
+
+    function autoSyncCardStatementDaysOnce() {
+      try {
+        if (localStorage.getItem(STMT_SYNC_KEY)) return;
+        if (!store.cards || !store.cards.length) return;
+        const { billBanks } = getCardBankOptions();
+        if (!billBanks.length) return;
+        localStorage.setItem(STMT_SYNC_KEY, "1");
+        syncCardsStatementDaysFromBills({ silent: false });
+      } catch (e) {}
     }
 
     const BANK_FOLD_KEY = "card_vault_bank_fold_v1";
@@ -4414,9 +4550,10 @@
       const toolbarHtml = `
         <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:9px;flex-wrap:wrap;">
           <span class="small-muted" style="font-size:12px;font-weight:700;">🏦 共 ${groups.length} 家銀行・${store.cards.length} 張卡</span>
-          <div style="display:flex;gap:6px;align-items:center;">
-            ${!walletSortMode ? `<button type="button" id="walletToggleAllBanksBtn" class="mini-btn" style="padding:4px 9px;font-size:11.5px;">${allExpanded ? "📁 全部收合" : "📂 全部展開"}</button>` : ""}
-            <button type="button" id="walletSortModeBtn" class="mini-btn" style="padding:4px 10px;font-size:11.5px;font-weight:700;${walletSortMode ? "background:var(--primary);color:#fff;border-color:var(--primary);" : "color:var(--primary);"}">${walletSortMode ? "✅ 完成排序" : "↕️ 調整順序"}</button>
+          <div style="display:flex;gap:5px;align-items:center;flex-wrap:wrap;">
+            ${!walletSortMode ? `<button type="button" id="walletSyncStmtBtn" class="mini-btn" style="padding:4px 8px;font-size:11.5px;white-space:nowrap;" title="依銀行帳單結帳日同步更新卡夾所有卡片">🔄 同步結帳日</button>` : ""}
+            ${!walletSortMode ? `<button type="button" id="walletToggleAllBanksBtn" class="mini-btn" style="padding:4px 8px;font-size:11.5px;white-space:nowrap;">${allExpanded ? "📁 全部收合" : "📂 全部展開"}</button>` : ""}
+            <button type="button" id="walletSortModeBtn" class="mini-btn" style="padding:4px 9px;font-size:11.5px;font-weight:700;white-space:nowrap;${walletSortMode ? "background:var(--primary);color:#fff;border-color:var(--primary);" : "color:var(--primary);"}">${walletSortMode ? "✅ 完成排序" : "↕️ 調整順序"}</button>
           </div>
         </div>
       `;
@@ -4489,6 +4626,11 @@
       }
 
       box.innerHTML = toolbarHtml + groupsHtml;
+
+      const syncStmtBtn = document.getElementById("walletSyncStmtBtn");
+      if (syncStmtBtn) syncStmtBtn.addEventListener("click", () => {
+        syncCardsStatementDaysFromBills({ silent: false });
+      });
 
       const toggleAllBtn = document.getElementById("walletToggleAllBanksBtn");
       if (toggleAllBtn) toggleAllBtn.addEventListener("click", () => {
@@ -5086,7 +5228,7 @@
       upsertLog, deleteLog, SCENE_TREE,
       getCardCapPools, getPoolCapSpend, getCycleWindow, joinMeta, plainNote, getMeta,
       expandTags: (arr) => Array.from(normalizeCardTags(arr)),
-      normBankName, addCardQuick, refreshAddCardBankSelect,
+      isValidBankName, normBankName, addCardQuick, refreshAddCardBankSelect, syncCardsStatementDaysFromBills, autoSyncCardStatementDaysOnce,
       esc, fmt, uuid, localToday, localYm, toast, renderAll, switchTab, setWalletSub
     };
 
@@ -5164,6 +5306,6 @@
     boot();
   })();
   </script>
-  <script src="./wealth.js?v=60"></script>
+  <script src="./wealth.js?v=61"></script>
 </body>
 </html>

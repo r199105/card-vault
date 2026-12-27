@@ -1711,10 +1711,26 @@
     let effDiv = div;
     let divEvents = [];
 
+    let effRate = 0;
+
+    function extractCdRate(t, acct) {
+      const tm = (t && t.meta) || {};
+      const am = (acct && acct.meta) || {};
+      let raw = Number(tm.rate) || Number(tm.interest_rate) || Number(tm.apy) || Number(t && t.rate)
+        || Number(acct && acct.rate) || Number(am.rate) || 0;
+      if (!(raw > 0)) {
+        const txt = `${(t && t.name) || ""} ${(t && t.note) || ""} ${(acct && acct.name) || ""}`;
+        const mPct = txt.match(/(\d+(?:\.\d+)?)\s*%/);
+        if (mPct) raw = parseFloat(mPct[1]) || 0;
+      }
+      if (!(raw > 0)) return 0;
+      return raw > 1 ? raw / 100 : raw;
+    }
+
     if (tx.tx_type === "twd_cd") {
       const linkedAcct = open ? findMatchingCdAccountForTx(tx) : null;
-      const rawRate = Number(meta.rate) || Number(linkedAcct && linkedAcct.rate) || 0;
-      const rate = rawRate > 1 ? rawRate / 100 : rawRate;
+      const rate = extractCdRate(tx, linkedAcct);
+      effRate = rate;
       const matDate = open
         ? (meta.maturity_date || (linkedAcct && linkedAcct.meta && linkedAcct.meta.maturity_date) || "")
         : (tx.sell_date || meta.maturity_date || endDate);
@@ -1729,10 +1745,11 @@
           ? matDate
           : shiftMonthsYmd(Number(buyDt.slice(0, 4)) || 2026, Number(buyDt.slice(5, 7)) || 1, Number(buyDt.slice(8, 10)) || 1, 12, false);
         const termDays = Math.max(1, daysBetween(buyDt, projDate));
-        const expInt = Number(meta.expected_interest)
+        const rateInt = rate > 0 ? costTwd * rate * (termDays / 365) : 0;
+        const storedExpInt = Number(meta.expected_interest)
           || Number(linkedAcct && linkedAcct.meta && linkedAcct.meta.expected_interest)
-          || (rate > 0 ? costTwd * rate * (termDays / 365) : 0);
-        const projInt = Math.max(div, expInt);
+          || 0;
+        const projInt = rate > 0 ? Math.max(div, rateInt) : Math.max(div, storedExpInt);
         cfsTwd = [{ date: buyDt, amount: -costTwd }, { date: projDate, amount: costTwd + projInt }];
         const projIrr = (costTwd > 0 && termDays >= 1) ? computeXirr(cfsTwd) : null;
         irr = rate > 0 ? rate : projIrr;
@@ -1748,8 +1765,8 @@
       simpleRet = costNative > 0 ? pnlNative / costNative : null;
     } else if (tx.tx_type === "fx_cd") {
       const linkedAcct = open ? findMatchingCdAccountForTx(tx) : null;
-      const rawRate = Number(meta.rate) || Number(linkedAcct && linkedAcct.rate) || 0;
-      const rate = rawRate > 1 ? rawRate / 100 : rawRate;
+      const rate = extractCdRate(tx, linkedAcct);
+      effRate = rate;
       const matDate = open
         ? (meta.maturity_date || (linkedAcct && linkedAcct.meta && linkedAcct.meta.maturity_date) || "")
         : (tx.sell_date || meta.maturity_date || endDate);
@@ -1764,10 +1781,8 @@
         const buyDt = tx.tx_date || today;
         if (rate > 0 && matDate && daysBetween(buyDt, matDate) >= 1) {
           const termDays = daysBetween(buyDt, matDate);
-          const expIntNat = Number(meta.expected_interest)
-            || Number(linkedAcct && linkedAcct.meta && linkedAcct.meta.expected_interest)
-            || (costNative * rate * (termDays / 365));
-          const projTwd = (costNative + Math.max(div, expIntNat)) * fx;
+          const rateIntNat = costNative * rate * (termDays / 365);
+          const projTwd = (costNative + Math.max(div, rateIntNat)) * fx;
           cfsTwd = [{ date: buyDt, amount: -origTwd }, { date: matDate, amount: projTwd }];
           irr = computeXirr(cfsTwd);
           irrLabel = "預估台幣XIRR";
@@ -1949,7 +1964,7 @@
       }
     }
 
-    return { open, endDate, days, ccy, fx, costNative, valNative, pnlNative, costTwd, pnlTwd, irr, irrLabel, simpleRet, cfsTwd, effDiv, divEvents };
+    return { open, endDate, days, ccy, fx, costNative, valNative, pnlNative, costTwd, pnlTwd, irr, irrLabel, simpleRet, cfsTwd, effDiv, divEvents, effRate };
   }
 
   function getPositionLots(pos) {
@@ -2021,7 +2036,17 @@
     const mat = String(tm.maturity_date || tx.sell_date || "").slice(0, 10);
     hit = cdAccts.find(a => Math.abs(Number(a.balance || 0) - Number(tx.amount || 0)) < 0.05 && (!mat || String((a.meta && a.meta.maturity_date) || "").slice(0, 10) === mat));
     if (hit) return hit;
-    return cdAccts.find(a => Math.abs(Number(a.balance || 0) - Number(tx.amount || 0)) < 0.05) || null;
+    hit = cdAccts.find(a => Math.abs(Number(a.balance || 0) - Number(tx.amount || 0)) < 0.05);
+    if (hit) return hit;
+    const txBk = normBankName(tx.broker || tx.name);
+    if (txBk) {
+      const byBank = cdAccts.filter(a => {
+        const ab = normBankName(a.institution || a.name);
+        return ab && (ab === txBk || String(a.name || "").includes(txBk) || String(tx.name || "").includes(ab));
+      });
+      if (byBank.length) return byBank.find(a => Number(a.rate) > 0) || byBank[0];
+    }
+    return null;
   }
 
   function findMatchingCdTxForAccount(acct) {
@@ -4217,7 +4242,7 @@
                     ${tx.tx_type === "option" && m.optInfo
                       ? `${CV.esc(tx.tx_date)}${tx.sell_date ? ` → ${CV.esc(tx.sell_date)}${tx.meta && tx.meta.rolled_to ? " (轉倉平倉)" : (m.optInfo.expired ? " (到期結算)" : " (平倉)")}` : (m.optInfo.expDate ? `・到期 ${CV.esc(m.optInfo.expDate)}` : ` → 持有 ${m.days} 天`)}・${tx.shares}口・賣$${m.optInfo.sellPrice}／買$${m.optInfo.buyPrice}・${CV.esc(tx.broker)}`
                       : ((tx.tx_type === "twd_cd" || tx.tx_type === "fx_cd")
-                        ? `${CV.esc(tx.tx_date)}${tx.sell_date ? ` → ${CV.esc(tx.sell_date)}${tx.meta && tx.meta.rolled_to ? " (轉期結算)" : ""}` : (tx.meta && tx.meta.maturity_date ? ` → 到期 ${CV.esc(tx.meta.maturity_date)}` : ` → 持有 ${m.days} 天`)}${tx.broker ? `・${CV.esc(tx.broker)}` : ""}${tx.meta && Number(tx.meta.rate) > 0 ? `・利率 ${(Number(tx.meta.rate) * 100).toFixed(2)}%` : ""}`
+                        ? `${CV.esc(tx.tx_date)}${tx.sell_date ? ` → ${CV.esc(tx.sell_date)}${tx.meta && tx.meta.rolled_to ? " (轉期結算)" : ""}` : (tx.meta && tx.meta.maturity_date ? ` → 到期 ${CV.esc(tx.meta.maturity_date)}` : ` → 持有 ${m.days} 天`)}${tx.broker ? `・${CV.esc(tx.broker)}` : ""}${m.effRate > 0 ? `・利率 ${(m.effRate * 100).toFixed(2)}%` : (m.open ? `・<span style="color:var(--gold);">未填利率</span>` : "")}`
                         : `${CV.esc(tx.tx_date)}${tx.sell_date && tx.tx_type !== "cashflow" ? " → " + CV.esc(tx.sell_date) : (m.open ? ` → 持有 ${m.days} 天` : "")}・${CV.esc(tx.broker)}${!["twd_cd", "fx_cd", "insurance", "cashflow"].includes(tx.tx_type) ? `・${tx.shares} × ${tx.currency} ${tx.price}` : ""}`)}
                   </div>
                   ${tx.tx_type === "fx_cd" && tx.meta && (Number(tx.meta.fx_rate) > 0 || Number(tx.meta.exit_fx_rate) > 0) ? `
@@ -6551,14 +6576,25 @@
     return base;
   }
 
+  function isValidBankNameW(raw) {
+    if (typeof CV !== "undefined" && CV && typeof CV.isValidBankName === "function") return CV.isValidBankName(raw);
+    const s = String(raw || "").trim();
+    if (!s) return false;
+    if (/^\d{4}[-/]\d{1,2}[-/]\d{1,2}/.test(s)) return false;
+    if (/\d{2}:\d{2}(:\d{2})?/.test(s)) return false;
+    if (/^\d+(\.\d+)?$/.test(s)) return false;
+    return true;
+  }
+
   function getBankBillOptions() {
     const { list: activeTpls } = getBillTemplates({ includeInactive: false });
     const out = [];
     const seen = new Set();
     const pushItem = (bank, stmtDay, dueDay, autopay) => {
       const bName = String(bank || "").trim();
+      if (!isValidBankNameW(bName)) return;
       const nk = normBankName(bName);
-      if (!bName || !nk || seen.has(nk)) return;
+      if (!nk || seen.has(nk)) return;
       seen.add(nk);
       out.push({
         bank: bName,
@@ -6571,17 +6607,18 @@
     activeTpls.filter(isCreditCardBill).forEach(t => {
       pushItem(t.bank, t.stmt_day, t.due_day, t.autopay);
     });
-    const recentBills = (W.bills || [])
-      .filter(isCreditCardBill)
-      .slice()
-      .sort((a, b) => String(b.ym || "").localeCompare(String(a.ym || "")));
-    recentBills.forEach(b => {
-      const sDay = b.statement_date && /^\d{4}-\d{2}-\d{2}$/.test(b.statement_date)
-        ? parseInt(b.statement_date.slice(8, 10), 10) || 0 : 0;
-      const dDay = b.due_date && /^\d{4}-\d{2}-\d{2}$/.test(b.due_date)
-        ? parseInt(b.due_date.slice(8, 10), 10) || 0 : 0;
-      pushItem(b.bank, sDay, dDay, b.autopay);
-    });
+    // Only fall back to latest month's bills if no active credit card templates exist (never sweep stale 2019/2023 garbage rows!)
+    if (!out.length && (W.bills || []).length) {
+      const yms = Array.from(new Set(W.bills.map(b => b.ym).filter(Boolean))).sort();
+      const latestYm = yms[yms.length - 1];
+      W.bills.filter(b => b.ym === latestYm && isCreditCardBill(b)).forEach(b => {
+        const sDay = b.statement_date && /^\d{4}-\d{2}-\d{2}$/.test(b.statement_date)
+          ? parseInt(b.statement_date.slice(8, 10), 10) || 0 : 0;
+        const dDay = b.due_date && /^\d{4}-\d{2}-\d{2}$/.test(b.due_date)
+          ? parseInt(b.due_date.slice(8, 10), 10) || 0 : 0;
+        pushItem(b.bank, sDay, dDay, b.autopay);
+      });
+    }
     return out;
   }
 
@@ -7346,16 +7383,20 @@
             await upsertRow("fin_transactions", "transactions", row);
 
             let syncMsg = "";
+            const syncParts = [];
             if (document.getElementById("btSyncFuture").checked) {
               const sRes = await syncTemplateToMonths(fullTpl, oldKey, curYm, {
                 addMissing: formMode === "add",
                 updateUnpaid: true
               });
-              const parts = [];
-              if (sRes.added) parts.push(`新增至 ${sRes.added} 個月份`);
-              if (sRes.updated) parts.push(`更新 ${sRes.updated} 筆未繳帳單日期`);
-              if (parts.length) syncMsg = `（已同步：${parts.join("、")}）`;
+              if (sRes.added) syncParts.push(`新增至 ${sRes.added} 個月份`);
+              if (sRes.updated) syncParts.push(`更新 ${sRes.updated} 筆未繳帳單日期`);
             }
+            if (isCreditCardBill(fullTpl) && fullTpl.stmt_day > 0 && CV.syncCardsStatementDaysFromBills) {
+              const cRes = await CV.syncCardsStatementDaysFromBills({ onlyBankNorm: normBankName(fullTpl.bank), silent: true });
+              if (cRes && cRes.updated) syncParts.push(`同步 ${cRes.updated} 張卡夾結帳日`);
+            }
+            if (syncParts.length) syncMsg = `（已同步：${syncParts.join("、")}）`;
 
             formMode = "list";
             editingId = null;
@@ -16178,6 +16219,7 @@
       if (!CV.getUser()) return;
       for (const [label, fn] of [
         ["refreshAddCardBankSelect", () => { if (CV.refreshAddCardBankSelect) CV.refreshAddCardBankSelect(); }],
+        ["autoSyncCardStatementDaysOnce", () => { if (CV.autoSyncCardStatementDaysOnce) CV.autoSyncCardStatementDaysOnce(); }],
         ["renderOverviewWealth", renderOverviewWealth],
         ["renderBookkeeping", renderBookkeeping],
         ["renderAssets", renderAssets],
@@ -16191,6 +16233,9 @@
   };
   if (CV.getUser()) {
     window.__WEALTH.renderAll();
-    if (CV.isCloud()) window.__WEALTH.cloudLoad().then(() => window.__WEALTH.renderAll());
+    if (CV.isCloud()) window.__WEALTH.cloudLoad().then(() => {
+      window.__WEALTH.renderAll();
+      if (CV.autoSyncCardStatementDaysOnce) CV.autoSyncCardStatementDaysOnce();
+    });
   }
 })();
