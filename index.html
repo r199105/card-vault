@@ -1449,7 +1449,7 @@
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;gap:8px;">
         <div style="display:flex;align-items:center;gap:6px;min-width:0;">
           <span style="font-size:15.5px;font-weight:800;">☁️ Supabase 雲端同步</span>
-          <span id="cloudVersionBadge" class="badge badge-primary" style="font-size:10.5px;padding:2px 7px;">v59</span>
+          <span id="cloudVersionBadge" class="badge badge-primary" style="font-size:10.5px;padding:2px 7px;">v60</span>
         </div>
         <button id="cloudCloseBtn" type="button" class="icon-btn">✕</button>
       </div>
@@ -1494,8 +1494,8 @@
           <input id="backupPinInp" class="inp" type="password" placeholder="PIN" style="width:74px;" />
           <button id="backupUrlSaveBtn" type="button" class="mini-btn" style="padding:0 10px;border-radius:10px;">儲存</button>
         </div>
-        <button id="checkUpdateManualBtn" type="button" class="ghost-btn" style="width:100%;margin-bottom:6px;">🔄 檢查是否有新版本 (目前 v59)</button>
-        <button id="forceReloadBtn" type="button" class="ghost-btn" style="width:100%;">⚡ 強制清快取並更新到最新版 (v59)</button>
+        <button id="checkUpdateManualBtn" type="button" class="ghost-btn" style="width:100%;margin-bottom:6px;">🔄 檢查是否有新版本 (目前 v60)</button>
+        <button id="forceReloadBtn" type="button" class="ghost-btn" style="width:100%;">⚡ 強制清快取並更新到最新版 (v60)</button>
       </div>
     </div>
   </div>
@@ -1574,7 +1574,7 @@
   (() => {
     "use strict";
 
-    const APP_VERSION = "v59";
+    const APP_VERSION = "v60";
     const STORE_KEY = "card_vault_db_v1";
     const SB_CFG_KEY = "card_vault_sb_cfg_v1";
     const TRAVEL_HUB_SB_KEY = "travel_hub_sb_cfg_v1"; // Auto-inherits your Travel Hub Supabase URL/Key!
@@ -4439,11 +4439,11 @@
               </div>
               <div style="display:flex;flex-direction:column;gap:5px;">
                 ${g.cards.map((c, cIdx) => {
-                  const th = CARD_THEMES[normalizeTheme(c.theme)] || CARD_THEMES.navy;
+                  const th = CARD_THEMES.find(t => t.id === normalizeTheme(c.theme)) || CARD_THEMES[0];
                   return `
                     <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 9px;border-radius:9px;background:var(--surface-soft);border:1px solid var(--border);">
                       <div style="display:flex;align-items:center;gap:7px;min-width:0;">
-                        <span style="width:11px;height:11px;border-radius:50%;flex-shrink:0;background:${th.swatch || "var(--primary)"};border:1px solid rgba(0,0,0,.15);"></span>
+                        <span style="width:11px;height:11px;border-radius:50%;flex-shrink:0;background:${(th && th.grad) || "var(--primary)"};border:1px solid rgba(0,0,0,.15);"></span>
                         <div style="min-width:0;">
                           <div style="font-size:12.5px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(c.name)}</div>
                           <div class="small-muted" style="font-size:10.5px;">結帳 ${c.statement_day || 15} 日${c.active_plan ? ` ・ ${esc(c.active_plan)}` : ""}</div>
@@ -4467,21 +4467,22 @@
           const previewNames = g.cards.map(c => esc(c.name)).join("・");
           return `
             <div class="card" style="padding:10px 12px;margin-bottom:10px;">
-              <button type="button" class="fold-hdr-btn" data-bank-fold="${esc(g.key)}">
-                <div style="display:flex;align-items:center;gap:6px;min-width:0;flex-wrap:wrap;">
-                  <span style="font-size:13.5px;font-weight:800;">🏦 ${esc(g.label)}</span>
-                  <span class="badge badge-primary" style="font-size:10px;">${g.cards.length} 張</span>
-                  ${stmtTag ? `<span class="small-muted" style="font-size:11px;">${stmtTag}</span>` : ""}
-                </div>
-                <span style="color:var(--muted);font-size:12px;flex-shrink:0;">${isOpen ? "▴" : "▾"}</span>
+              <button type="button" class="fold-hdr-btn" data-bank-fold="${esc(g.key)}" style="flex-direction:column;align-items:stretch;gap:4px;">
+                <span style="display:flex;justify-content:space-between;align-items:center;gap:6px;width:100%;">
+                  <span style="display:flex;align-items:center;gap:6px;min-width:0;flex-wrap:wrap;">
+                    <span style="font-size:13.5px;font-weight:800;">🏦 ${esc(g.label)}</span>
+                    <span class="badge badge-primary" style="font-size:10px;">${g.cards.length} 張</span>
+                    ${stmtTag ? `<span class="small-muted" style="font-size:11px;">${stmtTag}</span>` : ""}
+                  </span>
+                  <span style="color:var(--muted);font-size:12px;flex-shrink:0;">${isOpen ? "▴" : "▾"}</span>
+                </span>
+                ${!isOpen ? `<span class="small-muted" style="font-size:11.5px;display:block;width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${previewNames}</span>` : ""}
               </button>
-              ${!isOpen ? `
-                <div class="small-muted" style="font-size:11.5px;margin-top:5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${previewNames}</div>
-              ` : `
+              ${isOpen ? `
                 <div style="margin-top:9px;padding-top:9px;border-top:1px solid var(--border);">
                   ${g.cards.map(renderSingleCard).join("")}
                 </div>
-              `}
+              ` : ""}
             </div>
           `;
         }).join("");
@@ -4505,7 +4506,8 @@
       });
 
       box.querySelectorAll("[data-bank-fold]").forEach(btn => btn.addEventListener("click", () => {
-        const k = btn.dataset.bankFold;
+        const k = btn.getAttribute("data-bank-fold");
+        if (!k) return;
         walletBankFold[k] = !(walletBankFold[k] === true);
         saveWalletBankFold();
         renderCardsDeck();
@@ -4516,9 +4518,12 @@
         const dir = parseInt(btn.dataset.dir, 10);
         const nextCards = reorderBankGroups(store.cards, fromIdx, fromIdx + dir);
         if (nextCards === store.cards) return;
+        const uid = user ? user.id : "local";
+        store.cards = nextCards.map((c, idx) => Object.assign({}, c, { owner_id: c.owner_id || uid, sort_order: idx + 1 }));
+        saveStore();
+        renderAll();
         try {
-          await persistCardsOrder(nextCards);
-          renderAll();
+          await persistCardsOrder(store.cards);
         } catch (err) {
           toast(`⚠️ 排序同步失敗：${err && err.message ? err.message : err}`);
         }
@@ -4530,9 +4535,12 @@
         const dir = parseInt(btn.dataset.dir, 10);
         const nextCards = reorderCardInBank(store.cards, bankKey, cardId, dir);
         if (nextCards === store.cards) return;
+        const uid = user ? user.id : "local";
+        store.cards = nextCards.map((c, idx) => Object.assign({}, c, { owner_id: c.owner_id || uid, sort_order: idx + 1 }));
+        saveStore();
+        renderAll();
         try {
-          await persistCardsOrder(nextCards);
-          renderAll();
+          await persistCardsOrder(store.cards);
         } catch (err) {
           toast(`⚠️ 排序同步失敗：${err && err.message ? err.message : err}`);
         }
@@ -5045,11 +5053,15 @@
       updateCloudUi();
       const sBadge = document.getElementById("settingsCloudBadge");
       if (sBadge) sBadge.textContent = isCloud() ? `☁️ 已連線・${APP_VERSION}` : `💾 本機・${APP_VERSION}`;
-      renderOverview();
-      renderBenefits();
-      renderSpending();
-      renderCardsDeck();
-      if (window.__WEALTH) window.__WEALTH.renderAll();
+      for (const [label, fn] of [
+        ["renderOverview", renderOverview],
+        ["renderBenefits", renderBenefits],
+        ["renderSpending", renderSpending],
+        ["renderCardsDeck", renderCardsDeck],
+        ["wealth.renderAll", () => { if (window.__WEALTH) window.__WEALTH.renderAll(); }]
+      ]) {
+        try { fn(); } catch (err) { console.error(`[renderAll:${label}]`, err); }
+      }
     }
 
     // Bridge for modular wealth.js
@@ -5152,6 +5164,6 @@
     boot();
   })();
   </script>
-  <script src="./wealth.js?v=59"></script>
+  <script src="./wealth.js?v=60"></script>
 </body>
 </html>

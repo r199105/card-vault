@@ -1712,30 +1712,70 @@
     let divEvents = [];
 
     if (tx.tx_type === "twd_cd") {
-      const matDate = open ? (meta.maturity_date || endDate) : (tx.sell_date || meta.maturity_date || endDate);
-      valNative = costNative + div;
+      const linkedAcct = open ? findMatchingCdAccountForTx(tx) : null;
+      const rawRate = Number(meta.rate) || Number(linkedAcct && linkedAcct.rate) || 0;
+      const rate = rawRate > 1 ? rawRate / 100 : rawRate;
+      const matDate = open
+        ? (meta.maturity_date || (linkedAcct && linkedAcct.meta && linkedAcct.meta.maturity_date) || "")
+        : (tx.sell_date || meta.maturity_date || endDate);
+      // Before maturity, early termination forfeits interest -> asset value uses principal only!
+      valNative = open ? costNative : (costNative + div);
       pnlNative = div;
       costTwd = costNative;
       pnlTwd = div;
-      const calcIrr = (costNative > 0 && valNative > 0 && daysBetween(tx.tx_date, matDate) >= 1)
-        ? computeXirr([{ date: tx.tx_date, amount: -costNative }, { date: matDate, amount: valNative }])
-        : null;
-      irr = open ? (Number(meta.rate) > 0 ? Number(meta.rate) : calcIrr) : (calcIrr !== null ? calcIrr : (Number(meta.rate) || null));
-      irrLabel = open ? "年利率" : "IRR";
+      if (open) {
+        const buyDt = tx.tx_date || today;
+        const projDate = (matDate && daysBetween(buyDt, matDate) >= 1)
+          ? matDate
+          : shiftMonthsYmd(Number(buyDt.slice(0, 4)) || 2026, Number(buyDt.slice(5, 7)) || 1, Number(buyDt.slice(8, 10)) || 1, 12, false);
+        const termDays = Math.max(1, daysBetween(buyDt, projDate));
+        const expInt = Number(meta.expected_interest)
+          || Number(linkedAcct && linkedAcct.meta && linkedAcct.meta.expected_interest)
+          || (rate > 0 ? costTwd * rate * (termDays / 365) : 0);
+        const projInt = Math.max(div, expInt);
+        cfsTwd = [{ date: buyDt, amount: -costTwd }, { date: projDate, amount: costTwd + projInt }];
+        const projIrr = (costTwd > 0 && termDays >= 1) ? computeXirr(cfsTwd) : null;
+        irr = rate > 0 ? rate : projIrr;
+        irrLabel = "年利率";
+      } else {
+        const calcIrr = (costNative > 0 && valNative > 0 && daysBetween(tx.tx_date, matDate) >= 1)
+          ? computeXirr([{ date: tx.tx_date, amount: -costNative }, { date: matDate, amount: valNative }])
+          : null;
+        irr = calcIrr !== null ? calcIrr : (rate || null);
+        irrLabel = "IRR";
+        cfsTwd = [{ date: tx.tx_date, amount: -costTwd }, { date: matDate, amount: costTwd + pnlTwd }];
+      }
       simpleRet = costNative > 0 ? pnlNative / costNative : null;
-      cfsTwd = [{ date: tx.tx_date, amount: -costTwd }, { date: matDate, amount: costTwd + pnlTwd }];
     } else if (tx.tx_type === "fx_cd") {
-      const matDate = open ? (meta.maturity_date || endDate) : (tx.sell_date || meta.maturity_date || endDate);
+      const linkedAcct = open ? findMatchingCdAccountForTx(tx) : null;
+      const rawRate = Number(meta.rate) || Number(linkedAcct && linkedAcct.rate) || 0;
+      const rate = rawRate > 1 ? rawRate / 100 : rawRate;
+      const matDate = open
+        ? (meta.maturity_date || (linkedAcct && linkedAcct.meta && linkedAcct.meta.maturity_date) || "")
+        : (tx.sell_date || meta.maturity_date || endDate);
       const origTwd = Number(meta.orig_cost_twd) || (costNative * (Number(meta.fx_rate) || fx));
       costTwd = origTwd;
       if (open) {
-        valNative = costNative + div;
-        const curTwd = valNative * fx;
+        // Before maturity, asset value uses principal only (converted at live spot FX).
+        valNative = costNative;
+        const curTwd = (costNative + div) * fx;
         pnlTwd = curTwd - origTwd;
         pnlNative = div;
-        irr = computeXirr([{ date: tx.tx_date, amount: -origTwd }, { date: today, amount: curTwd }]);
-        irrLabel = "台幣XIRR";
-        cfsTwd = [{ date: tx.tx_date, amount: -origTwd }, { date: today, amount: curTwd }];
+        const buyDt = tx.tx_date || today;
+        if (rate > 0 && matDate && daysBetween(buyDt, matDate) >= 1) {
+          const termDays = daysBetween(buyDt, matDate);
+          const expIntNat = Number(meta.expected_interest)
+            || Number(linkedAcct && linkedAcct.meta && linkedAcct.meta.expected_interest)
+            || (costNative * rate * (termDays / 365));
+          const projTwd = (costNative + Math.max(div, expIntNat)) * fx;
+          cfsTwd = [{ date: buyDt, amount: -origTwd }, { date: matDate, amount: projTwd }];
+          irr = computeXirr(cfsTwd);
+          irrLabel = "預估台幣XIRR";
+        } else {
+          cfsTwd = [{ date: buyDt, amount: -origTwd }, { date: today, amount: curTwd }];
+          irr = computeXirr(cfsTwd);
+          irrLabel = "台幣XIRR";
+        }
       } else {
         pnlTwd = Number(meta.pnl_twd ?? tx.realized_pnl) || 0;
         valNative = Number(tx.sell_price) || (costNative + div);
@@ -1749,7 +1789,7 @@
       const acct = W.accounts.find(a => a.acct_type === "insurance" && a.name.startsWith(tx.name.slice(0, 8)));
       const curVal = acct ? Number(acct.balance) : (Number(tx.sell_price) || costNative);
       const m = Object.assign({}, meta, acct ? acct.meta : {}, { buy_date: tx.tx_date });
-      valNative = curVal;
+      valNative = open ? costNative : curVal;
       pnlNative = curVal - costNative;
       const cfsNat = calcInsuranceCashflows(m, ccy, endDate, curVal, false);
       const cfsT = calcInsuranceCashflows(m, ccy, endDate, curVal, true);
@@ -1777,7 +1817,8 @@
       costNative = Number(tx.amount) || (cleanCost + buyAccrued + buyFee);
       costTwd = costNative * fx;
       if (open) {
-        const matchPos = W.positions.find(p => p.market === "BOND" && p.name === tx.name && p.broker === tx.broker && Math.abs(Number(p.shares) - shares) < 1);
+        const matchPos = W.positions.find(p => p.market === "BOND" && p.name === tx.name && p.broker === tx.broker && Math.abs(Number(p.shares) - shares) < 1)
+          || W.positions.find(p => p.market === "BOND" && ((tx.symbol && normSym(p.symbol) === normSym(tx.symbol)) || p.name === tx.name));
         const rawPx = matchPos && Number(matchPos.last_price) > 0
           ? Number(matchPos.last_price)
           : (Number(meta.clean_price) > 0 ? Number(meta.clean_price) : price);
@@ -2133,6 +2174,17 @@
     return { effectiveBal: rawBal, actualBal: rawBal, deductedPrin: 0, curBkPrin, curSchedPrin, targetYm: ym, note: "" };
   }
 
+  function getAccountAssetBalance(a) {
+    if (!a) return 0;
+    const m = a.meta || {};
+    // Before maturity, TWD/FX CDs & Savings Insurance value at principal only (early surrender forfeits interest).
+    if (a.acct_type === "insurance") {
+      const paid = Number(m.total_paid) || 0;
+      if (paid > 0 && !m.matured) return paid;
+    }
+    return Number(a.balance || 0);
+  }
+
   // ---- Balance Sheet Totals (Matches 綜覽: Current + Next Month Bills & Standalone 信貸!) ----
   function computeTotals() {
     const ym = CV.getUi().ym;
@@ -2152,7 +2204,7 @@
         else if (a.acct_type === "loan") loanDebt += twd;
         else otherDebt += twd;
       } else {
-        const twd = Number(a.balance || 0) * fxRate(a.currency);
+        const twd = getAccountAssetBalance(a) * fxRate(a.currency);
         if (a.acct_type === "property") fixedAssets += twd;
         else if (a.acct_type === "pension") pensionTwd += twd;
         else if (a.meta && a.meta.is_futures_margin) futuresMargin += twd;
@@ -3553,7 +3605,7 @@
         const effLoan = (a.acct_type === "mortgage" || a.acct_type === "loan")
           ? getEffectiveLoanInfo(a, t.ym, t.nextYm)
           : null;
-        const displayBal = effLoan ? effLoan.effectiveBal : Number(a.balance || 0);
+        const displayBal = effLoan ? effLoan.effectiveBal : getAccountAssetBalance(a);
         const twd = displayBal * fxRate(a.currency);
         const m = a.meta || {};
         if (editingAcctId === a.id) {
@@ -3630,13 +3682,15 @@
         } else if (a.acct_type === "fx_cd") {
           const dLeft = m.maturity_date ? daysBetween(today, m.maturity_date) : null;
           const origTwd = Number(m.orig_cost_twd) || (Number(m.fx_rate) > 0 ? Math.round(Number(a.balance || 0) * Number(m.fx_rate)) : 0);
-          const liveTwd = (Number(a.balance) + (Number(m.expected_interest) || 0)) * fxRate(a.currency);
+          const expIntNat = Number(m.expected_interest) || 0;
+          const liveTwd = (Number(a.balance) + expIntNat) * fxRate(a.currency);
           const fxPnl = origTwd > 0 ? liveTwd - origTwd : 0;
-          const fxIrr = origTwd > 0 && m.start_date ? computeXirr([{ date: m.start_date, amount: -origTwd }, { date: today, amount: liveTwd }]) : null;
+          const fxEndDt = (m.maturity_date && m.start_date && daysBetween(m.start_date, m.maturity_date) >= 1) ? m.maturity_date : today;
+          const fxIrr = origTwd > 0 && m.start_date ? computeXirr([{ date: m.start_date, amount: -origTwd }, { date: fxEndDt, amount: liveTwd }]) : null;
           const entryFxDisp = Number(m.fx_rate) > 0 ? Number(m.fx_rate) : (origTwd > 0 && Number(a.balance) > 0 ? Number((origTwd / Number(a.balance)).toFixed(4)) : 0);
-          subLine = `${m.start_date || ""} → ${m.maturity_date || ""}・${a.currency} ${CV.fmt(a.balance)}・利率 ${(a.rate * 100).toFixed(2)}%${dLeft !== null ? ` (${dLeft >= 0 ? `剩${dLeft}天` : "已到期"})` : ""}`;
+          subLine = `${m.start_date || ""} → ${m.maturity_date || ""}・本金 ${a.currency} ${CV.fmt(a.balance)}・利率 ${(a.rate * 100).toFixed(2)}%${dLeft !== null ? ` (${dLeft >= 0 ? `剩${dLeft}天` : "已到期"})` : ""}`;
           if (origTwd > 0) {
-            extraHtml = `<div style="font-size:11px;margin-top:2px;color:${fxPnl >= 0 ? "var(--emerald)" : "var(--rose)"};font-weight:700;">${entryFxDisp ? `匯率 ${entryFxDisp}・` : ""}原台幣成本 NT$${CV.fmt(origTwd)}・含息匯損益 ${fxPnl >= 0 ? "+" : ""}NT$${CV.fmt(fxPnl)}${fxIrr !== null ? `・台幣XIRR ${fmtPct(fxIrr, 1)}` : ""}</div>`;
+            extraHtml = `<div style="font-size:11px;margin-top:2px;color:${fxPnl >= 0 ? "var(--emerald)" : "var(--rose)"};font-weight:700;">${entryFxDisp ? `匯率 ${entryFxDisp}・` : ""}原台幣成本 NT$${CV.fmt(origTwd)}・到期預估含息匯損益 ${fxPnl >= 0 ? "+" : ""}NT$${CV.fmt(fxPnl)}${fxIrr !== null ? `・台幣XIRR ${fmtPct(fxIrr, 1)}` : ""}</div>`;
           }
         } else if (a.acct_type === "insurance") {
           const cfsNat = calcInsuranceCashflows(m, a.currency, today, a.balance, false);
@@ -3645,7 +3699,7 @@
           const twdIrr = a.currency !== "TWD" ? computeXirr(cfsTwd) : natIrr;
           const totalPaid = Number(m.total_paid) || 0;
           const sched = Array.isArray(m.schedule) ? m.schedule : [];
-          subLine = `投保 ${m.buy_date || ""}・總繳 ${a.currency} ${CV.fmt(totalPaid)}${m.paid_years > 1 ? ` (${m.paid_years}年期)` : ""}${a.currency !== "TWD" ? `・現值 ${a.currency} ${CV.fmt(a.balance)}` : ""}`;
+          subLine = `投保 ${m.buy_date || ""}・總繳本金 ${a.currency} ${CV.fmt(totalPaid || a.balance)}${m.paid_years > 1 ? ` (${m.paid_years}年期)` : ""}${totalPaid > 0 && Number(a.balance) > 0 ? `・解約金 ${a.currency} ${CV.fmt(a.balance)}` : ""}`;
           extraHtml = `
             <div style="display:flex;gap:5px;flex-wrap:wrap;margin-top:3px;">
               ${natIrr !== null ? `<span class="badge ${natIrr >= 0 ? "badge-emerald" : "badge-rose"}" style="font-size:10px;padding:1px 6px;">${a.currency} IRR ${fmtPct(natIrr, 2)}</span>` : ""}
@@ -3749,7 +3803,7 @@
         let grpSum = allItems.reduce((s, a) => {
           const bal = (a.acct_type === "mortgage" || a.acct_type === "loan")
             ? getEffectiveLoanInfo(a, t.ym, t.nextYm).effectiveBal
-            : Number(a.balance || 0);
+            : getAccountAssetBalance(a);
           return s + bal * fxRate(a.currency);
         }, 0);
         if (g.id === "debt") grpSum += t.unpaidBills;
@@ -3928,13 +3982,15 @@
         return true;
       });
 
-      let aggCostTwd = 0, aggValTwd = 0, aggDivTwd = 0, aggPnlTwd = 0;
+      let aggCostTwd = 0, aggValTwd = 0, aggDivTwd = 0, aggPnlTwd = 0, aggBondAccruedNat = 0;
       const aggNativeByCcy = {};
       const aggDivByCcy = {};
       const aggCfs = [];
+      let ownedCnt = 0, ownedPrincipalOnlyCnt = 0, ownedBondCnt = 0;
       const rowPack = filteredTx.map(tx => {
         const m = calcTxMetrics(tx);
         if (!isThirdPartyTx(tx)) {
+          ownedCnt += 1;
           let rowValTwd = 0;
           let rowValNat = 0;
           let rowDivNat = 0;
@@ -3953,13 +4009,30 @@
           } else {
             if (tx.tx_type !== "ipo") aggCostTwd += m.costTwd;
             const divNat = Number(m.effDiv ?? tx.dividend) || 0;
+            const isOpenPrincipalOnly = ["twd_cd", "fx_cd", "insurance"].includes(tx.tx_type) && m.open;
             const isHoldingExDiv = ["us_stock", "us_etf", "rsu", "tw_stock", "bond"].includes(tx.tx_type) && m.open;
-            if (isHoldingExDiv && divNat > 0) {
-              // Pure market value (matches 月損益表 RSU/美股/美債市值); show cumulative dividends separately!
-              rowDivNat = divNat;
-              rowDivTwd = divNat * m.fx;
+            if (isOpenPrincipalOnly) {
+              // Unmatured CDs & Savings Insurance value at principal only (early surrender loses interest); show received interest separately!
+              ownedPrincipalOnlyCnt += 1;
+              rowValNat = m.costNative;
+              rowValTwd = m.costNative * m.fx;
+              if (divNat > 0) {
+                rowDivNat = divNat;
+                rowDivTwd = divNat * m.fx;
+              }
+            } else if (isHoldingExDiv) {
+              // Pure market value (for US Bond: cleanVal + accrued interest; received coupons shown separately!)
+              if (tx.tx_type === "bond") {
+                ownedBondCnt += 1;
+                const accUsd = m.accruedInfo ? Number(m.accruedInfo.accruedUsd || 0) : (Number(tx.meta && tx.meta.accrued_interest) || 0);
+                aggBondAccruedNat += accUsd;
+              }
               rowValNat = Math.max(0, m.valNative - divNat);
               rowValTwd = rowValNat * m.fx;
+              if (divNat > 0) {
+                rowDivNat = divNat;
+                rowDivTwd = divNat * m.fx;
+              }
             } else {
               rowValTwd = m.costTwd + m.pnlTwd;
               rowValNat = m.valNative;
@@ -4007,9 +4080,27 @@
       const activeTypeLbl = txSymbolFilter !== "all"
         ? ((symOptions.find(o => o.key === txSymbolFilter) || {}).sym || txSymbolFilter)
         : (txTypeFilter !== "all" ? (TX_LABELS[txTypeFilter] || txTypeFilter).replace(/^\S+\s+/, "") : "篩選資產");
-      const valSubTxt = singleFxCcy
-        ? `${singleFxCcy} ${CV.fmt(aggNativeByCcy[singleFxCcy])}${aggDivByCcy[singleFxCcy] > 0 ? `（另含配息 ${singleFxCcy} ${CV.fmt(aggDivByCcy[singleFxCcy])}）` : ""}`
-        : (aggDivTwd > 0 ? `純市值（另含配息 NT$${CV.fmt(aggDivTwd)}）` : `共 ${filteredTx.length} 筆現值／總額`);
+      const allPrincipalOnly = ownedCnt > 0 && ownedPrincipalOnlyCnt === ownedCnt;
+      const allOpenBonds = ownedCnt > 0 && ownedBondCnt === ownedCnt;
+      let valSubTxt = "";
+      if (singleFxCcy) {
+        if (allPrincipalOnly) {
+          valSubTxt = `本金 ${singleFxCcy} ${CV.fmt(aggNativeByCcy[singleFxCcy])}${aggDivByCcy[singleFxCcy] > 0 ? `（另含配息 ${singleFxCcy} ${CV.fmt(aggDivByCcy[singleFxCcy])}）` : ""}`;
+        } else if (allOpenBonds) {
+          const parts = [];
+          if (aggBondAccruedNat > 0) parts.push(`含內含息 ${CV.fmt(aggBondAccruedNat)}`);
+          if (aggDivByCcy[singleFxCcy] > 0) parts.push(`另含配息 ${singleFxCcy} ${CV.fmt(aggDivByCcy[singleFxCcy])}`);
+          valSubTxt = `${singleFxCcy} ${CV.fmt(aggNativeByCcy[singleFxCcy])}${parts.length ? `（${parts.join("・")}）` : ""}`;
+        } else {
+          valSubTxt = `${singleFxCcy} ${CV.fmt(aggNativeByCcy[singleFxCcy])}${aggDivByCcy[singleFxCcy] > 0 ? `（另含配息 ${singleFxCcy} ${CV.fmt(aggDivByCcy[singleFxCcy])}）` : ""}`;
+        }
+      } else if (allPrincipalOnly) {
+        valSubTxt = aggDivTwd > 0 ? `本金（另含配息 NT$${CV.fmt(aggDivTwd)}）` : `本金（共 ${filteredTx.length} 筆）`;
+      } else if (allOpenBonds) {
+        valSubTxt = `市值含內含息${aggDivTwd > 0 ? `（另含配息 NT$${CV.fmt(aggDivTwd)}）` : ""}`;
+      } else {
+        valSubTxt = aggDivTwd > 0 ? `純市值（另含配息 NT$${CV.fmt(aggDivTwd)}）` : `共 ${filteredTx.length} 筆現值／總額`;
+      }
       const hasTxFilt = !!(txSearchQ || txSymbolFilter !== "all" || txYearFilter !== "all" || txTypeFilter !== "all");
       const advFiltCnt = (txSymbolFilter !== "all" ? 1 : 0) + (txYearFilter !== "all" ? 1 : 0) + (txTypeFilter !== "all" ? 1 : 0) + (txSortOrder !== "date_desc" ? 1 : 0);
       const showQuickSyms = symOptions.length > 1 && (txTypeFilter !== "all" || symOptions.length <= 16);
@@ -6094,7 +6185,8 @@
   function parseBillTplTx(tx) {
     const m = (tx && tx.meta) || {};
     const bank = String(m.bank || tx.broker || "").trim();
-    const cardName = String(m.card_name || "").trim() || String(tx.name || "").replace(new RegExp(`^${bank}\\s*`), "").trim();
+    const escBank = bank.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const cardName = String(m.card_name || "").trim() || String(tx.name || "").replace(new RegExp(`^${escBank}\\s*`), "").trim();
     const stmtDay = Number(m.stmt_day) || 0;
     const dueDay = Number(m.due_day) || 0;
     const stmtOffset = (m.stmt_offset === -1 || m.stmt_offset === 0) ? m.stmt_offset : "auto";
@@ -6123,10 +6215,13 @@
     if (!W.bills.length) return [];
     const yms = Array.from(new Set(W.bills.map(b => b.ym).filter(Boolean))).sort();
     if (!yms.length) return [];
-    const latestYm = yms[yms.length - 1];
-    const recentYms = new Set(yms.slice(-4));
+    const countByYm = new Map(yms.map(y => [y, W.bills.filter(b => b.ym === y).length]));
+    const maxCnt = Math.max(...Array.from(countByYm.values()), 1);
+    const baseYm = [...yms].reverse().find(y => (countByYm.get(y) || 0) >= Math.ceil(maxCnt * 0.6)) || yms[yms.length - 1];
+    const baseIdx = yms.indexOf(baseYm);
+    const recentYms = new Set(yms.slice(Math.max(0, baseIdx - 3), baseIdx + 1));
     const latestList = W.bills
-      .filter(b => b.ym === latestYm)
+      .filter(b => b.ym === baseYm)
       .sort((a, b) => (a.sort_order - b.sort_order) || (a.due_date || "").localeCompare(b.due_date || ""));
 
     const historyByKey = new Map();
@@ -6168,8 +6263,9 @@
       const stmtDay = pickModeDay(samples, "statement_date");
       const dueDay = pickModeDay(samples, "due_date");
       const isSameDayLoan = b.statement_date && b.due_date && b.statement_date === b.due_date;
-      const hasPrevStmt = samples.some(s => s.statement_date && s.ym && s.statement_date.slice(0, 7) < s.ym);
-      const stmtOffset = hasPrevStmt ? -1 : 0;
+      const prevCnt = samples.filter(s => s.statement_date && s.ym && s.statement_date.slice(0, 7) < s.ym).length;
+      const sameCnt = samples.filter(s => s.statement_date && s.ym && s.statement_date.slice(0, 7) === s.ym).length;
+      const stmtOffset = (prevCnt > sameCnt) ? -1 : ((sameCnt > prevCnt) ? 0 : "auto");
       const isLoan = /房貸|信貸/.test(b.card_name || "");
       return {
         id: `inferred-${idx + 1}-${k}`,
@@ -6201,6 +6297,36 @@
     const inferred = inferBillTemplatesFromBills();
     inferred.sort((a, b) => (a.due_day || 99) - (b.due_day || 99) || (a.sort_order - b.sort_order));
     return { isSeeded: false, list: inferred };
+  }
+
+  function buildDupCcBankSet(tpls) {
+    const counts = new Map();
+    (tpls || []).forEach(t => {
+      if (!isCreditCardBill(t)) return;
+      const nk = normBankName(t.bank);
+      if (!nk) return;
+      counts.set(nk, (counts.get(nk) || 0) + 1);
+    });
+    const dup = new Set();
+    counts.forEach((v, k) => { if (v > 1) dup.add(k); });
+    return dup;
+  }
+
+  function findMatchingBillForTpl(monthBills, tpl, dupCcBanks, oldKey) {
+    if (!tpl) return null;
+    const newKey = billCardKey(tpl.bank, tpl.card_name);
+    let hit = (monthBills || []).find(b => {
+      const bk = billCardKey(b.bank, b.card_name);
+      return bk === newKey || (oldKey && bk === oldKey);
+    });
+    if (hit) return hit;
+    if (isCreditCardBill(tpl)) {
+      const nk = normBankName(tpl.bank);
+      if (nk && !(dupCcBanks && dupCcBanks.has(nk))) {
+        hit = (monthBills || []).find(b => isCreditCardBill(b) && normBankName(b.bank) === nk);
+      }
+    }
+    return hit || null;
   }
 
   function buildBillTplTxRow(tpl, existingTx) {
@@ -6255,15 +6381,13 @@
   async function generateBillsForMonth(targetYm) {
     const { list: activeTpls } = getBillTemplates({ includeInactive: false });
     if (!activeTpls.length) return { created: [], skipped: 0, totalActive: 0 };
-    const existingKeys = new Set(
-      W.bills.filter(b => b.ym === targetYm).map(b => billCardKey(b.bank, b.card_name))
-    );
+    const monthBills = W.bills.filter(b => b.ym === targetYm);
+    const dupCcBanks = buildDupCcBankSet(activeTpls);
     const u = CV.getUser();
     const created = [];
     let skipped = 0;
     activeTpls.forEach((tpl, idx) => {
-      const k = billCardKey(tpl.bank, tpl.card_name);
-      if (existingKeys.has(k)) { skipped += 1; return; }
+      if (findMatchingBillForTpl(monthBills, tpl, dupCcBanks)) { skipped += 1; return; }
       const { stmt, due } = resolveBillTplDatesForYm(tpl, targetYm);
       const defAmt = Number(tpl.default_amount) || 0;
       created.push({
@@ -6295,16 +6419,14 @@
   async function syncTemplateToMonths(tpl, oldKey, fromYm, { addMissing = true, updateUnpaid = true } = {}) {
     const yms = Array.from(new Set(W.bills.map(b => b.ym).filter(y => y && y >= fromYm))).sort();
     if (!yms.length) return { added: 0, updated: 0 };
+    const { list: activeTpls } = getBillTemplates({ includeInactive: false });
+    const dupCcBanks = buildDupCcBankSet(activeTpls);
     const u = CV.getUser();
-    const newKey = billCardKey(tpl.bank, tpl.card_name);
     const dirty = [];
     let added = 0, updated = 0;
     yms.forEach(y => {
       const monthBills = W.bills.filter(b => b.ym === y);
-      const match = monthBills.find(b => {
-        const bk = billCardKey(b.bank, b.card_name);
-        return bk === newKey || (oldKey && bk === oldKey);
-      });
+      const match = findMatchingBillForTpl(monthBills, tpl, dupCcBanks, oldKey);
       const { stmt, due } = resolveBillTplDatesForYm(tpl, y);
       if (!match && addMissing) {
         const defAmt = Number(tpl.default_amount) || 0;
@@ -6566,8 +6688,8 @@
     const unpaidCnt = list.filter(b => !isBillSettled(b)).length;
     const paidCnt = list.length - unpaidCnt;
     const { list: activeTpls } = getBillTemplates({ includeInactive: false });
-    const existingKeys = new Set(list.map(b => billCardKey(b.bank, b.card_name)));
-    const missingFromTplCnt = activeTpls.filter(t => !existingKeys.has(billCardKey(t.bank, t.card_name))).length;
+    const dupCcBanks = buildDupCcBankSet(activeTpls);
+    const missingFromTplCnt = activeTpls.filter(t => !findMatchingBillForTpl(list, t, dupCcBanks)).length;
     const dupBankCatSet = buildDupBankCatSet(list);
     const bq = billSearchQ.trim().toLowerCase();
     const filtBills = list.filter(b => {
@@ -7313,9 +7435,17 @@
         }
         if (!confirm(`確定依銀行帳單清單的結帳／繳款假日規則，重新計算 ${curYm} 尚未繳清帳單的結帳日與繳款截止日？\n（已繳清的帳單不受影響）`)) return;
         const tplByKey = new Map(activeTpls.map(t => [billCardKey(t.bank, t.card_name), t]));
+        const dupCcBanks = buildDupCcBankSet(activeTpls);
+        const tplByCcBank = new Map();
+        activeTpls.forEach(t => {
+          if (!isCreditCardBill(t)) return;
+          const nk = normBankName(t.bank);
+          if (nk && !dupCcBanks.has(nk)) tplByCcBank.set(nk, t);
+        });
         const dirty = [];
         curMonthBills.forEach(b => {
-          const tpl = tplByKey.get(billCardKey(b.bank, b.card_name));
+          let tpl = tplByKey.get(billCardKey(b.bank, b.card_name));
+          if (!tpl && isCreditCardBill(b)) tpl = tplByCcBank.get(normBankName(b.bank));
           if (!tpl) return;
           const { stmt, due } = resolveBillTplDatesForYm(tpl, curYm);
           const nextStmt = stmt.date || b.statement_date || "";
@@ -16046,13 +16176,17 @@
     },
     renderAll: () => {
       if (!CV.getUser()) return;
-      if (CV.refreshAddCardBankSelect) CV.refreshAddCardBankSelect();
-      renderOverviewWealth();
-      renderBookkeeping();
-      renderAssets();
-      renderPnl();
-      renderBillsPanel();
-      renderSettingsFx();
+      for (const [label, fn] of [
+        ["refreshAddCardBankSelect", () => { if (CV.refreshAddCardBankSelect) CV.refreshAddCardBankSelect(); }],
+        ["renderOverviewWealth", renderOverviewWealth],
+        ["renderBookkeeping", renderBookkeeping],
+        ["renderAssets", renderAssets],
+        ["renderPnl", renderPnl],
+        ["renderBillsPanel", renderBillsPanel],
+        ["renderSettingsFx", renderSettingsFx]
+      ]) {
+        try { fn(); } catch (err) { console.error(`[wealth.renderAll:${label}]`, err); }
+      }
     }
   };
   if (CV.getUser()) {
