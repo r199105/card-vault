@@ -1305,11 +1305,19 @@
           <div style="margin-top:10px;">
             <div class="form-2">
               <div><label class="lbl">卡片名稱 *</label><input id="ncName" class="inp" type="text" placeholder="例：富邦 J 卡" /></div>
-              <div><label class="lbl">發卡銀行</label><input id="ncBank" class="inp" type="text" placeholder="例：台北富邦" /></div>
+              <div>
+                <label class="lbl">發卡銀行 *</label>
+                <select id="ncBankSel" class="sel"></select>
+                <input id="ncBank" class="inp" type="text" placeholder="輸入銀行名稱（例：台北富邦）" style="display:none;margin-top:5px;" />
+              </div>
             </div>
             <div class="form-2">
               <div><label class="lbl">年費 (NT$)</label><input id="ncFee" class="inp" type="number" value="0" /></div>
-              <div><label class="lbl">每月結帳日（1–28）</label><input id="ncDay" class="inp" type="number" min="1" max="28" value="15" /></div>
+              <div>
+                <label class="lbl">每月結帳日（1–31）</label>
+                <input id="ncDay" class="inp" type="number" min="1" max="31" value="15" />
+                <div id="ncDayHint" class="small-muted" style="font-size:10.5px;margin-top:2px;color:var(--primary);"></div>
+              </div>
             </div>
             <div class="form-2">
               <div><label class="lbl">核卡／週年重置日（MM-DD 選填）</label><input id="ncAnniv" class="inp" type="text" placeholder="例：04-15" /></div>
@@ -1360,7 +1368,7 @@
               <summary style="font-size:12px;">📞 進階資訊（繳款日／客服電話／登錄網址／自扣帳戶・選填）</summary>
               <div style="margin-top:8px;">
                 <div class="form-2">
-                  <div><label class="lbl">每月繳款日（1–28）</label><input id="ncDue" class="inp" type="number" min="1" max="28" placeholder="選填 例：3" /></div>
+                  <div><label class="lbl">每月繳款日（1–31）</label><input id="ncDue" class="inp" type="number" min="1" max="31" placeholder="選填 例：3" /></div>
                   <div><label class="lbl">銀行客服電話</label><input id="ncHotline" class="inp" type="tel" placeholder="例：02-2182-1313" /></div>
                 </div>
                 <div class="form-2" style="margin-bottom:0;">
@@ -1441,7 +1449,7 @@
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;gap:8px;">
         <div style="display:flex;align-items:center;gap:6px;min-width:0;">
           <span style="font-size:15.5px;font-weight:800;">☁️ Supabase 雲端同步</span>
-          <span id="cloudVersionBadge" class="badge badge-primary" style="font-size:10.5px;padding:2px 7px;">v58</span>
+          <span id="cloudVersionBadge" class="badge badge-primary" style="font-size:10.5px;padding:2px 7px;">v59</span>
         </div>
         <button id="cloudCloseBtn" type="button" class="icon-btn">✕</button>
       </div>
@@ -1486,8 +1494,8 @@
           <input id="backupPinInp" class="inp" type="password" placeholder="PIN" style="width:74px;" />
           <button id="backupUrlSaveBtn" type="button" class="mini-btn" style="padding:0 10px;border-radius:10px;">儲存</button>
         </div>
-        <button id="checkUpdateManualBtn" type="button" class="ghost-btn" style="width:100%;margin-bottom:6px;">🔄 檢查是否有新版本 (目前 v58)</button>
-        <button id="forceReloadBtn" type="button" class="ghost-btn" style="width:100%;">⚡ 強制清快取並更新到最新版 (v58)</button>
+        <button id="checkUpdateManualBtn" type="button" class="ghost-btn" style="width:100%;margin-bottom:6px;">🔄 檢查是否有新版本 (目前 v59)</button>
+        <button id="forceReloadBtn" type="button" class="ghost-btn" style="width:100%;">⚡ 強制清快取並更新到最新版 (v59)</button>
       </div>
     </div>
   </div>
@@ -1566,7 +1574,7 @@
   (() => {
     "use strict";
 
-    const APP_VERSION = "v58";
+    const APP_VERSION = "v59";
     const STORE_KEY = "card_vault_db_v1";
     const SB_CFG_KEY = "card_vault_sb_cfg_v1";
     const TRAVEL_HUB_SB_KEY = "travel_hub_sb_cfg_v1"; // Auto-inherits your Travel Hub Supabase URL/Key!
@@ -1902,7 +1910,7 @@
         shortBadge = "📅 日曆月";
         group = "short";
       } else if (p.type === "billing") {
-        const S = Math.max(1, Math.min(28, Number((card && card.statement_day) || 15)));
+        const S = Math.max(1, Math.min(31, Number((card && card.statement_day) || 15)));
         if (ui.ym === todayYm && todayDay > S) {
           const curClose = ymd(vy, vm, clampDay(vy, vm, S));
           const ny = vm === 12 ? vy + 1 : vy;
@@ -2112,7 +2120,10 @@
         const raw = localStorage.getItem(STORE_KEY);
         if (raw) {
           const p = JSON.parse(raw);
-          if (Array.isArray(p.cards) && p.cards.length) return p;
+          if (Array.isArray(p.cards) && p.cards.length) {
+            p.cards.sort((a, b) => (Number(a.sort_order) || 0) - (Number(b.sort_order) || 0));
+            return p;
+          }
         }
       } catch (e) {}
       const seed = buildSeed("local");
@@ -2232,6 +2243,58 @@
       store.logs = store.logs.filter(x => x.card_id !== id);
       saveStore();
       if (isCloud()) { const { error } = await sb.from("cc_cards").delete().eq("id", id); if (error) throw error; }
+    }
+    async function persistCardsOrder(orderedCards) {
+      const uid = user ? user.id : "local";
+      const next = (orderedCards || []).map((c, idx) => Object.assign({}, c, {
+        owner_id: c.owner_id || uid,
+        sort_order: idx + 1
+      }));
+      store.cards = next;
+      saveStore();
+      if (isCloud() && next.length) {
+        const payload = next.map(c => Object.assign({}, c, { owner_id: user.id }));
+        let { error } = await sb.from("cc_cards").upsert(payload);
+        if (error && isSchemaColErr(error)) {
+          ({ error } = await sb.from("cc_cards").upsert(payload.map(stripExtCardCols)));
+        }
+        if (error) throw error;
+      }
+    }
+    async function addCardQuick(opts) {
+      const bank = String((opts && opts.bank) || "").trim();
+      const name = String((opts && opts.name) || "").trim();
+      if (!name) return null;
+      const bankNorm = normBankName(bank);
+      const dup = store.cards.find(c =>
+        String(c.name || "").trim().toLowerCase() === name.toLowerCase() &&
+        (!bankNorm || normBankName(c.bank) === bankNorm)
+      );
+      if (dup) return dup;
+      const billMap = getCardBankOptions().byNorm;
+      const billInfo = bankNorm ? billMap.get(bankNorm) : null;
+      const sDayRaw = Number(opts && opts.statement_day) || Number(billInfo && billInfo.stmt_day) || 15;
+      const dDayRaw = Number(opts && opts.due_day) || Number(billInfo && billInfo.due_day) || "";
+      const newCard = {
+        id: uuid(),
+        name,
+        bank: bank || (billInfo ? billInfo.bank : ""),
+        network: "VISA",
+        theme: "navy",
+        card_image: "",
+        annual_fee: 0,
+        statement_day: Math.max(1, Math.min(31, sDayRaw)),
+        anniversary_md: "",
+        active_plan: "",
+        monthly_cap: 0,
+        cap_cycle: "monthly",
+        cap_rate: "",
+        best_for: [],
+        note: dDayRaw ? joinMeta("", { due_day: Math.max(1, Math.min(31, Number(dDayRaw))) }) : "",
+        sort_order: store.cards.length + 1
+      };
+      await upsertCard(newCard);
+      return newCard;
     }
     async function upsertBenefit(b) {
       b.owner_id = user ? user.id : "local";
@@ -3003,8 +3066,8 @@
       const events = [];
       store.cards.forEach(c => {
         const meta = getMeta(c);
-        const sDay = Math.max(1, Math.min(28, Number(c.statement_day) || 15));
-        const dDay = meta.due_day ? Math.max(1, Math.min(28, Number(meta.due_day))) : (((sDay + 14) % 28) + 1);
+        const sDay = Math.max(1, Math.min(31, Number(c.statement_day) || 15));
+        const dDay = meta.due_day ? Math.max(1, Math.min(31, Number(meta.due_day))) : (((sDay + 14) % 28) + 1);
         const resolved = (window.__WEALTH && window.__WEALTH.resolveCardDatesForYm)
           ? window.__WEALTH.resolveCardDatesForYm(c, ui.ym)
           : null;
@@ -3949,10 +4012,262 @@
       }
     }
 
+    function normBankName(name) {
+      let s = String(name || "").trim().toLowerCase().replace(/\s+/g, "");
+      if (!s) return "";
+      s = s.replace(/國際商業銀行|商業銀行|儲蓄銀行|商銀|銀行|信用卡/g, "");
+      if (/^(台北)?富邦/.test(s)) return "富邦";
+      if (/^國泰(世華)?/.test(s)) return "國泰";
+      if (/^(中國信託|中信)/.test(s)) return "中信";
+      if (/^(匯豐|滙豐|hsbc)/.test(s)) return "匯豐";
+      if (/^第一/.test(s)) return "第一";
+      if (/^彰(化|銀)/.test(s)) return "彰銀";
+      if (/^合(作金庫|庫)/.test(s)) return "合庫";
+      if (/^兆豐/.test(s)) return "兆豐";
+      if (/^華南/.test(s)) return "華南";
+      if (/^玉山/.test(s)) return "玉山";
+      if (/^台新/.test(s)) return "台新";
+      if (/^台中/.test(s)) return "台中";
+      if (/^(台灣|臺灣|台銀)/.test(s)) return "台銀";
+      if (/^(土地|土銀)/.test(s)) return "土銀";
+      if (/^永豐/.test(s)) return "永豐";
+      if (/^聯邦/.test(s)) return "聯邦";
+      if (/^渣打/.test(s)) return "渣打";
+      if (/^(星展|dbs)/.test(s)) return "星展";
+      if (/^遠東/.test(s)) return "遠東";
+      if (/^凱基/.test(s)) return "凱基";
+      if (/^新光/.test(s)) return "新光";
+      if (/^樂天/.test(s)) return "樂天";
+      if (/^將來/.test(s)) return "將來";
+      if (/^(linebank|連線)/.test(s)) return "連線";
+      if (/^上海/.test(s)) return "上海";
+      if (/^元大/.test(s)) return "元大";
+      if (/^(美國運通|amex)/.test(s)) return "美國運通";
+      return s;
+    }
+
+    const COMMON_TW_BANKS = [
+      "華南", "玉山", "台新", "富邦", "國泰", "中信", "永豐", "聯邦",
+      "渣打", "星展", "匯豐", "第一", "兆豐", "遠東", "凱基", "新光",
+      "合庫", "彰銀", "上海", "元大", "樂天", "美國運通"
+    ];
+
+    function getCardBankOptions() {
+      const billRaw = (window.__WEALTH && window.__WEALTH.getBankBillOptions)
+        ? window.__WEALTH.getBankBillOptions()
+        : [];
+      const billBanks = [];
+      const otherBanks = [];
+      const byNorm = new Map();
+
+      (Array.isArray(billRaw) ? billRaw : []).forEach(item => {
+        const bank = String((item && item.bank) || "").trim();
+        const nk = normBankName(bank);
+        if (!bank || !nk || byNorm.has(nk)) return;
+        const entry = {
+          bank,
+          normKey: nk,
+          stmt_day: Number(item.stmt_day) || 0,
+          due_day: Number(item.due_day) || 0,
+          autopay: item.autopay !== false,
+          fromBill: true
+        };
+        byNorm.set(nk, entry);
+        billBanks.push(entry);
+      });
+
+      (store.cards || []).forEach(c => {
+        const bank = String((c && c.bank) || "").trim();
+        const nk = normBankName(bank);
+        if (!bank || !nk || byNorm.has(nk)) return;
+        const meta = getMeta(c);
+        const entry = {
+          bank,
+          normKey: nk,
+          stmt_day: Number(c.statement_day) || 0,
+          due_day: Number(meta && meta.due_day) || 0,
+          autopay: false,
+          fromBill: false
+        };
+        byNorm.set(nk, entry);
+        otherBanks.push(entry);
+      });
+
+      COMMON_TW_BANKS.forEach(bank => {
+        const nk = normBankName(bank);
+        if (!nk || byNorm.has(nk)) return;
+        const entry = { bank, normKey: nk, stmt_day: 0, due_day: 0, autopay: false, fromBill: false };
+        byNorm.set(nk, entry);
+        otherBanks.push(entry);
+      });
+
+      return { billBanks, otherBanks, byNorm };
+    }
+
+    function buildBankSelectHtml(selectedBank) {
+      const { billBanks, otherBanks } = getCardBankOptions();
+      const selNorm = normBankName(selectedBank);
+      let matchedVal = "";
+      const optHtml = (item) => {
+        const isSel = selNorm && item.normKey === selNorm;
+        if (isSel && !matchedVal) matchedVal = item.bank;
+        const dayHint = item.fromBill && item.stmt_day > 0
+          ? `（帳單結帳 ${item.stmt_day === 31 ? "月底" : `${item.stmt_day}日`}）`
+          : "";
+        return `<option value="${esc(item.bank)}" ${isSel ? "selected" : ""}>${esc(item.bank)}${dayHint}</option>`;
+      };
+      const billGroupHtml = billBanks.length
+        ? `<optgroup label="📋 銀行帳單清單（自動帶入結帳日）">${billBanks.map(optHtml).join("")}</optgroup>`
+        : "";
+      const otherGroupHtml = otherBanks.length
+        ? `<optgroup label="🏦 其他銀行">${otherBanks.map(optHtml).join("")}</optgroup>`
+        : "";
+      const isCustom = !!(selectedBank && String(selectedBank).trim() && !matchedVal);
+      return {
+        html: `<option value="" ${!matchedVal && !isCustom ? "selected" : ""}>— 請選擇發卡銀行 —</option>${billGroupHtml}${otherGroupHtml}<option value="__custom__" ${isCustom ? "selected" : ""}>✏️ 手動輸入其他銀行...</option>`,
+        isCustom,
+        matchedVal
+      };
+    }
+
+    function applyBankAutoDates(bankName, dayEl, dueEl, hintEl) {
+      const nk = normBankName(bankName);
+      const opt = nk ? getCardBankOptions().byNorm.get(nk) : null;
+      if (opt && opt.fromBill && opt.stmt_day > 0) {
+        if (dayEl) dayEl.value = Math.max(1, Math.min(31, opt.stmt_day));
+        if (dueEl && opt.due_day > 0) dueEl.value = Math.max(1, Math.min(31, opt.due_day));
+        if (hintEl) {
+          hintEl.textContent = `✓ 已依銀行帳單帶入結帳 ${opt.stmt_day === 31 ? "月底(31日)" : `${opt.stmt_day} 日`}${opt.due_day > 0 ? `・繳款 ${opt.due_day === 31 ? "月底" : `${opt.due_day} 日`}` : ""}`;
+        }
+        return true;
+      }
+      if (hintEl) hintEl.textContent = "";
+      return false;
+    }
+
+    function populateBankSelectControl(selId, inpId, selectedBank) {
+      const selEl = document.getElementById(selId);
+      const inpEl = document.getElementById(inpId);
+      if (!selEl || !inpEl) return;
+      const curVal = selectedBank !== undefined ? selectedBank : (selEl.value === "__custom__" ? inpEl.value : (selEl.value || inpEl.value));
+      const { html, isCustom, matchedVal } = buildBankSelectHtml(curVal);
+      selEl.innerHTML = html;
+      if (isCustom) {
+        inpEl.style.display = "block";
+        inpEl.value = String(curVal || "").trim();
+      } else {
+        inpEl.style.display = "none";
+        inpEl.value = matchedVal || "";
+      }
+    }
+
+    function bindBankSelectChange(selId, inpId, dayId, dueId, hintId) {
+      const selEl = document.getElementById(selId);
+      const inpEl = document.getElementById(inpId);
+      if (!selEl || !inpEl) return;
+      selEl.addEventListener("change", () => {
+        const dayEl = document.getElementById(dayId);
+        const dueEl = document.getElementById(dueId);
+        const hintEl = document.getElementById(hintId);
+        if (selEl.value === "__custom__") {
+          inpEl.style.display = "block";
+          inpEl.value = "";
+          if (hintEl) hintEl.textContent = "";
+          inpEl.focus();
+          return;
+        }
+        inpEl.style.display = "none";
+        inpEl.value = selEl.value || "";
+        if (selEl.value) applyBankAutoDates(selEl.value, dayEl, dueEl, hintEl);
+        else if (hintEl) hintEl.textContent = "";
+      });
+    }
+
+    function refreshAddCardBankSelect() {
+      const selEl = document.getElementById("ncBankSel");
+      const inpEl = document.getElementById("ncBank");
+      if (!selEl || !inpEl) return;
+      const cur = selEl.value === "__custom__" ? inpEl.value : (selEl.value || inpEl.value);
+      populateBankSelectControl("ncBankSel", "ncBank", cur);
+    }
+
+    const BANK_FOLD_KEY = "card_vault_bank_fold_v1";
+    function loadWalletBankFold() {
+      try {
+        const raw = JSON.parse(localStorage.getItem(BANK_FOLD_KEY) || "{}");
+        return (raw && typeof raw === "object") ? raw : {};
+      } catch (e) { return {}; }
+    }
+    let walletBankFold = loadWalletBankFold();
+    function saveWalletBankFold() {
+      try { localStorage.setItem(BANK_FOLD_KEY, JSON.stringify(walletBankFold)); } catch (e) {}
+    }
+    let walletSortMode = false;
+
+    function groupCardsByBank(cards) {
+      const map = new Map();
+      const groups = [];
+      (cards || []).forEach(c => {
+        const rawBank = String((c && c.bank) || "").trim();
+        const key = normBankName(rawBank) || "__other__";
+        if (!map.has(key)) {
+          const g = { key, label: rawBank || "未分類銀行", cards: [] };
+          map.set(key, g);
+          groups.push(g);
+        }
+        map.get(key).cards.push(c);
+      });
+      return groups;
+    }
+
+    function flattenBankGroups(groups) {
+      const out = [];
+      (groups || []).forEach(g => {
+        (g.cards || []).forEach(c => out.push(c));
+      });
+      return out;
+    }
+
+    function reorderBankGroups(cards, fromIdx, toIdx) {
+      const groups = groupCardsByBank(cards);
+      if (fromIdx < 0 || toIdx < 0 || fromIdx >= groups.length || toIdx >= groups.length || fromIdx === toIdx) return cards;
+      const [moved] = groups.splice(fromIdx, 1);
+      groups.splice(toIdx, 0, moved);
+      return flattenBankGroups(groups);
+    }
+
+    function reorderCardInBank(cards, bankKey, cardId, dir) {
+      const groups = groupCardsByBank(cards);
+      const g = groups.find(x => x.key === bankKey);
+      if (!g) return cards;
+      const idx = g.cards.findIndex(c => c.id === cardId);
+      const target = idx + dir;
+      if (idx < 0 || target < 0 || target >= g.cards.length) return cards;
+      const [moved] = g.cards.splice(idx, 1);
+      g.cards.splice(target, 0, moved);
+      return flattenBankGroups(groups);
+    }
+
     function renderCardsDeck() {
       renderWalletRoi();
+      refreshAddCardBankSelect();
       const box = document.getElementById("cardsDeckList");
-      box.innerHTML = store.cards.map(c => {
+      if (!store.cards.length) {
+        box.innerHTML = `<div class="card small-muted" style="text-align:center;padding:18px;">卡夾尚無信用卡，請點上方「➕ 新增一張信用卡到卡夾」。</div>`;
+        return;
+      }
+
+      const groups = groupCardsByBank(store.cards);
+      if (editingCardId) {
+        const editCard = store.cards.find(x => x.id === editingCardId);
+        if (editCard) {
+          const editBankKey = normBankName(editCard.bank) || "__other__";
+          walletBankFold[editBankKey] = true;
+        }
+      }
+      const allExpanded = groups.every(g => walletBankFold[g.key] === true);
+
+      const renderSingleCard = (c) => {
         const bens = store.benefits.filter(b => b.card_id === c.id);
         const yEarned = getCardYearSaved(c.id) + getCardEstCashbackYear(c);
         const roiPct = c.annual_fee > 0 ? Math.round((yEarned / c.annual_fee) * 100) : null;
@@ -3963,15 +4278,23 @@
         if (editingCardId === c.id) {
           const capSpec = parseCycleSpec(c.cap_cycle || "monthly");
           return `
-            <div class="card">
+            <div class="card" style="margin-bottom:8px;">
               <div style="font-weight:800;margin-bottom:8px;">✏️ 編輯「${esc(c.name)}」</div>
               <div class="form-2">
                 <div><label class="lbl">卡片名稱</label><input id="ecName" class="inp" type="text" value="${esc(c.name)}" /></div>
-                <div><label class="lbl">發卡銀行</label><input id="ecBank" class="inp" type="text" value="${esc(c.bank)}" /></div>
+                <div>
+                  <label class="lbl">發卡銀行</label>
+                  <select id="ecBankSel" class="sel"></select>
+                  <input id="ecBank" class="inp" type="text" value="${esc(c.bank)}" placeholder="輸入銀行名稱" style="display:none;margin-top:5px;" />
+                </div>
               </div>
               <div class="form-2">
                 <div><label class="lbl">年費 NT$</label><input id="ecFee" class="inp" type="number" value="${c.annual_fee || 0}" /></div>
-                <div><label class="lbl">結帳日（1–28）</label><input id="ecDay" class="inp" type="number" min="1" max="28" value="${c.statement_day || 15}" /></div>
+                <div>
+                  <label class="lbl">結帳日（1–31）</label>
+                  <input id="ecDay" class="inp" type="number" min="1" max="31" value="${c.statement_day || 15}" />
+                  <div id="ecDayHint" class="small-muted" style="font-size:10.5px;margin-top:2px;color:var(--primary);"></div>
+                </div>
               </div>
               <div class="form-2">
                 <div><label class="lbl">核卡／週年重置日 (MM-DD)</label><input id="ecAnniv" class="inp" type="text" value="${esc(c.anniversary_md || "")}" placeholder="例：04-15" /></div>
@@ -4039,7 +4362,7 @@
                 <summary style="font-size:12px;">📞 進階資訊（繳款日／客服電話／登錄網址／自扣帳戶）</summary>
                 <div style="margin-top:8px;">
                   <div class="form-2">
-                    <div><label class="lbl">每月繳款日（1–28）</label><input id="ecDue" class="inp" type="number" min="1" max="28" value="${esc(cMeta.due_day || "")}" placeholder="例：3" /></div>
+                    <div><label class="lbl">每月繳款日（1–31）</label><input id="ecDue" class="inp" type="number" min="1" max="31" value="${esc(cMeta.due_day || "")}" placeholder="例：3" /></div>
                     <div><label class="lbl">銀行客服電話</label><input id="ecHotline" class="inp" type="tel" value="${esc(cMeta.hotline || "")}" placeholder="02-xxxx-xxxx" /></div>
                   </div>
                   <div class="form-2" style="margin-bottom:0;">
@@ -4086,11 +4409,140 @@
             </div>
           </div>
         `;
-      }).join("");
+      };
+
+      const toolbarHtml = `
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:9px;flex-wrap:wrap;">
+          <span class="small-muted" style="font-size:12px;font-weight:700;">🏦 共 ${groups.length} 家銀行・${store.cards.length} 張卡</span>
+          <div style="display:flex;gap:6px;align-items:center;">
+            ${!walletSortMode ? `<button type="button" id="walletToggleAllBanksBtn" class="mini-btn" style="padding:4px 9px;font-size:11.5px;">${allExpanded ? "📁 全部收合" : "📂 全部展開"}</button>` : ""}
+            <button type="button" id="walletSortModeBtn" class="mini-btn" style="padding:4px 10px;font-size:11.5px;font-weight:700;${walletSortMode ? "background:var(--primary);color:#fff;border-color:var(--primary);" : "color:var(--primary);"}">${walletSortMode ? "✅ 完成排序" : "↕️ 調整順序"}</button>
+          </div>
+        </div>
+      `;
+
+      let groupsHtml = "";
+      if (walletSortMode) {
+        groupsHtml = `
+          <div class="small-muted" style="font-size:11.5px;margin-bottom:8px;">點 ▲ ▼ 調整銀行與各卡順序，將同步套用至卡夾與帳單各卡明細。</div>
+          ${groups.map((g, gIdx) => `
+            <div class="card" style="padding:10px 12px;margin-bottom:9px;">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:7px;">
+                <div style="display:flex;align-items:center;gap:6px;min-width:0;">
+                  <b style="font-size:13.5px;">🏦 ${esc(g.label)}</b>
+                  <span class="badge badge-primary" style="font-size:10px;">${g.cards.length} 張</span>
+                </div>
+                <div style="display:flex;gap:4px;flex-shrink:0;">
+                  <button type="button" class="mini-btn" data-bank-move="${gIdx}" data-dir="-1" ${gIdx === 0 ? "disabled style='opacity:.38;padding:3px 7px;'" : "style='padding:3px 7px;'"}>▲</button>
+                  <button type="button" class="mini-btn" data-bank-move="${gIdx}" data-dir="1" ${gIdx === groups.length - 1 ? "disabled style='opacity:.38;padding:3px 7px;'" : "style='padding:3px 7px;'"}>▼</button>
+                </div>
+              </div>
+              <div style="display:flex;flex-direction:column;gap:5px;">
+                ${g.cards.map((c, cIdx) => {
+                  const th = CARD_THEMES[normalizeTheme(c.theme)] || CARD_THEMES.navy;
+                  return `
+                    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 9px;border-radius:9px;background:var(--surface-soft);border:1px solid var(--border);">
+                      <div style="display:flex;align-items:center;gap:7px;min-width:0;">
+                        <span style="width:11px;height:11px;border-radius:50%;flex-shrink:0;background:${th.swatch || "var(--primary)"};border:1px solid rgba(0,0,0,.15);"></span>
+                        <div style="min-width:0;">
+                          <div style="font-size:12.5px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(c.name)}</div>
+                          <div class="small-muted" style="font-size:10.5px;">結帳 ${c.statement_day || 15} 日${c.active_plan ? ` ・ ${esc(c.active_plan)}` : ""}</div>
+                        </div>
+                      </div>
+                      <div style="display:flex;gap:4px;flex-shrink:0;">
+                        <button type="button" class="mini-btn" data-card-move="${esc(c.id)}" data-bank-key="${esc(g.key)}" data-dir="-1" ${cIdx === 0 ? "disabled style='opacity:.38;padding:3px 7px;'" : "style='padding:3px 7px;'"}>▲</button>
+                        <button type="button" class="mini-btn" data-card-move="${esc(c.id)}" data-bank-key="${esc(g.key)}" data-dir="1" ${cIdx === g.cards.length - 1 ? "disabled style='opacity:.38;padding:3px 7px;'" : "style='padding:3px 7px;'"}>▼</button>
+                      </div>
+                    </div>`;
+                }).join("")}
+              </div>
+            </div>
+          `).join("")}
+        `;
+      } else {
+        groupsHtml = groups.map(g => {
+          const isOpen = walletBankFold[g.key] === true;
+          const stmtDays = Array.from(new Set(g.cards.map(c => Number(c.statement_day) || 0).filter(Boolean)));
+          const stmtTag = stmtDays.length === 1 ? `結帳 ${stmtDays[0] === 31 ? "月底" : `${stmtDays[0]}日`}` : "";
+          const previewNames = g.cards.map(c => esc(c.name)).join("・");
+          return `
+            <div class="card" style="padding:10px 12px;margin-bottom:10px;">
+              <button type="button" class="fold-hdr-btn" data-bank-fold="${esc(g.key)}">
+                <div style="display:flex;align-items:center;gap:6px;min-width:0;flex-wrap:wrap;">
+                  <span style="font-size:13.5px;font-weight:800;">🏦 ${esc(g.label)}</span>
+                  <span class="badge badge-primary" style="font-size:10px;">${g.cards.length} 張</span>
+                  ${stmtTag ? `<span class="small-muted" style="font-size:11px;">${stmtTag}</span>` : ""}
+                </div>
+                <span style="color:var(--muted);font-size:12px;flex-shrink:0;">${isOpen ? "▴" : "▾"}</span>
+              </button>
+              ${!isOpen ? `
+                <div class="small-muted" style="font-size:11.5px;margin-top:5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${previewNames}</div>
+              ` : `
+                <div style="margin-top:9px;padding-top:9px;border-top:1px solid var(--border);">
+                  ${g.cards.map(renderSingleCard).join("")}
+                </div>
+              `}
+            </div>
+          `;
+        }).join("");
+      }
+
+      box.innerHTML = toolbarHtml + groupsHtml;
+
+      const toggleAllBtn = document.getElementById("walletToggleAllBanksBtn");
+      if (toggleAllBtn) toggleAllBtn.addEventListener("click", () => {
+        const nextOpen = !allExpanded;
+        groups.forEach(g => { walletBankFold[g.key] = nextOpen; });
+        saveWalletBankFold();
+        renderCardsDeck();
+      });
+
+      const sortBtn = document.getElementById("walletSortModeBtn");
+      if (sortBtn) sortBtn.addEventListener("click", () => {
+        walletSortMode = !walletSortMode;
+        if (walletSortMode) editingCardId = null;
+        renderCardsDeck();
+      });
+
+      box.querySelectorAll("[data-bank-fold]").forEach(btn => btn.addEventListener("click", () => {
+        const k = btn.dataset.bankFold;
+        walletBankFold[k] = !(walletBankFold[k] === true);
+        saveWalletBankFold();
+        renderCardsDeck();
+      }));
+
+      box.querySelectorAll("[data-bank-move]").forEach(btn => btn.addEventListener("click", async () => {
+        const fromIdx = parseInt(btn.dataset.bankMove, 10);
+        const dir = parseInt(btn.dataset.dir, 10);
+        const nextCards = reorderBankGroups(store.cards, fromIdx, fromIdx + dir);
+        if (nextCards === store.cards) return;
+        try {
+          await persistCardsOrder(nextCards);
+          renderAll();
+        } catch (err) {
+          toast(`⚠️ 排序同步失敗：${err && err.message ? err.message : err}`);
+        }
+      }));
+
+      box.querySelectorAll("[data-card-move]").forEach(btn => btn.addEventListener("click", async () => {
+        const cardId = btn.dataset.cardMove;
+        const bankKey = btn.dataset.bankKey;
+        const dir = parseInt(btn.dataset.dir, 10);
+        const nextCards = reorderCardInBank(store.cards, bankKey, cardId, dir);
+        if (nextCards === store.cards) return;
+        try {
+          await persistCardsOrder(nextCards);
+          renderAll();
+        } catch (err) {
+          toast(`⚠️ 排序同步失敗：${err && err.message ? err.message : err}`);
+        }
+      }));
 
       if (editingCardId) {
         const ec = store.cards.find(x => x.id === editingCardId);
         if (ec) {
+          populateBankSelectControl("ecBankSel", "ecBank", ec.bank || "");
+          bindBankSelectChange("ecBankSel", "ecBank", "ecDay", "ecDue", "ecDayHint");
           editCardImgData = ec.card_image || "";
           editCardSceneSet = new Set(normalizeCardTags(ec.best_for));
           bindThemePicker("ecTheme", "ecSwatches", ec.theme);
@@ -4169,8 +4621,12 @@
               rate: (row.querySelector(".ec-p-rate").value || "").trim()
             });
           });
+          const ecSel = document.getElementById("ecBankSel");
+          const ecBankVal = (ecSel && ecSel.value && ecSel.value !== "__custom__")
+            ? ecSel.value.trim()
+            : document.getElementById("ecBank").value.trim();
           const nextNote = joinMeta(document.getElementById("ecNote").value.trim(), {
-            due_day: document.getElementById("ecDue").value ? Number(document.getElementById("ecDue").value) : "",
+            due_day: document.getElementById("ecDue").value ? Math.max(1, Math.min(31, Number(document.getElementById("ecDue").value))) : "",
             hotline: document.getElementById("ecHotline").value.trim(),
             promo_url: document.getElementById("ecPromoUrl").value.trim(),
             autopay: document.getElementById("ecAutopay").value.trim(),
@@ -4178,11 +4634,11 @@
           });
           await upsertCard(Object.assign({}, item, {
             name: document.getElementById("ecName").value.trim() || item.name,
-            bank: document.getElementById("ecBank").value.trim(),
+            bank: ecBankVal,
             theme: document.getElementById("ecTheme").value,
             card_image: editCardImgData,
             annual_fee: Number(document.getElementById("ecFee").value) || 0,
-            statement_day: Math.max(1, Math.min(28, Number(document.getElementById("ecDay").value) || 15)),
+            statement_day: Math.max(1, Math.min(31, Number(document.getElementById("ecDay").value) || 15)),
             anniversary_md: document.getElementById("ecAnniv").value.trim(),
             monthly_cap: Number(document.getElementById("ecCap").value) || capPools.reduce((s, p) => s + (Number(p.cap) || 0), 0),
             cap_cycle: readCycleSpec("ecCapCycle", "ecCap"),
@@ -4191,6 +4647,8 @@
             best_for: Array.from(editCardSceneSet),
             note: nextNote
           }));
+          walletBankFold[normBankName(ecBankVal) || "__other__"] = true;
+          saveWalletBankFold();
           editingCardId = null; renderAll(); toast("已更新卡片資訊 ✓");
         });
       });
@@ -4209,6 +4667,11 @@
     bindCycleExtra("ncCapCycle", "ncCapExtra", "ncCap", "monthly");
     bindThemePicker("ncTheme", "ncSwatches", "navy");
     renderScenePicker("ncScenePicker", newCardSceneSet);
+    populateBankSelectControl("ncBankSel", "ncBank", "");
+    bindBankSelectChange("ncBankSel", "ncBank", "ncDay", "ncDue", "ncDayHint");
+    document.getElementById("addCardDetails").addEventListener("toggle", e => {
+      if (e.target && e.target.open) refreshAddCardBankSelect();
+    });
     {
       const nf = document.getElementById("ncImgFile");
       document.getElementById("ncImgBtn").addEventListener("click", () => nf.click());
@@ -4228,13 +4691,18 @@
 
     document.getElementById("ncAddBtn").addEventListener("click", async () => {
       const name = document.getElementById("ncName").value.trim();
+      const ncSel = document.getElementById("ncBankSel");
+      const bank = (ncSel && ncSel.value && ncSel.value !== "__custom__")
+        ? ncSel.value.trim()
+        : document.getElementById("ncBank").value.trim();
       if (!name) { toast("請輸入卡片名稱"); return; }
+      if (!bank) { toast("請選擇或輸入發卡銀行"); return; }
       await upsertCard({
-        id: uuid(), name, bank: document.getElementById("ncBank").value.trim(),
+        id: uuid(), name, bank,
         network: "VISA", theme: document.getElementById("ncTheme").value,
         card_image: newCardImgData,
         annual_fee: Number(document.getElementById("ncFee").value) || 0,
-        statement_day: Math.max(1, Math.min(28, Number(document.getElementById("ncDay").value) || 15)),
+        statement_day: Math.max(1, Math.min(31, Number(document.getElementById("ncDay").value) || 15)),
         anniversary_md: document.getElementById("ncAnniv").value.trim(),
         active_plan: document.getElementById("ncPlan").value.trim(),
         monthly_cap: Number(document.getElementById("ncCap").value) || 0,
@@ -4242,13 +4710,19 @@
         cap_rate: document.getElementById("ncRate").value.trim(),
         best_for: Array.from(newCardSceneSet),
         note: joinMeta("", {
-          due_day: document.getElementById("ncDue").value ? Number(document.getElementById("ncDue").value) : "",
+          due_day: document.getElementById("ncDue").value ? Math.max(1, Math.min(31, Number(document.getElementById("ncDue").value))) : "",
           hotline: document.getElementById("ncHotline").value.trim(),
           promo_url: document.getElementById("ncPromoUrl").value.trim(),
           autopay: document.getElementById("ncAutopay").value.trim()
         }), sort_order: store.cards.length + 1
       });
+      walletBankFold[normBankName(bank) || "__other__"] = true;
+      saveWalletBankFold();
       ["ncName", "ncBank", "ncRate", "ncPlan", "ncAnniv", "ncDue", "ncHotline", "ncPromoUrl", "ncAutopay"].forEach(id => { document.getElementById(id).value = ""; });
+      if (ncSel) ncSel.value = "";
+      document.getElementById("ncBank").style.display = "none";
+      const hintEl = document.getElementById("ncDayHint");
+      if (hintEl) hintEl.textContent = "";
       newCardSceneSet = new Set(); renderScenePicker("ncScenePicker", newCardSceneSet);
       newCardImgData = ""; paintImgPreview("ncImgPreview", "ncImgClear", "");
       document.getElementById("addCardDetails").open = false;
@@ -4600,6 +5074,7 @@
       upsertLog, deleteLog, SCENE_TREE,
       getCardCapPools, getPoolCapSpend, getCycleWindow, joinMeta, plainNote, getMeta,
       expandTags: (arr) => Array.from(normalizeCardTags(arr)),
+      normBankName, addCardQuick, refreshAddCardBankSelect,
       esc, fmt, uuid, localToday, localYm, toast, renderAll, switchTab, setWalletSub
     };
 
@@ -4677,6 +5152,6 @@
     boot();
   })();
   </script>
-  <script src="./wealth.js?v=58"></script>
+  <script src="./wealth.js?v=59"></script>
 </body>
 </html>

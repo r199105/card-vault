@@ -6354,8 +6354,10 @@
   }
 
   function normBankName(name) {
+    if (typeof CV !== "undefined" && CV && typeof CV.normBankName === "function") return CV.normBankName(name);
     let s = String(name || "").trim().toLowerCase().replace(/\s+/g, "");
-    s = s.replace(/國際商業銀行|商業銀行|銀行/g, "");
+    if (!s) return "";
+    s = s.replace(/國際商業銀行|商業銀行|儲蓄銀行|商銀|銀行|信用卡/g, "");
     if (/^(台北)?富邦/.test(s)) return "富邦";
     if (/^國泰(世華)?/.test(s)) return "國泰";
     if (/^(中國信託|中信)/.test(s)) return "中信";
@@ -6363,6 +6365,26 @@
     if (/^第一/.test(s)) return "第一";
     if (/^彰(化|銀)/.test(s)) return "彰銀";
     if (/^合(作金庫|庫)/.test(s)) return "合庫";
+    if (/^兆豐/.test(s)) return "兆豐";
+    if (/^華南/.test(s)) return "華南";
+    if (/^玉山/.test(s)) return "玉山";
+    if (/^台新/.test(s)) return "台新";
+    if (/^台中/.test(s)) return "台中";
+    if (/^(台灣|臺灣|台銀)/.test(s)) return "台銀";
+    if (/^(土地|土銀)/.test(s)) return "土銀";
+    if (/^永豐/.test(s)) return "永豐";
+    if (/^聯邦/.test(s)) return "聯邦";
+    if (/^渣打/.test(s)) return "渣打";
+    if (/^(星展|dbs)/.test(s)) return "星展";
+    if (/^遠東/.test(s)) return "遠東";
+    if (/^凱基/.test(s)) return "凱基";
+    if (/^新光/.test(s)) return "新光";
+    if (/^樂天/.test(s)) return "樂天";
+    if (/^將來/.test(s)) return "將來";
+    if (/^(linebank|連線)/.test(s)) return "連線";
+    if (/^上海/.test(s)) return "上海";
+    if (/^元大/.test(s)) return "元大";
+    if (/^(美國運通|amex)/.test(s)) return "美國運通";
     return s;
   }
 
@@ -6407,12 +6429,57 @@
     return base;
   }
 
+  function getBankBillOptions() {
+    const { list: activeTpls } = getBillTemplates({ includeInactive: false });
+    const out = [];
+    const seen = new Set();
+    const pushItem = (bank, stmtDay, dueDay, autopay) => {
+      const bName = String(bank || "").trim();
+      const nk = normBankName(bName);
+      if (!bName || !nk || seen.has(nk)) return;
+      seen.add(nk);
+      out.push({
+        bank: bName,
+        normKey: nk,
+        stmt_day: Number(stmtDay) || 0,
+        due_day: Number(dueDay) || 0,
+        autopay: autopay !== false
+      });
+    };
+    activeTpls.filter(isCreditCardBill).forEach(t => {
+      pushItem(t.bank, t.stmt_day, t.due_day, t.autopay);
+    });
+    const recentBills = (W.bills || [])
+      .filter(isCreditCardBill)
+      .slice()
+      .sort((a, b) => String(b.ym || "").localeCompare(String(a.ym || "")));
+    recentBills.forEach(b => {
+      const sDay = b.statement_date && /^\d{4}-\d{2}-\d{2}$/.test(b.statement_date)
+        ? parseInt(b.statement_date.slice(8, 10), 10) || 0 : 0;
+      const dDay = b.due_date && /^\d{4}-\d{2}-\d{2}$/.test(b.due_date)
+        ? parseInt(b.due_date.slice(8, 10), 10) || 0 : 0;
+      pushItem(b.bank, sDay, dDay, b.autopay);
+    });
+    return out;
+  }
+
+  function getBankWalletCards(bank) {
+    const bankKey = normBankName(bank);
+    if (!bankKey) return [];
+    const walletCards = (CV.getStore && CV.getStore() && Array.isArray(CV.getStore().cards)) ? CV.getStore().cards : [];
+    return walletCards
+      .filter(c => c && c.name && normBankName(c.bank) === bankKey)
+      .slice()
+      .sort((a, b) => (Number(a.sort_order) || 0) - (Number(b.sort_order) || 0));
+  }
+
   function getBillCardItems(b) {
     const meta = (CV.getMeta && b && b.note) ? CV.getMeta(b) : {};
     const arr = Array.isArray(meta && meta.card_items) ? meta.card_items : [];
     return arr
       .filter(x => x && typeof x === "object")
       .map(x => ({
+        card_id: String(x.card_id || "").trim(),
         name: String(x.name || "").trim(),
         amount: (x.amount === "" || x.amount === null || x.amount === undefined)
           ? ""
@@ -6423,23 +6490,37 @@
 
   function getBankBillCardRows(b) {
     const saved = getBillCardItems(b);
-    const out = saved.map(x => Object.assign({}, x));
-    const seen = new Set(out.map(x => x.name.toLowerCase()).filter(Boolean));
-    const bankKey = normBankName(b && b.bank);
-    const walletCards = (CV.getStore && CV.getStore() && Array.isArray(CV.getStore().cards)) ? CV.getStore().cards : [];
+    const walletCards = getBankWalletCards(b && b.bank);
+    const usedSavedIdx = new Set();
+    const out = [];
+
+    // 1. Wallet cards in exact Wallet sort_order (matched by card_id first, then name)
     walletCards.forEach(c => {
-      if (!c || !c.name) return;
-      if (!bankKey || normBankName(c.bank) !== bankKey) return;
-      const nm = String(c.name).trim();
-      if (!nm || seen.has(nm.toLowerCase())) return;
-      seen.add(nm.toLowerCase());
-      out.push({ name: nm, amount: "" });
+      const cName = String(c.name || "").trim();
+      const cNameLow = cName.toLowerCase();
+      let hitIdx = saved.findIndex((s, i) => !usedSavedIdx.has(i) && s.card_id && s.card_id === c.id);
+      if (hitIdx < 0) {
+        hitIdx = saved.findIndex((s, i) => !usedSavedIdx.has(i) && s.name.toLowerCase() === cNameLow);
+      }
+      let amt = "";
+      if (hitIdx >= 0) {
+        usedSavedIdx.add(hitIdx);
+        amt = saved[hitIdx].amount;
+      }
+      out.push({ card_id: c.id, name: cName, amount: amt, fromWallet: true });
     });
-    const rawCn = String((b && b.card_name) || "").trim();
-    if (rawCn && rawCn !== "信用卡帳單" && !seen.has(rawCn.toLowerCase()) && !out.length) {
-      out.push({ name: rawCn, amount: "" });
+
+    // 2. Any extra/historical saved items not currently in Wallet
+    saved.forEach((s, i) => {
+      if (usedSavedIdx.has(i)) return;
+      out.push({ card_id: s.card_id || "", name: s.name, amount: s.amount, fromWallet: false });
+    });
+
+    // 3. Fallback when bank has neither Wallet cards nor saved breakdown
+    if (!out.length) {
+      const rawCn = String((b && b.card_name) || "").trim();
+      out.push({ card_id: "", name: (rawCn && rawCn !== "信用卡帳單") ? rawCn : "", amount: "", fromWallet: false });
     }
-    if (!out.length) out.push({ name: "", amount: "" });
     return out;
   }
 
@@ -6447,12 +6528,16 @@
     const plain = CV.plainNote ? CV.plainNote(rawNote) : String(rawNote || "").trim();
     const prevMeta = (CV.getMeta && rawNote) ? Object.assign({}, CV.getMeta({ note: rawNote })) : {};
     const cleanItems = (Array.isArray(cardItems) ? cardItems : [])
-      .map(x => ({
-        name: String((x && x.name) || "").trim(),
-        amount: (x && x.amount !== "" && x.amount !== null && x.amount !== undefined && Number.isFinite(Number(x.amount)))
-          ? Number(x.amount)
-          : ""
-      }))
+      .map(x => {
+        const item = {
+          name: String((x && x.name) || "").trim(),
+          amount: (x && x.amount !== "" && x.amount !== null && x.amount !== undefined && Number.isFinite(Number(x.amount)))
+            ? Number(x.amount)
+            : ""
+        };
+        if (x && x.card_id && String(x.card_id).trim()) item.card_id = String(x.card_id).trim();
+        return item;
+      })
       .filter(x => x.name && x.amount !== "");
     if (cleanItems.length) {
       prevMeta.card_items = cleanItems;
@@ -6491,7 +6576,7 @@
       if (billStatusFilter === "paid" && !isPaid) return false;
       if (bq) {
         const plainNt = CV.plainNote ? CV.plainNote(b.note) : (b.note || "");
-        const cardNames = getBillCardItems(b).map(x => x.name).join(" ");
+        const cardNames = (isCreditCardBill(b) ? getBankBillCardRows(b) : getBillCardItems(b)).map(x => x.name).join(" ");
         const hay = `${b.bank || ""} ${b.card_name || ""} ${getBillCategoryLabel(b)} ${plainNt} ${cardNames} ${b.due_date || ""}`.toLowerCase();
         if (!hay.includes(bq)) return false;
       }
@@ -6506,8 +6591,9 @@
       const unpaid = Math.max(0, Number(b.unpaid_amount) || 0);
       const dueDd = b.due_date ? daysBetween(today, b.due_date) : null;
       const plainNt = CV.plainNote ? CV.plainNote(b.note) : (b.note || "");
-      const savedCards = getBillCardItems(b);
-      const filledCards = savedCards.filter(x => x.amount !== "" && Number(x.amount) !== 0);
+      const walletBankCards = isCc ? getBankWalletCards(b.bank) : [];
+      const syncedCardRows = isCc ? getBankBillCardRows(b) : [];
+      const filledCards = syncedCardRows.filter(x => x.name && x.amount !== "" && Number(x.amount) !== 0);
       const isExpCards = expandedBillIds.has(b.id);
       const dispTitle = formatBillDisplayTitle(b, dupBankCatSet);
 
@@ -6569,24 +6655,41 @@
 
       let cardsDrawerHtml = "";
       if (isCc && isExpCards) {
-        const cardRows = getBankBillCardRows(b);
+        const cardRows = syncedCardRows;
         const refSum = cardRows.reduce((s, x) => s + (x.amount !== "" ? (Number(x.amount) || 0) : 0), 0);
+        const syncTag = walletBankCards.length
+          ? `<span class="badge badge-primary" style="font-size:9.5px;padding:1px 6px;">🔗 同步卡夾 ${walletBankCards.length} 張</span>`
+          : `<span class="small-muted" style="font-size:10px;">尚未在卡夾建卡</span>`;
         cardsDrawerHtml = `
           <div class="bill-cards-drawer" data-bc-box="${b.id}" style="margin:6px 0 4px;padding:9px 10px;border-radius:10px;background:var(--surface-soft);border:1px solid var(--border);">
-            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;gap:6px;">
-              <span style="font-size:11.5px;font-weight:800;color:var(--primary);">💳 各卡消費明細（選填・不自動覆寫總額）</span>
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;gap:6px;flex-wrap:wrap;">
+              <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;">
+                <span style="font-size:11.5px;font-weight:800;color:var(--primary);">💳 各卡消費明細</span>
+                ${syncTag}
+              </div>
               <button type="button" class="mini-btn" data-bc-add="${b.id}" style="padding:1px 7px;font-size:10.5px;color:var(--primary);">＋ 新增卡別</button>
             </div>
             <div class="bc-rows-wrap" data-bc-rows="${b.id}" style="display:flex;flex-direction:column;gap:5px;margin-bottom:7px;">
-              ${cardRows.map((cr, idx) => `
-                <div class="bc-item-row" style="display:flex;gap:5px;align-items:center;">
-                  <input type="text" class="inp bc-name" value="${CV.esc(cr.name)}" placeholder="卡別名稱（例：U Bear）" style="flex:1.25;padding:5px 8px;font-size:12px;" />
+              ${cardRows.map(cr => cr.fromWallet ? `
+                <div class="bc-item-row" data-bc-card-id="${CV.esc(cr.card_id)}" data-bc-from-wallet="1" style="display:flex;gap:6px;align-items:center;">
+                  <div style="flex:1.35;min-width:0;display:flex;align-items:center;gap:5px;padding:5px 8px;border-radius:8px;background:var(--surface);border:1px solid var(--border);">
+                    <span style="font-size:10px;color:var(--primary);flex-shrink:0;" title="同步自卡夾">🔗</span>
+                    <span class="bc-name-lbl" style="font-size:12px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${CV.esc(cr.name)}</span>
+                    <input type="hidden" class="bc-name" value="${CV.esc(cr.name)}" />
+                  </div>
                   <input type="number" step="1" class="inp bc-amt" value="${cr.amount === "" ? "" : cr.amount}" placeholder="選填金額" style="flex:1;padding:5px 8px;font-size:12px;" />
+                </div>` : `
+                <div class="bc-item-row" data-bc-card-id="${CV.esc(cr.card_id || "")}" style="display:flex;gap:5px;align-items:center;flex-wrap:wrap;">
+                  <input type="text" class="inp bc-name" value="${CV.esc(cr.name)}" placeholder="卡別名稱（例：Unicard）" style="flex:1.25;min-width:110px;padding:5px 8px;font-size:12px;" />
+                  <input type="number" step="1" class="inp bc-amt" value="${cr.amount === "" ? "" : cr.amount}" placeholder="選填金額" style="flex:0.9;min-width:80px;padding:5px 8px;font-size:12px;" />
+                  <label style="display:flex;align-items:center;gap:3px;font-size:10.5px;color:var(--muted);cursor:pointer;white-space:nowrap;" title="儲存時同步新增至卡夾">
+                    <input type="checkbox" class="bc-sync-wallet" />卡夾
+                  </label>
                   <button type="button" class="del-btn bc-del" title="移除" style="padding:2px 5px;font-size:12px;">✕</button>
                 </div>`).join("")}
             </div>
             <div style="display:flex;justify-content:space-between;align-items:center;font-size:11px;color:var(--muted);padding:4px 0 7px;border-top:1px dashed var(--border);">
-              <span>各卡小計（僅供參考）</span>
+              <span>各卡小計（僅供參考，不覆寫總額）</span>
               <b data-bc-refsum="${b.id}" style="color:var(--ink);">NT$ ${CV.fmt(refSum)}</b>
             </div>
             <div style="display:flex;gap:6px;align-items:center;">
@@ -6598,6 +6701,10 @@
             </div>
           </div>`;
       }
+
+      const cardsBtnLabel = walletBankCards.length
+        ? (filledCards.length ? `各卡明細 (${filledCards.length}/${walletBankCards.length}張)` : `各卡消費（卡夾 ${walletBankCards.length} 張）`)
+        : (filledCards.length ? `各卡明細 (${filledCards.length}張)` : "各卡消費");
 
       return `
         <div style="border-bottom:1px solid var(--border);padding:8px 0;">
@@ -6612,7 +6719,7 @@
               ${isCc ? `
                 <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:4px;">
                   <button type="button" class="mini-btn" data-bill-cards-toggle="${b.id}" style="padding:1px 7px;font-size:10.5px;${isExpCards || filledCards.length ? "color:var(--primary);" : ""}">
-                    💳 ${filledCards.length ? `各卡明細 (${filledCards.length}張)` : "各卡消費"} ${isExpCards ? "▴" : "▾"}
+                    💳 ${cardsBtnLabel} ${isExpCards ? "▴" : "▾"}
                   </button>
                   ${!isExpCards && filledCards.length ? `<span class="small-muted" style="font-size:10.5px;">${filledCards.map(x => `${CV.esc(x.name)} $${CV.fmt(x.amount)}`).join("・")}</span>` : ""}
                 </div>` : ""}
@@ -6792,10 +6899,13 @@
       if (!wrap) return;
       const row = document.createElement("div");
       row.className = "bc-item-row";
-      row.style.cssText = "display:flex;gap:5px;align-items:center;";
+      row.style.cssText = "display:flex;gap:5px;align-items:center;flex-wrap:wrap;";
       row.innerHTML = `
-        <input type="text" class="inp bc-name" value="" placeholder="卡別名稱（例：Unicard）" style="flex:1.25;padding:5px 8px;font-size:12px;" />
-        <input type="number" step="1" class="inp bc-amt" value="" placeholder="選填金額" style="flex:1;padding:5px 8px;font-size:12px;" />
+        <input type="text" class="inp bc-name" value="" placeholder="卡別名稱（例：Unicard）" style="flex:1.25;min-width:110px;padding:5px 8px;font-size:12px;" />
+        <input type="number" step="1" class="inp bc-amt" value="" placeholder="選填金額" style="flex:0.9;min-width:80px;padding:5px 8px;font-size:12px;" />
+        <label style="display:flex;align-items:center;gap:3px;font-size:10.5px;color:var(--primary);cursor:pointer;white-space:nowrap;" title="儲存時同步新增至卡夾">
+          <input type="checkbox" class="bc-sync-wallet" checked />卡夾
+        </label>
         <button type="button" class="del-btn bc-del" title="移除" style="padding:2px 5px;font-size:12px;">✕</button>`;
       wrap.appendChild(row);
       const inp = row.querySelector(".bc-name");
@@ -6807,14 +6917,41 @@
       const item = W.bills.find(x => x.id === billId);
       const drawer = box.querySelector(`[data-bc-box="${billId}"]`);
       if (!item || !drawer) return;
+      const billOpts = getBankBillOptions();
+      const bankOpt = billOpts.find(x => x.normKey === normBankName(item.bank));
+      const stmtDayFallback = (bankOpt && bankOpt.stmt_day)
+        || (item.statement_date && /^\d{4}-\d{2}-\d{2}$/.test(item.statement_date) ? parseInt(item.statement_date.slice(8, 10), 10) : 15);
+      const dueDayFallback = (bankOpt && bankOpt.due_day)
+        || (item.due_date && /^\d{4}-\d{2}-\d{2}$/.test(item.due_date) ? parseInt(item.due_date.slice(8, 10), 10) : 0);
+
       const cardItems = [];
-      drawer.querySelectorAll(".bc-item-row").forEach(r => {
+      let syncedNewCards = 0;
+      const rowEls = Array.from(drawer.querySelectorAll(".bc-item-row"));
+      for (const r of rowEls) {
         const name = (r.querySelector(".bc-name").value || "").trim();
         const rawAmt = (r.querySelector(".bc-amt").value || "").trim();
-        if (!name && !rawAmt) return;
+        if (!name && !rawAmt) continue;
+        let cardId = String(r.dataset.bcCardId || "").trim();
+        const syncChk = r.querySelector(".bc-sync-wallet");
+        if (name && syncChk && syncChk.checked && CV.addCardQuick) {
+          const created = await CV.addCardQuick({
+            bank: item.bank,
+            name,
+            statement_day: stmtDayFallback,
+            due_day: dueDayFallback
+          });
+          if (created && created.id) {
+            cardId = created.id;
+            syncedNewCards += 1;
+          }
+        }
         const amtNum = rawAmt === "" ? "" : (Number.isFinite(parseFloat(rawAmt)) ? parseFloat(rawAmt) : "");
-        if (name && amtNum !== "") cardItems.push({ name, amount: amtNum });
-      });
+        if (name && amtNum !== "") {
+          const entry = { name, amount: amtNum };
+          if (cardId) entry.card_id = cardId;
+          cardItems.push(entry);
+        }
+      }
       const totalInp = drawer.querySelector(`[data-bc-total="${billId}"]`);
       const manualAmt = totalInp ? (parseFloat(totalInp.value) || 0) : (Number(item.amount) || 0);
       const paid = Number(item.paid_amount) || 0;
@@ -6830,7 +6967,7 @@
         note: nextNote
       }));
       CV.renderAll();
-      CV.toast(`已儲存「${formatBillDisplayTitle(item)}」明細與帳單總額 NT$${CV.fmt(manualAmt)} ✓`);
+      CV.toast(`已儲存「${formatBillDisplayTitle(item)}」明細與帳單總額 NT$${CV.fmt(manualAmt)}${syncedNewCards ? `（並同步新增 ${syncedNewCards} 張卡至卡夾）` : ""} ✓`);
     }));
 
     box.querySelectorAll("[data-bill-toggle]").forEach(btn => btn.addEventListener("click", async () => {
@@ -15874,18 +16011,22 @@
       renderBookkeeping();
       try { window.scrollTo({ top: 0, behavior: "smooth" }); } catch {}
     },
+    getBankBillOptions,
     resolveCardDatesForYm: (card, targetYm) => {
       if (!card || !targetYm) return null;
       const meta = CV.getMeta ? CV.getMeta(card) : {};
       const { list: activeTpls } = getBillTemplates({ includeInactive: false });
-      const cBank = String(card.bank || "").trim().toLowerCase();
+      const cBankNorm = normBankName(card.bank);
       const cName = String(card.name || "").trim().toLowerCase();
-      const matchedTpl = activeTpls.find(t => {
-        const tb = String(t.bank || "").trim().toLowerCase();
+      let matchedTpl = activeTpls.find(t => {
+        const tbNorm = normBankName(t.bank);
         const tc = String(t.card_name || "").trim().toLowerCase();
-        return (tb && cBank && (tb === cBank || cBank.includes(tb) || tb.includes(cBank))) &&
+        return (tbNorm && cBankNorm && tbNorm === cBankNorm) &&
                (tc && cName && (tc === cName || cName.includes(tc) || tc.includes(cName)));
       });
+      if (!matchedTpl && cBankNorm) {
+        matchedTpl = activeTpls.find(t => isCreditCardBill(t) && normBankName(t.bank) === cBankNorm);
+      }
       if (matchedTpl) {
         const { stmt, due } = resolveBillTplDatesForYm(matchedTpl, targetYm);
         return { sDate: stmt.date, dDate: due.date, stmtShifted: stmt.shifted, dueShifted: due.shifted, fromTpl: true };
@@ -15905,6 +16046,7 @@
     },
     renderAll: () => {
       if (!CV.getUser()) return;
+      if (CV.refreshAddCardBankSelect) CV.refreshAddCardBankSelect();
       renderOverviewWealth();
       renderBookkeeping();
       renderAssets();
