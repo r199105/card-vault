@@ -1574,9 +1574,13 @@
   (() => {
     "use strict";
 
-    const APP_VERSION = "v61";
+    const APP_VERSION = "v62";
     const STORE_KEY = "card_vault_db_v1";
     const SB_CFG_KEY = "card_vault_sb_cfg_v1";
+    const SB_AUTH_STORAGE_KEY = "card_vault_sb_auth_v1";
+    const LAST_EMAIL_KEY = "card_vault_last_email_v1";
+    const AUTH_IDB_NAME = "card_vault_auth_idb";
+    const AUTH_IDB_STORE = "kv";
     const TRAVEL_HUB_SB_KEY = "travel_hub_sb_cfg_v1"; // Auto-inherits your Travel Hub Supabase URL/Key!
     const UI_KEY = "card_vault_ui_v1";
 
@@ -2131,7 +2135,181 @@
       return seed;
     }
     let store = loadStore();
-    function saveStore() { try { localStorage.setItem(STORE_KEY, JSON.stringify(store)); } catch (e) {} }
+    function saveStore() {
+      try {
+        localStorage.setItem(STORE_KEY, JSON.stringify(store));
+      } catch (e) {
+        // Fallback when mobile Safari hits ~5MB localStorage quota: drop large base64 card images from local cache (stays in RAM + cloud)
+        try {
+          const slimCards = (store.cards || []).map(c => (c && c.card_image && c.card_image.length > 2048) ? Object.assign({}, c, { card_image: "" }) : c);
+          localStorage.setItem(STORE_KEY, JSON.stringify({ cards: slimCards, benefits: store.benefits || [], logs: store.logs || [] }));
+        } catch (e2) {}
+      }
+    }
+
+    // Durable Auth & Config Store (IndexedDB + localStorage dual persistence so 5MB localStorage quota never drops login sessions!)
+    const authMemMap = new Map();
+    let authIdbPromise = null;
+    function openAuthIdb() {
+      if (authIdbPromise) return authIdbPromise;
+      if (typeof indexedDB === "undefined") return Promise.resolve(null);
+      authIdbPromise = new Promise((resolve) => {
+        let settled = false;
+        const done = (val) => { if (!settled) { settled = true; resolve(val); } };
+        const timer = setTimeout(() => done(null), 2000);
+        try {
+          const req = indexedDB.open(AUTH_IDB_NAME, 1);
+          req.onupgradeneeded = () => {
+            const db = req.result;
+            if (!db.objectStoreNames.contains(AUTH_IDB_STORE)) db.createObjectStore(AUTH_IDB_STORE);
+          };
+          req.onsuccess = () => { clearTimeout(timer); done(req.result); };
+          req.onerror = () => { clearTimeout(timer); done(null); };
+          req.onblocked = () => { clearTimeout(timer); done(null); };
+        } catch (e) {
+          clearTimeout(timer);
+          done(null);
+        }
+      });
+      return authIdbPromise;
+    }
+    function idbPut(key, val) {
+      openAuthIdb().then((db) => {
+        if (!db) return;
+        try {
+          const tx = db.transaction(AUTH_IDB_STORE, "readwrite");
+          tx.objectStore(AUTH_IDB_STORE).put(String(val), key);
+        } catch (e) {}
+      }).catch(() => {});
+    }
+    function idbDel(key) {
+      openAuthIdb().then((db) => {
+        if (!db) return;
+        try {
+          const tx = db.transaction(AUTH_IDB_STORE, "readwrite");
+          tx.objectStore(AUTH_IDB_STORE).delete(key);
+        } catch (e) {}
+      }).catch(() => {});
+    }
+    async function idbGetAllMap() {
+      const db = await openAuthIdb();
+      if (!db) return new Map();
+      return new Promise((resolve) => {
+        let settled = false;
+        const done = (m) => { if (!settled) { settled = true; resolve(m); } };
+        const timer = setTimeout(() => done(new Map()), 2000);
+        try {
+          const out = new Map();
+          const tx = db.transaction(AUTH_IDB_STORE, "readonly");
+          const os = tx.objectStore(AUTH_IDB_STORE);
+          const curReq = os.openCursor();
+          curReq.onsuccess = (ev) => {
+            const cur = ev.target.result;
+            if (cur) { out.set(String(cur.key), String(cur.value)); cur.continue(); }
+            else { clearTimeout(timer); done(out); }
+          };
+          curReq.onerror = () => { clearTimeout(timer); done(out); };
+        } catch (e) {
+          clearTimeout(timer);
+          done(new Map());
+        }
+      });
+    }
+    function parseSessionExp(raw) {
+      try {
+        const p = JSON.parse(raw || "null");
+        return Number((p && p.expires_at) || 0);
+      } catch (e) { return 0; }
+    }
+    async function hydrateDurableAuth() {
+      const idbMap = await idbGetAllMap();
+      // Hydrate all keys stored in IndexedDB into authMemMap, preferring the fresher session token when both exist
+      const keys = new Set([...idbMap.keys(), SB_AUTH_STORAGE_KEY, SB_CFG_KEY, LAST_EMAIL_KEY]);
+      keys.forEach((k) => {
+        const idbVal = idbMap.has(k) ? idbMap.get(k) : null;
+        let lsVal = null;
+        try { lsVal = localStorage.getItem(k); } catch (e) {}
+        if (k === SB_AUTH_STORAGE_KEY && idbVal && lsVal) {
+          const pick = parseSessionExp(idbVal) >= parseSessionExp(lsVal) ? idbVal : lsVal;
+          authMemMap.set(k, pick);
+          if (pick !== idbVal) idbPut(k, pick);
+          if (pick !== lsVal) {
+            try { localStorage.setItem(k, pick); } catch (e) { try { localStorage.removeItem(k); } catch (e2) {} }
+          }
+        } else if (idbVal) {
+          authMemMap.set(k, idbVal);
+          if (!lsVal) { try { localStorage.setItem(k, idbVal); } catch (e) {} }
+        } else if (lsVal) {
+          authMemMap.set(k, lsVal);
+          idbPut(k, lsVal);
+        }
+      });
+    }
+    const sbAuthStorage = {
+      getItem: (key) => {
+        if (authMemMap.has(key)) return authMemMap.get(key);
+        try {
+          const v = localStorage.getItem(key);
+          if (v !== null) authMemMap.set(key, v);
+          return v;
+        } catch (e) { return null; }
+      },
+      setItem: (key, value) => {
+        const str = String(value);
+        authMemMap.set(key, str);
+        idbPut(key, str);
+        try {
+          localStorage.setItem(key, str);
+        } catch (e) {
+          // Never leave an older stale refresh token in localStorage if quota blocked writing the newer one
+          try { localStorage.removeItem(key); } catch (e2) {}
+        }
+      },
+      removeItem: (key) => {
+        authMemMap.delete(key);
+        idbDel(key);
+        try { localStorage.removeItem(key); } catch (e) {}
+      }
+    };
+    function readCachedSessionUser() {
+      try {
+        const raw = sbAuthStorage.getItem(SB_AUTH_STORAGE_KEY);
+        if (!raw) return null;
+        const p = JSON.parse(raw);
+        if (p && p.user && p.user.id && p.refresh_token) {
+          return { user: p.user, hasRefreshToken: true, expiresAt: Number(p.expires_at || 0) };
+        }
+      } catch (e) {}
+      return null;
+    }
+    function rememberEmail(email) {
+      const clean = String(email || "").trim();
+      if (!clean) return;
+      authMemMap.set(LAST_EMAIL_KEY, clean);
+      idbPut(LAST_EMAIL_KEY, clean);
+      try { localStorage.setItem(LAST_EMAIL_KEY, clean); } catch (e) {}
+    }
+    function getRememberedEmail() {
+      if (authMemMap.has(LAST_EMAIL_KEY)) return authMemMap.get(LAST_EMAIL_KEY) || "";
+      try { return localStorage.getItem(LAST_EMAIL_KEY) || ""; } catch (e) { return ""; }
+    }
+
+    // In-process mutex replaces browser navigator.locks to prevent iOS Safari/WebKit PWA 10s lock-timeout hangs
+    const authLockChains = new Map();
+    async function inProcessAuthLock(name, _acquireTimeout, fn) {
+      const prev = authLockChains.get(name) || Promise.resolve();
+      let release;
+      const next = new Promise((r) => { release = r; });
+      const tail = prev.then(() => next);
+      authLockChains.set(name, tail);
+      await prev;
+      try {
+        return await fn();
+      } finally {
+        release();
+        if (authLockChains.get(name) === tail) authLockChains.delete(name);
+      }
+    }
 
     // Supabase Integration (auto-inherits Travel Hub Supabase URL/Key on same origin!)
     function normalizeUrl(u) {
@@ -2141,6 +2319,11 @@
     }
     function loadSbCfg() {
       try {
+        const memRaw = authMemMap.get(SB_CFG_KEY);
+        if (memRaw) {
+          const memOwn = JSON.parse(memRaw);
+          if (memOwn && memOwn.url && memOwn.anonKey) return memOwn;
+        }
         const own = JSON.parse(localStorage.getItem(SB_CFG_KEY) || "null");
         if (own && own.url && own.anonKey) return own;
         const inherited = JSON.parse(localStorage.getItem(TRAVEL_HUB_SB_KEY) || "null");
@@ -2150,20 +2333,133 @@
     }
     let sbCfg = loadSbCfg();
     let sb = null;
+    let sbConnectedUrl = "";
+    let sbConnectedKey = "";
+    let sbAuthSub = null;
     let user = null;
+    let offlineCachedAuth = false;
+    let bgCloudSyncInFlight = null;
+
+    function isDefiniteAuthRejection(err) {
+      if (!err) return false;
+      const msg = String(err.message || err || "");
+      const code = String(err.code || "").toLowerCase();
+      const status = Number(err.status || 0);
+      if (/failed to fetch|load failed|networkerror|network request failed|連線逾時|timeout|aborted|abort/i.test(msg)) return false;
+      if (err.name === "AuthRetryableFetchError") return false;
+      if (code === "refresh_token_not_found" || code === "refresh_token_already_used" || code === "invalid_credentials" || code === "user_banned") return true;
+      if (/invalid refresh token|refresh token not found|already used|invalid_grant|user not found|user_banned/i.test(msg)) return true;
+      if (status === 400 || status === 401 || status === 403) return true;
+      return false;
+    }
+
+    async function syncAllFromCloud(silent) {
+      if (!isCloud()) return false;
+      if (bgCloudSyncInFlight) return bgCloudSyncInFlight;
+      bgCloudSyncInFlight = (async () => {
+        try {
+          await cloudLoad();
+          if (window.__WEALTH) await window.__WEALTH.cloudLoad();
+          renderAll();
+          return true;
+        } catch (e) {
+          console.warn("cloud sync failed (session preserved):", e);
+          if (!silent) toast("☁️ 雲端同步暫時失敗，已保留本機資料");
+          return false;
+        } finally {
+          bgCloudSyncInFlight = null;
+        }
+      })();
+      return bgCloudSyncInFlight;
+    }
+
+    let recoverSessionInFlight = false;
+    async function tryRecoverSessionInBg() {
+      if (recoverSessionInFlight || !sb || !navigator.onLine) return;
+      recoverSessionInFlight = true;
+      try {
+        const res = await Promise.race([
+          sb.auth.getSession(),
+          new Promise((_, rej) => setTimeout(() => rej(new Error("timeout")), 12000))
+        ]);
+        const liveUser = res && res.data && res.data.session ? res.data.session.user : null;
+        if (liveUser) {
+          user = liveUser;
+          offlineCachedAuth = false;
+          rememberEmail(liveUser.email);
+          updateCloudUi();
+          await syncAllFromCloud(true);
+        } else if (res && res.error && isDefiniteAuthRejection(res.error)) {
+          user = null;
+          offlineCachedAuth = false;
+          lockApp("登入憑證已過期或於其他裝置登出，請重新登入。");
+        }
+      } catch (e) {
+        // Still offline / slow — stay safely unlocked in cached mode
+      } finally {
+        recoverSessionInFlight = false;
+      }
+    }
 
     function connectSb(url, key) {
       if (url !== undefined) {
         sbCfg = { url: normalizeUrl(url), anonKey: (key || "").trim() };
-        try { localStorage.setItem(SB_CFG_KEY, JSON.stringify(sbCfg)); } catch (e) {}
+        const serialized = JSON.stringify(sbCfg);
+        authMemMap.set(SB_CFG_KEY, serialized);
+        idbPut(SB_CFG_KEY, serialized);
+        try { localStorage.setItem(SB_CFG_KEY, serialized); } catch (e) {}
+      } else {
+        sbCfg = loadSbCfg();
+      }
+      if (sb && sbConnectedUrl === sbCfg.url && sbConnectedKey === sbCfg.anonKey) {
+        return;
+      }
+      if (sbAuthSub) {
+        try { sbAuthSub.unsubscribe(); } catch (e) {}
+        sbAuthSub = null;
       }
       sb = null;
+      sbConnectedUrl = "";
+      sbConnectedKey = "";
       if (sbCfg.url && sbCfg.anonKey && window.supabase) {
-        try { sb = window.supabase.createClient(sbCfg.url, sbCfg.anonKey, { auth: { persistSession: true, autoRefreshToken: true } }); }
-        catch (e) { sb = null; }
+        try {
+          sb = window.supabase.createClient(sbCfg.url, sbCfg.anonKey, {
+            auth: {
+              storageKey: SB_AUTH_STORAGE_KEY,
+              storage: sbAuthStorage,
+              persistSession: true,
+              autoRefreshToken: true,
+              detectSessionInUrl: false,
+              lock: inProcessAuthLock
+            }
+          });
+          sbConnectedUrl = sbCfg.url;
+          sbConnectedKey = sbCfg.anonKey;
+          const subRes = sb.auth.onAuthStateChange((event, session) => {
+            if (session && session.user) {
+              const wasOffline = offlineCachedAuth;
+              offlineCachedAuth = false;
+              user = session.user;
+              rememberEmail(user.email);
+              updateCloudUi();
+              if (wasOffline && (event === "TOKEN_REFRESHED" || event === "SIGNED_IN")) {
+                setTimeout(() => syncAllFromCloud(true), 0);
+              }
+            } else if (event === "SIGNED_OUT") {
+              user = null;
+              offlineCachedAuth = false;
+              lockApp();
+            }
+          });
+          sbAuthSub = subRes && subRes.data ? subRes.data.subscription : null;
+        } catch (e) {
+          sb = null;
+          sbConnectedUrl = "";
+          sbConnectedKey = "";
+        }
       }
     }
-    function isCloud() { return !!(sb && user && navigator.onLine); }
+    function isCloud() { return !!(sb && user && !offlineCachedAuth && navigator.onLine); }
 
     const EXT_CARD_COLS = ["card_image", "cap_cycle", "anniversary_md"];
     function isSchemaColErr(err) {
@@ -4890,12 +5186,16 @@
       btn.className = "sync-btn";
       if (user) {
         btn.classList.add(availableUpdateVer ? "has-update" : "synced");
-        btn.textContent = availableUpdateVer ? `☁️ ${APP_VERSION}↑` : `☁️ ${APP_VERSION}`;
-        btn.title = availableUpdateVer ? `發現新版本 ${availableUpdateVer}（目前 ${APP_VERSION}）` : `已連線雲端（目前 ${APP_VERSION}）`;
-        box.textContent = availableUpdateVer
-          ? `已連線 Supabase 雲端 ✓・目前 ${APP_VERSION}（有新版 ${availableUpdateVer} 可更新）`
-          : `已連線 Supabase 雲端資料庫 ✓・目前版本 ${APP_VERSION}`;
-        document.getElementById("authUserLbl").textContent = `👤 ${user.email}`;
+        btn.textContent = availableUpdateVer ? `☁️ ${APP_VERSION}↑` : (offlineCachedAuth ? `📶 ${APP_VERSION}` : `☁️ ${APP_VERSION}`);
+        btn.title = availableUpdateVer
+          ? `發現新版本 ${availableUpdateVer}（目前 ${APP_VERSION}）`
+          : (offlineCachedAuth ? `離線／本機快取模式（目前 ${APP_VERSION}）` : `已連線雲端（目前 ${APP_VERSION}）`);
+        box.textContent = offlineCachedAuth
+          ? `📶 本機快取模式（連網後將自動恢復雲端同步）・目前版本 ${APP_VERSION}`
+          : (availableUpdateVer
+            ? `已連線 Supabase 雲端 ✓・目前 ${APP_VERSION}（有新版 ${availableUpdateVer} 可更新）`
+            : `已連線 Supabase 雲端資料庫 ✓・目前版本 ${APP_VERSION}`);
+        document.getElementById("authUserLbl").textContent = `👤 ${user.email || getRememberedEmail()}`;
         document.getElementById("authOutBox").style.display = "none";
         document.getElementById("authInBox").style.display = "block";
         document.getElementById("sbCfgBox").open = false;
@@ -4904,6 +5204,8 @@
         btn.textContent = sbCfg.url ? `☁️ 登入` : `☁️ ${APP_VERSION}`;
         btn.title = `目前版本 ${APP_VERSION}`;
         box.textContent = sbCfg.url ? `已偵測到 Supabase 連線，請登入帳號（目前 ${APP_VERSION}）` : `尚未設定 Supabase 連線（目前 ${APP_VERSION}）`;
+        const ae = document.getElementById("authEmail");
+        if (ae && !ae.value) ae.value = getRememberedEmail();
         document.getElementById("authOutBox").style.display = "block";
         document.getElementById("authInBox").style.display = "none";
         document.getElementById("sbCfgBox").open = !sbCfg.url;
@@ -4957,21 +5259,23 @@
       const sbKeyEl = document.getElementById("gateSbKey");
       const sbBox = document.getElementById("gateSbBox");
       const sbSum = document.getElementById("gateSbSummary");
+      const emailEl = document.getElementById("gateEmail");
       if (sbUrlEl && !sbUrlEl.value) sbUrlEl.value = sbCfg.url || "";
       if (sbKeyEl && !sbKeyEl.value) sbKeyEl.value = sbCfg.anonKey || "";
+      if (emailEl && !emailEl.value) emailEl.value = getRememberedEmail();
       if (sbBox) sbBox.open = !(sbCfg.url && sbCfg.anonKey);
       if (sbSum) sbSum.textContent = (sbCfg.url && sbCfg.anonKey)
         ? "✅ 已設定雲端伺服器（點此修改）"
         : "🔧 雲端伺服器設定（首次登入必填）";
     }
 
-    function lockApp() {
+    function lockApp(reasonMsg) {
       document.body.classList.add("app-locked");
       cloudModal.classList.remove("open");
       const pw = document.getElementById("gatePw");
       if (pw) pw.value = "";
-      showGateError("");
       syncGateUi(false);
+      showGateError(reasonMsg || "");
     }
 
     function unlockApp() {
@@ -4981,7 +5285,9 @@
 
     async function performSignOut(wipeServerCfg) {
       try { if (sb) await sb.auth.signOut(); } catch (e) {}
+      sbAuthStorage.removeItem(SB_AUTH_STORAGE_KEY);
       user = null;
+      offlineCachedAuth = false;
       store = buildSeed("local");
       try {
         localStorage.removeItem(STORE_KEY);
@@ -4990,13 +5296,22 @@
         localStorage.removeItem("wealth_fx_pref_v1");
         localStorage.removeItem("wealth_backup_cfg_v1");
         if (wipeServerCfg) {
+          authMemMap.delete(SB_CFG_KEY);
+          authMemMap.delete(LAST_EMAIL_KEY);
+          idbDel(SB_CFG_KEY);
+          idbDel(LAST_EMAIL_KEY);
           localStorage.removeItem(SB_CFG_KEY);
+          localStorage.removeItem(LAST_EMAIL_KEY);
           localStorage.removeItem(TRAVEL_URL_KEY);
           sbCfg = { url: "", anonKey: "" };
+          if (sbAuthSub) { try { sbAuthSub.unsubscribe(); } catch (e) {} sbAuthSub = null; }
           sb = null;
+          sbConnectedUrl = "";
+          sbConnectedKey = "";
           travelHubUrl = "";
           const u1 = document.getElementById("gateSbUrl"); if (u1) u1.value = "";
           const k1 = document.getElementById("gateSbKey"); if (k1) k1.value = "";
+          const e1 = document.getElementById("gateEmail"); if (e1) e1.value = "";
         }
       } catch (e) {}
       if (window.__WEALTH && window.__WEALTH.clearMemory) window.__WEALTH.clearMemory();
@@ -5027,8 +5342,9 @@
         const { data, error } = await sb.auth.signInWithPassword({ email, password });
         if (error) throw error;
         user = data.user;
-        await cloudLoad();
-        if (window.__WEALTH) await window.__WEALTH.cloudLoad();
+        offlineCachedAuth = false;
+        rememberEmail(user.email || email);
+        await syncAllFromCloud(false);
         unlockApp();
         renderAll();
         switchTab(ui.tab || "overview");
@@ -5048,14 +5364,16 @@
       if (!sb) connectSb(document.getElementById("sbUrl").value, document.getElementById("sbKey").value);
       if (!sb) { toast("請先填寫 Supabase URL 與 Key"); return; }
       try {
+        const email = document.getElementById("authEmail").value.trim();
         const { data, error } = await sb.auth.signInWithPassword({
-          email: document.getElementById("authEmail").value.trim(),
+          email,
           password: document.getElementById("authPw").value
         });
         if (error) throw error;
         user = data.user;
-        await cloudLoad();
-        if (window.__WEALTH) await window.__WEALTH.cloudLoad();
+        offlineCachedAuth = false;
+        rememberEmail(user.email || email);
+        await syncAllFromCloud(false);
         unlockApp();
         toast("登入並同步成功 ✓");
         updateCloudUi(); renderAll(); cloudModal.classList.remove("open");
@@ -5066,6 +5384,7 @@
     });
     document.getElementById("cloudPullBtn").addEventListener("click", async () => {
       try {
+        if (offlineCachedAuth) await tryRecoverSessionInBg();
         await cloudLoad();
         if (window.__WEALTH) await window.__WEALTH.cloudLoad();
         renderAll(); cloudModal.classList.remove("open"); toast("已載入雲端最新資料 ✓");
@@ -5073,7 +5392,10 @@
       catch (err) { document.getElementById("cloudStatusBox").textContent = `❌ ${err.message || err}`; }
     });
     document.getElementById("cloudPushBtn").addEventListener("click", async () => {
-      try { await cloudPushAll(); renderAll(); cloudModal.classList.remove("open"); toast("已將本機卡片與紀錄上傳至雲端 ✓"); }
+      try {
+        if (offlineCachedAuth) await tryRecoverSessionInBg();
+        await cloudPushAll(); renderAll(); cloudModal.classList.remove("open"); toast("已將本機卡片與紀錄上傳至雲端 ✓");
+      }
       catch (err) { document.getElementById("cloudStatusBox").textContent = `❌ ${err.message || err}`; }
     });
     document.getElementById("authLogoutBtn").addEventListener("click", () => performSignOut(false));
@@ -5087,7 +5409,10 @@
     async function performAppUpdate() {
       try {
         toast("正在清除快取並更新到最新版...");
-        if ("caches" in window) { const ks = await caches.keys(); await Promise.all(ks.map(k => caches.delete(k))); }
+        if ("caches" in window) {
+          const ks = await caches.keys();
+          await Promise.all(ks.filter(k => k !== "card-vault-vendor-v1").map(k => caches.delete(k)));
+        }
         if ("serviceWorker" in navigator) { const rs = await navigator.serviceWorker.getRegistrations(); await Promise.all(rs.map(r => r.unregister())); }
       } catch (e) {}
       window.location.href = `${window.location.pathname}?_r=${Date.now()}`;
@@ -5250,18 +5575,34 @@
     }
     window.addEventListener("load", () => setTimeout(() => checkForAppUpdate(false), 1500));
     document.addEventListener("visibilitychange", () => {
-      if (document.visibilityState === "visible") checkForAppUpdate(false);
+      if (document.visibilityState === "visible") {
+        checkForAppUpdate(false);
+        if (sb && user) {
+          try { if (sb.auth.startAutoRefresh) sb.auth.startAutoRefresh(); } catch (e) {}
+          if (offlineCachedAuth) tryRecoverSessionInBg();
+        }
+      } else if (sb) {
+        try { if (sb.auth.stopAutoRefresh) sb.auth.stopAutoRefresh(); } catch (e) {}
+      }
     });
-    window.addEventListener("online", () => checkForAppUpdate(false));
+    window.addEventListener("online", () => {
+      checkForAppUpdate(false);
+      if (sb && user && offlineCachedAuth) tryRecoverSessionInBg();
+    });
     setInterval(() => {
       if (document.visibilityState === "visible") checkForAppUpdate(false);
     }, 30 * 60 * 1000);
 
     async function boot() {
+      let bootLockReason = "";
       try {
         applyTheme();
         syncGateUi(true);
-        // Optional magic config URL (?sb_url=...&sb_key=...) -> save to localStorage and strip from URL bar immediately
+        // Hydrate auth token, server config, and last email from IndexedDB + localStorage before connecting Supabase
+        await hydrateDurableAuth();
+        sbCfg = loadSbCfg();
+
+        // Optional magic config URL (?sb_url=...&sb_key=...) -> save to localStorage/IDB and strip from URL bar immediately
         try {
           const sp = new URLSearchParams(window.location.search);
           const qUrl = sp.get("sb_url");
@@ -5273,39 +5614,74 @@
         } catch (e) {}
 
         connectSb();
+        const cachedSess = readCachedSessionUser();
+
         if (sb) {
           try {
-            // Timeout guard (8s) so spotty mobile network can NEVER trap the user on the checking spinner
+            // Generous timeout guard (12s) + in-process lock avoids WebKit navigator.locks hangs
             const sessRes = await Promise.race([
               sb.auth.getSession(),
-              new Promise((_, rej) => setTimeout(() => rej(new Error("連線逾時，請重新登入")), 8000))
+              new Promise((_, rej) => setTimeout(() => rej(new Error("連線逾時")), 12000))
             ]);
-            user = sessRes && sessRes.data && sessRes.data.session ? sessRes.data.session.user : null;
-            if (user) {
-              await cloudLoad();
-              if (window.__WEALTH) await window.__WEALTH.cloudLoad();
+            const liveUser = sessRes && sessRes.data && sessRes.data.session ? sessRes.data.session.user : null;
+            const sessErr = sessRes && sessRes.error ? sessRes.error : null;
+            if (liveUser) {
+              user = liveUser;
+              offlineCachedAuth = false;
+              rememberEmail(liveUser.email);
+            } else if (sessErr && isDefiniteAuthRejection(sessErr)) {
+              user = null;
+              offlineCachedAuth = false;
+              bootLockReason = "登入憑證已過期或於其他裝置失效，請重新登入。";
+            } else if (cachedSess && (!navigator.onLine || sessErr)) {
+              // Offline or transient network error during 1h JWT refresh -> keep user unlocked with local cache!
+              user = cachedSess.user;
+              offlineCachedAuth = true;
+            } else {
+              user = null;
+              offlineCachedAuth = false;
             }
           } catch (e) {
-            user = null;
             console.warn("boot session check:", e);
+            if (cachedSess && !isDefiniteAuthRejection(e)) {
+              user = cachedSess.user;
+              offlineCachedAuth = true;
+            } else {
+              user = null;
+              offlineCachedAuth = false;
+              if (isDefiniteAuthRejection(e)) bootLockReason = "登入憑證已失效，請重新登入。";
+            }
           }
+        } else if (cachedSess && sbCfg.url && sbCfg.anonKey && !window.supabase) {
+          // Offline right after cache clear where CDN bundle couldn't load -> allow cached local access
+          user = cachedSess.user;
+          offlineCachedAuth = true;
+        } else if (sbCfg.url && sbCfg.anonKey && !window.supabase) {
+          bootLockReason = "無法載入雲端驗證套件，請確認網路連線後重新整理。";
         }
+
         if (user) {
           unlockApp();
           renderAll();
           switchTab(ui.tab || "overview");
+          if (offlineCachedAuth) {
+            toast("📶 網路較慢／離線，已先載入本機快取（連網後自動同步）");
+            if (sb && navigator.onLine) setTimeout(() => tryRecoverSessionInBg(), 4000);
+          } else if (isCloud()) {
+            // Decoupled background cloud sync: transient network/table errors will NEVER wipe user or force re-login!
+            syncAllFromCloud(true);
+          }
         } else {
-          lockApp();
+          lockApp(bootLockReason);
         }
       } catch (fatal) {
         console.error("boot error:", fatal);
-        lockApp();
-        showGateError("初始化發生異常：" + (fatal && fatal.message ? fatal.message : fatal));
+        lockApp("初始化發生異常：" + (fatal && fatal.message ? fatal.message : fatal));
       }
     }
     boot();
   })();
   </script>
-  <script src="./wealth.js?v=61"></script>
+  <script src="./wealth.js?v=62"></script>
 </body>
 </html>

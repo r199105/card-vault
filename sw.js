@@ -1,4 +1,5 @@
-const CACHE_NAME = "card-vault-v61";
+const CACHE_NAME = "card-vault-v62";
+const VENDOR_CACHE = "card-vault-vendor-v1";
 const APP_SHELL = [
   "./",
   "./index.html",
@@ -18,7 +19,9 @@ self.addEventListener("install", (event) => {
 
 self.addEventListener("activate", (event) => {
   event.waitUntil(
-    caches.keys().then((keys) => Promise.all(keys.map((k) => (k === CACHE_NAME ? null : caches.delete(k))))).then(() => self.clients.claim())
+    caches.keys()
+      .then((keys) => Promise.all(keys.map((k) => (k === CACHE_NAME || k === VENDOR_CACHE ? null : caches.delete(k)))))
+      .then(() => self.clients.claim())
   );
 });
 
@@ -30,7 +33,10 @@ self.addEventListener("fetch", (event) => {
   if (url.hostname.endsWith(".supabase.co") || url.hostname.endsWith(".supabase.in")) return;
   if (url.hostname.includes("cdn.jsdelivr.net")) {
     event.respondWith(
-      caches.open(CACHE_NAME).then((c) => c.match(req).then((hit) => hit || fetch(req).then((r) => { if (r && r.ok) c.put(req, r.clone()); return r; })))
+      caches.open(VENDOR_CACHE).then((c) => c.match(req).then((hit) => {
+        const net = fetch(req).then((r) => { if (r && r.ok) c.put(req, r.clone()); return r; }).catch(() => hit);
+        return hit || net;
+      }))
     );
     return;
   }

@@ -127,7 +127,15 @@
         bk.sort((a, b) => (b.tx_date || "").localeCompare(a.tx_date || ""));
         const slim = Object.assign({}, W, { transactions: nonBk.concat(bk.slice(0, 500)) });
         localStorage.setItem(W_STORE_KEY, JSON.stringify(slim));
-      } catch (e2) {}
+      } catch (e2) {
+        try {
+          const nonBk = (W.transactions || []).filter(tx => tx.tx_type !== "expense" && tx.tx_type !== "income" && tx.tx_type !== "transfer");
+          const bk = (W.transactions || []).filter(tx => tx.tx_type === "expense" || tx.tx_type === "income" || tx.tx_type === "transfer")
+            .sort((a, b) => (b.tx_date || "").localeCompare(a.tx_date || ""));
+          const ultraSlim = Object.assign({}, W, { transactions: nonBk.concat(bk.slice(0, 100)) });
+          localStorage.setItem(W_STORE_KEY, JSON.stringify(ultraSlim));
+        } catch (e3) {}
+      }
     }
   }
 
