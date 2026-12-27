@@ -163,7 +163,7 @@
       pnlAnnual: true, pnlMonthly: false, cfList: true, fireTable: false,
       acctPolicy: false,
       bkRecent: false, bkRankList: true, bkHistoryList: false, bkRecList: true,
-      billsList: true
+      billsList: true, billsSettled: false
     };
     try { return Object.assign(def, JSON.parse(localStorage.getItem(FOLD_KEY) || "null") || {}); }
     catch { return def; }
@@ -202,6 +202,7 @@
   let editingPosId = null;
   let editingAcctId = null;
   let editingBillId = null;
+  const expandedBillIds = new Set();
 
   // ---- Helpers: Date, Symbol Normalization, XIRR ----
   function normSym(s) {
@@ -2687,7 +2688,7 @@
               <div style="min-width:0;flex:1;">
                 <div style="font-weight:800;font-size:13px;display:flex;align-items:center;gap:4px;flex-wrap:wrap;">
                   ${isNext ? `<span class="badge badge-gold" style="font-size:9.5px;padding:1px 5px;">${b.ym.slice(5)}月</span>` : ""}
-                  <span>${CV.esc(b.bank)} ${CV.esc(b.card_name)}</span>
+                  <span>${CV.esc(formatBillDisplayTitle(b))}</span>
                   ${b.autopay ? `<span class="badge badge-primary" style="font-size:9.5px;padding:1px 5px;">自扣</span>` : ""}
                 </div>
                 <div style="margin-top:3px;">${dueTag}</div>
@@ -6352,6 +6353,115 @@
     return { added, updated };
   }
 
+  function normBankName(name) {
+    let s = String(name || "").trim().toLowerCase().replace(/\s+/g, "");
+    s = s.replace(/國際商業銀行|商業銀行|銀行/g, "");
+    if (/^(台北)?富邦/.test(s)) return "富邦";
+    if (/^國泰(世華)?/.test(s)) return "國泰";
+    if (/^(中國信託|中信)/.test(s)) return "中信";
+    if (/^(匯豐|滙豐|hsbc)/.test(s)) return "匯豐";
+    if (/^第一/.test(s)) return "第一";
+    if (/^彰(化|銀)/.test(s)) return "彰銀";
+    if (/^合(作金庫|庫)/.test(s)) return "合庫";
+    return s;
+  }
+
+  function getBillCategoryLabel(b) {
+    if (!b) return "信用卡帳單";
+    const meta = (CV.getMeta && b.note) ? CV.getMeta(b) : {};
+    if (meta && meta.bill_cat && String(meta.bill_cat).trim()) return String(meta.bill_cat).trim();
+    const cn = String(b.card_name || "").trim();
+    if (!cn) return "信用卡帳單";
+    if (/房貸/.test(cn)) return "房貸";
+    if (/信貸/.test(cn)) return "信貸";
+    if (/車貸|貸款/.test(cn)) return "貸款";
+    if (/保費|保險/.test(cn)) return "保費";
+    if (/水電|電信|網路|管理費|分期|稅/.test(cn)) return cn;
+    return "信用卡帳單";
+  }
+
+  function isCreditCardBill(b) {
+    return getBillCategoryLabel(b) === "信用卡帳單";
+  }
+
+  function buildDupBankCatSet(bills) {
+    const counts = new Map();
+    (bills || []).forEach(b => {
+      const k = `${normBankName(b.bank)}|${getBillCategoryLabel(b)}`;
+      counts.set(k, (counts.get(k) || 0) + 1);
+    });
+    const dup = new Set();
+    counts.forEach((v, k) => { if (v > 1) dup.add(k); });
+    return dup;
+  }
+
+  function formatBillDisplayTitle(b, dupBankCatSet) {
+    if (!b) return "";
+    const bank = String(b.bank || "").trim();
+    const cat = getBillCategoryLabel(b);
+    const base = `${bank} ${cat}`.trim();
+    if (dupBankCatSet && dupBankCatSet.has(`${normBankName(bank)}|${cat}`)) {
+      const rawCn = String(b.card_name || "").trim();
+      if (rawCn && rawCn !== cat) return `${base}（${rawCn}）`;
+    }
+    return base;
+  }
+
+  function getBillCardItems(b) {
+    const meta = (CV.getMeta && b && b.note) ? CV.getMeta(b) : {};
+    const arr = Array.isArray(meta && meta.card_items) ? meta.card_items : [];
+    return arr
+      .filter(x => x && typeof x === "object")
+      .map(x => ({
+        name: String(x.name || "").trim(),
+        amount: (x.amount === "" || x.amount === null || x.amount === undefined)
+          ? ""
+          : (Number.isFinite(Number(x.amount)) ? Number(x.amount) : "")
+      }))
+      .filter(x => x.name || x.amount !== "");
+  }
+
+  function getBankBillCardRows(b) {
+    const saved = getBillCardItems(b);
+    const out = saved.map(x => Object.assign({}, x));
+    const seen = new Set(out.map(x => x.name.toLowerCase()).filter(Boolean));
+    const bankKey = normBankName(b && b.bank);
+    const walletCards = (CV.getStore && CV.getStore() && Array.isArray(CV.getStore().cards)) ? CV.getStore().cards : [];
+    walletCards.forEach(c => {
+      if (!c || !c.name) return;
+      if (!bankKey || normBankName(c.bank) !== bankKey) return;
+      const nm = String(c.name).trim();
+      if (!nm || seen.has(nm.toLowerCase())) return;
+      seen.add(nm.toLowerCase());
+      out.push({ name: nm, amount: "" });
+    });
+    const rawCn = String((b && b.card_name) || "").trim();
+    if (rawCn && rawCn !== "信用卡帳單" && !seen.has(rawCn.toLowerCase()) && !out.length) {
+      out.push({ name: rawCn, amount: "" });
+    }
+    if (!out.length) out.push({ name: "", amount: "" });
+    return out;
+  }
+
+  function setBillCardItemsNote(rawNote, cardItems) {
+    const plain = CV.plainNote ? CV.plainNote(rawNote) : String(rawNote || "").trim();
+    const prevMeta = (CV.getMeta && rawNote) ? Object.assign({}, CV.getMeta({ note: rawNote })) : {};
+    const cleanItems = (Array.isArray(cardItems) ? cardItems : [])
+      .map(x => ({
+        name: String((x && x.name) || "").trim(),
+        amount: (x && x.amount !== "" && x.amount !== null && x.amount !== undefined && Number.isFinite(Number(x.amount)))
+          ? Number(x.amount)
+          : ""
+      }))
+      .filter(x => x.name && x.amount !== "");
+    if (cleanItems.length) {
+      prevMeta.card_items = cleanItems;
+    } else {
+      delete prevMeta.card_items;
+    }
+    return CV.joinMeta ? CV.joinMeta(plain, prevMeta) : plain;
+  }
+
   function isBillSettled(b) {
     if (!b) return false;
     const amt = Number(b.amount) || 0;
@@ -6373,14 +6483,184 @@
     const { list: activeTpls } = getBillTemplates({ includeInactive: false });
     const existingKeys = new Set(list.map(b => billCardKey(b.bank, b.card_name)));
     const missingFromTplCnt = activeTpls.filter(t => !existingKeys.has(billCardKey(t.bank, t.card_name))).length;
+    const dupBankCatSet = buildDupBankCatSet(list);
     const bq = billSearchQ.trim().toLowerCase();
     const filtBills = list.filter(b => {
       const isPaid = isBillSettled(b);
       if (billStatusFilter === "unpaid" && isPaid) return false;
       if (billStatusFilter === "paid" && !isPaid) return false;
-      if (bq && !`${b.bank || ""} ${b.card_name || ""} ${b.note || ""} ${b.due_date || ""}`.toLowerCase().includes(bq)) return false;
+      if (bq) {
+        const plainNt = CV.plainNote ? CV.plainNote(b.note) : (b.note || "");
+        const cardNames = getBillCardItems(b).map(x => x.name).join(" ");
+        const hay = `${b.bank || ""} ${b.card_name || ""} ${getBillCategoryLabel(b)} ${plainNt} ${cardNames} ${b.due_date || ""}`.toLowerCase();
+        if (!hay.includes(bq)) return false;
+      }
       return true;
     });
+
+    const today = CV.localToday();
+    const renderBillRow = b => {
+      const isPaid = isBillSettled(b);
+      const isCc = isCreditCardBill(b);
+      const amt = Number(b.amount) || 0;
+      const unpaid = Math.max(0, Number(b.unpaid_amount) || 0);
+      const dueDd = b.due_date ? daysBetween(today, b.due_date) : null;
+      const plainNt = CV.plainNote ? CV.plainNote(b.note) : (b.note || "");
+      const savedCards = getBillCardItems(b);
+      const filledCards = savedCards.filter(x => x.amount !== "" && Number(x.amount) !== 0);
+      const isExpCards = expandedBillIds.has(b.id);
+      const dispTitle = formatBillDisplayTitle(b, dupBankCatSet);
+
+      let duePill = "";
+      if (b.due_date) {
+        const md = b.due_date.slice(5).replace("-", "/");
+        if (!isPaid && amt > 0 && dueDd !== null && dueDd < 0) {
+          duePill = `<span class="badge badge-rose" style="font-size:10px;padding:1px 6px;">⚠️ 逾期${Math.abs(dueDd)}天・${md}</span>`;
+        } else if (!isPaid && amt > 0 && dueDd !== null && dueDd <= 7) {
+          duePill = `<span class="badge badge-rose" style="font-size:10px;padding:1px 6px;">📅 ${md} 繳（剩${dueDd}天）</span>`;
+        } else if (!isPaid) {
+          duePill = `<span class="badge badge-gold" style="font-size:10px;padding:1px 6px;">📅 ${md} 繳</span>`;
+        } else {
+          duePill = `<span style="font-size:10px;padding:1px 6px;border-radius:999px;background:var(--surface-2);color:var(--muted);font-weight:700;">${md} 繳</span>`;
+        }
+      }
+      if (editingBillId === b.id) {
+        return `
+          <div class="inline-edit" style="margin-bottom:8px;">
+            <div class="form-2">
+              <div><label class="lbl">銀行</label><input id="ebillBank" class="inp" type="text" value="${CV.esc(b.bank)}" /></div>
+              <div>
+                <label class="lbl">帳單類別</label>
+                <input id="ebillCard" class="inp" type="text" value="${CV.esc(b.card_name)}" placeholder="信用卡帳單 / 房貸 / 信貸" />
+              </div>
+            </div>
+            <div style="display:flex;gap:4px;flex-wrap:wrap;margin:-2px 0 7px;">
+              ${["信用卡帳單", "房貸", "信貸"].map(cat => `<button type="button" class="mini-btn" data-ebill-cat="${cat}" style="padding:1px 7px;font-size:10.5px;">${cat}</button>`).join("")}
+            </div>
+            <div class="form-2">
+              <div><label class="lbl">帳單總額（手填）</label><input id="ebillAmt" class="inp" type="number" value="${b.amount}" /></div>
+              <div><label class="lbl">已繳金額</label><input id="ebillPaid" class="inp" type="number" value="${b.paid_amount}" /></div>
+            </div>
+            <div class="form-2">
+              <div><label class="lbl">結帳日</label><input id="ebillStmt" class="inp" type="date" value="${CV.esc(b.statement_date || "")}" /></div>
+              <div><label class="lbl">繳款截止日</label><input id="ebillDue" class="inp" type="date" value="${CV.esc(b.due_date || "")}" /></div>
+            </div>
+            <div class="form-2" style="align-items:center;">
+              <div><label class="lbl">備註</label><input id="ebillNote" class="inp" type="text" value="${CV.esc(plainNt)}" /></div>
+              <label style="display:flex;align-items:center;gap:6px;font-size:12px;font-weight:700;margin-top:16px;cursor:pointer;">
+                <input id="ebillAutopay" type="checkbox" ${b.autopay ? "checked" : ""} /> 自動扣繳
+              </label>
+            </div>
+            <div class="row-btns">
+              <button type="button" class="primary-btn" style="flex:1;" data-ebill-save="${b.id}">💾 儲存</button>
+              <button type="button" class="ghost-btn" data-ebill-cancel>取消</button>
+              <button type="button" class="mini-btn" style="color:var(--rose);" data-ebill-del="${b.id}">刪除</button>
+            </div>
+          </div>`;
+      }
+      const subParts = [];
+      if (b.statement_date) subParts.push(`結帳 ${b.statement_date.slice(5).replace("-", "/")}`);
+      if (unpaid > 0 && unpaid !== amt) subParts.push(`<b style="color:var(--rose);">尚欠 $${CV.fmt(unpaid)}</b>`);
+      else if (unpaid > 0) subParts.push(`<b style="color:var(--rose);">尚未繳款</b>`);
+      else if (isPaid && amt > 0) subParts.push(`<span style="color:var(--emerald);font-weight:700;">已繳清</span>`);
+      else if (isPaid) subParts.push(`<span style="color:var(--emerald);font-weight:700;">已確認 $0 繳清</span>`);
+      else subParts.push(`<span style="color:var(--gold);font-weight:700;">未出帳／待確認</span>`);
+      if (plainNt) subParts.push(CV.esc(plainNt));
+
+      let cardsDrawerHtml = "";
+      if (isCc && isExpCards) {
+        const cardRows = getBankBillCardRows(b);
+        const refSum = cardRows.reduce((s, x) => s + (x.amount !== "" ? (Number(x.amount) || 0) : 0), 0);
+        cardsDrawerHtml = `
+          <div class="bill-cards-drawer" data-bc-box="${b.id}" style="margin:6px 0 4px;padding:9px 10px;border-radius:10px;background:var(--surface-soft);border:1px solid var(--border);">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;gap:6px;">
+              <span style="font-size:11.5px;font-weight:800;color:var(--primary);">💳 各卡消費明細（選填・不自動覆寫總額）</span>
+              <button type="button" class="mini-btn" data-bc-add="${b.id}" style="padding:1px 7px;font-size:10.5px;color:var(--primary);">＋ 新增卡別</button>
+            </div>
+            <div class="bc-rows-wrap" data-bc-rows="${b.id}" style="display:flex;flex-direction:column;gap:5px;margin-bottom:7px;">
+              ${cardRows.map((cr, idx) => `
+                <div class="bc-item-row" style="display:flex;gap:5px;align-items:center;">
+                  <input type="text" class="inp bc-name" value="${CV.esc(cr.name)}" placeholder="卡別名稱（例：U Bear）" style="flex:1.25;padding:5px 8px;font-size:12px;" />
+                  <input type="number" step="1" class="inp bc-amt" value="${cr.amount === "" ? "" : cr.amount}" placeholder="選填金額" style="flex:1;padding:5px 8px;font-size:12px;" />
+                  <button type="button" class="del-btn bc-del" title="移除" style="padding:2px 5px;font-size:12px;">✕</button>
+                </div>`).join("")}
+            </div>
+            <div style="display:flex;justify-content:space-between;align-items:center;font-size:11px;color:var(--muted);padding:4px 0 7px;border-top:1px dashed var(--border);">
+              <span>各卡小計（僅供參考）</span>
+              <b data-bc-refsum="${b.id}" style="color:var(--ink);">NT$ ${CV.fmt(refSum)}</b>
+            </div>
+            <div style="display:flex;gap:6px;align-items:center;">
+              <div style="flex:1;">
+                <label class="lbl" style="margin-bottom:2px;">帳單總額 NT$（手填）</label>
+                <input type="number" step="1" class="inp" data-bc-total="${b.id}" value="${amt}" style="padding:6px 8px;font-size:12.5px;font-weight:800;" />
+              </div>
+              <button type="button" class="primary-btn" data-bc-save="${b.id}" style="flex:0 0 auto;width:auto;padding:8px 13px;font-size:12px;margin-top:16px;white-space:nowrap;">💾 儲存</button>
+            </div>
+          </div>`;
+      }
+
+      return `
+        <div style="border-bottom:1px solid var(--border);padding:8px 0;">
+          <div class="pos-row" style="align-items:flex-start;gap:8px;padding:0;border-bottom:none;">
+            <div style="min-width:0;flex:1;">
+              <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;">
+                <span style="font-weight:800;font-size:13.5px;${isPaid ? "text-decoration:line-through;color:var(--muted);" : ""}">${CV.esc(dispTitle)}</span>
+                ${b.autopay ? `<span class="badge badge-primary" style="font-size:9.5px;padding:1px 5px;">自扣</span>` : ""}
+                ${duePill}
+              </div>
+              <div class="small-muted" style="margin-top:3px;">${subParts.join("・") || "—"}</div>
+              ${isCc ? `
+                <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:4px;">
+                  <button type="button" class="mini-btn" data-bill-cards-toggle="${b.id}" style="padding:1px 7px;font-size:10.5px;${isExpCards || filledCards.length ? "color:var(--primary);" : ""}">
+                    💳 ${filledCards.length ? `各卡明細 (${filledCards.length}張)` : "各卡消費"} ${isExpCards ? "▴" : "▾"}
+                  </button>
+                  ${!isExpCards && filledCards.length ? `<span class="small-muted" style="font-size:10.5px;">${filledCards.map(x => `${CV.esc(x.name)} $${CV.fmt(x.amount)}`).join("・")}</span>` : ""}
+                </div>` : ""}
+            </div>
+            <div style="display:flex;align-items:flex-start;gap:6px;flex-shrink:0;">
+              <div style="text-align:right;min-width:74px;">
+                <div style="font-weight:800;font-size:14px;font-variant-numeric:tabular-nums;line-height:1.25;color:${unpaid > 0 ? "var(--rose)" : (amt > 0 ? "var(--ink)" : "var(--muted)")};">$${CV.fmt(amt)}</div>
+                <div style="margin-top:4px;">
+                  <button type="button" class="mini-btn" data-bill-toggle="${b.id}" style="padding:2px 7px;font-size:10.5px;font-weight:700;${isPaid ? "color:var(--muted);" : "background:var(--emerald-soft,rgba(16,185,129,.12));color:var(--emerald);"}">${isPaid ? "↺ 未繳清" : "✅ 已繳清"}</button>
+                </div>
+              </div>
+              <button type="button" class="del-btn" data-ebill-edit="${b.id}" style="margin-top:-1px;" title="編輯帳單">✏️</button>
+            </div>
+          </div>
+          ${cardsDrawerHtml}
+        </div>`;
+    };
+
+    let billsBodyHtml = "";
+    if (!filtBills.length) {
+      billsBodyHtml = `<div class="small-muted" style="text-align:center;padding:16px;">${list.length ? "查無符合篩選條件的帳單。" : `${CV.esc(ym)} 尚無帳單紀錄，請點「📋 依清單產生本月」。`}</div>`;
+    } else if (billStatusFilter === "all" && !bq) {
+      const pendingBills = filtBills.filter(b => !isBillSettled(b));
+      const settledBills = filtBills.filter(b => isBillSettled(b));
+      const settledAmtSum = settledBills.reduce((s, b) => s + (Number(b.amount) || 0), 0);
+      const settledZeroCnt = settledBills.filter(b => (Number(b.amount) || 0) === 0).length;
+      const settledBadgeTxt = settledAmtSum > 0
+        ? `NT$ ${CV.fmt(settledAmtSum)}${settledZeroCnt ? `・$0×${settledZeroCnt}` : ""}`
+        : `已確認 $0（${settledZeroCnt} 筆）`;
+      billsBodyHtml = `
+        ${pendingBills.length ? pendingBills.map(renderBillRow).join("") : `<div style="text-align:center;padding:12px 6px;color:var(--emerald);font-weight:800;font-size:12.5px;">🎉 本月帳單已全數繳清／確認完成！</div>`}
+        ${settledBills.length ? `
+          <div style="margin-top:10px;border:1px solid var(--border);border-radius:11px;padding:8px 10px;background:var(--surface-soft);">
+            <button type="button" class="fold-hdr-btn" data-bills-fold="billsSettled">
+              <span style="font-size:12.5px;font-weight:800;color:var(--emerald);">✅ 已繳清／已確認 $0（${settledBills.length} 筆）</span>
+              <span style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
+                <span class="badge badge-emerald" style="font-size:10px;">${settledBadgeTxt}</span>
+                <span style="color:var(--muted);font-size:12px;">${foldPref.billsSettled ? "▴" : "▾"}</span>
+              </span>
+            </button>
+            ${foldPref.billsSettled ? `
+              <div style="margin-top:6px;padding-top:4px;border-top:1px dashed var(--border);">
+                ${settledBills.map(renderBillRow).join("")}
+              </div>` : ""}
+          </div>` : ""}`;
+    } else {
+      billsBodyHtml = filtBills.map(renderBillRow).join("");
+    }
 
     box.innerHTML = `
       <div class="card">
@@ -6396,7 +6676,7 @@
         <div class="row-btns" style="flex-wrap:wrap;">
           <button id="openAddBillBtn" type="button" class="ghost-btn" style="flex:1;min-width:110px;">➕ 新增帳單</button>
           <button id="generateBillsBtn" type="button" class="ghost-btn" style="flex:1;min-width:128px;">${list.length && missingFromTplCnt > 0 ? `📋 補齊本月 (${missingFromTplCnt})` : "📋 依清單產生本月"}</button>
-          <button id="manageBillTplsBtn" type="button" class="ghost-btn" style="flex:1;min-width:128px;color:var(--primary);border-color:var(--primary);">⚙️ 管理卡片 (${activeTpls.length})</button>
+          <button id="manageBillTplsBtn" type="button" class="ghost-btn" style="flex:1;min-width:128px;color:var(--primary);border-color:var(--primary);">⚙️ 管理銀行帳單 (${activeTpls.length})</button>
         </div>
       </div>
 
@@ -6412,7 +6692,7 @@
         <div style="margin-top:9px;padding-top:9px;border-top:1px solid var(--border);">
         ${list.length ? `
           <div style="display:flex;gap:5px;margin-bottom:6px;align-items:center;">
-            <input id="billSearchInp" class="inp" type="search" value="${CV.esc(billSearchQ)}" placeholder="🔍 搜尋銀行 / 卡片 / 備註..." style="flex:1;padding:6px 9px;font-size:12px;" />
+            <input id="billSearchInp" class="inp" type="search" value="${CV.esc(billSearchQ)}" placeholder="🔍 搜尋銀行 / 類別 / 卡別 / 備註..." style="flex:1;padding:6px 9px;font-size:12px;" />
             ${(billSearchQ || billStatusFilter !== "all") ? `<button type="button" id="billClearFiltBtn" class="mini-btn" style="color:var(--rose);">清除</button>` : ""}
           </div>
           <div class="pill-bar" style="padding-bottom:6px;">
@@ -6420,82 +6700,7 @@
             <button type="button" class="pill sub ${billStatusFilter === "unpaid" ? "active" : ""}" data-billf="unpaid">🔴 未繳／待確認 (${unpaidCnt})</button>
             <button type="button" class="pill sub ${billStatusFilter === "paid" ? "active" : ""}" data-billf="paid">✅ 已繳清 (${paidCnt})</button>
           </div>` : ""}
-        ${filtBills.length ? filtBills.map(b => {
-          const isPaid = isBillSettled(b);
-          const amt = Number(b.amount) || 0;
-          const unpaid = Math.max(0, Number(b.unpaid_amount) || 0);
-          const today = CV.localToday();
-          const dueDd = b.due_date ? daysBetween(today, b.due_date) : null;
-          let duePill = "";
-          if (b.due_date) {
-            const md = b.due_date.slice(5).replace("-", "/");
-            if (!isPaid && amt > 0 && dueDd !== null && dueDd < 0) {
-              duePill = `<span class="badge badge-rose" style="font-size:10px;padding:1px 6px;">⚠️ 逾期${Math.abs(dueDd)}天・${md}</span>`;
-            } else if (!isPaid && amt > 0 && dueDd !== null && dueDd <= 7) {
-              duePill = `<span class="badge badge-rose" style="font-size:10px;padding:1px 6px;">📅 ${md} 繳（剩${dueDd}天）</span>`;
-            } else if (!isPaid) {
-              duePill = `<span class="badge badge-gold" style="font-size:10px;padding:1px 6px;">📅 ${md} 繳</span>`;
-            } else {
-              duePill = `<span style="font-size:10px;padding:1px 6px;border-radius:999px;background:var(--surface-2);color:var(--muted);font-weight:700;">${md} 繳</span>`;
-            }
-          }
-          if (editingBillId === b.id) {
-            return `
-              <div class="inline-edit" style="margin-bottom:8px;">
-                <div class="form-2">
-                  <div><label class="lbl">銀行</label><input id="ebillBank" class="inp" type="text" value="${CV.esc(b.bank)}" /></div>
-                  <div><label class="lbl">卡片／項目</label><input id="ebillCard" class="inp" type="text" value="${CV.esc(b.card_name)}" /></div>
-                </div>
-                <div class="form-2">
-                  <div><label class="lbl">帳單金額</label><input id="ebillAmt" class="inp" type="number" value="${b.amount}" /></div>
-                  <div><label class="lbl">已繳金額</label><input id="ebillPaid" class="inp" type="number" value="${b.paid_amount}" /></div>
-                </div>
-                <div class="form-2">
-                  <div><label class="lbl">結帳日（單月調整）</label><input id="ebillStmt" class="inp" type="date" value="${CV.esc(b.statement_date || "")}" /></div>
-                  <div><label class="lbl">繳款截止日（單月調整）</label><input id="ebillDue" class="inp" type="date" value="${CV.esc(b.due_date || "")}" /></div>
-                </div>
-                <div class="form-2" style="align-items:center;">
-                  <div><label class="lbl">備註</label><input id="ebillNote" class="inp" type="text" value="${CV.esc(b.note || "")}" /></div>
-                  <label style="display:flex;align-items:center;gap:6px;font-size:12px;font-weight:700;margin-top:16px;cursor:pointer;">
-                    <input id="ebillAutopay" type="checkbox" ${b.autopay ? "checked" : ""} /> 自動扣繳
-                  </label>
-                </div>
-                <div class="row-btns">
-                  <button type="button" class="primary-btn" style="flex:1;" data-ebill-save="${b.id}">💾 儲存</button>
-                  <button type="button" class="ghost-btn" data-ebill-cancel>取消</button>
-                  <button type="button" class="mini-btn" style="color:var(--rose);" data-ebill-del="${b.id}">刪除</button>
-                </div>
-              </div>`;
-          }
-          const subParts = [];
-          if (b.statement_date) subParts.push(`結帳 ${b.statement_date.slice(5).replace("-", "/")}`);
-          if (unpaid > 0 && unpaid !== amt) subParts.push(`<b style="color:var(--rose);">尚欠 $${CV.fmt(unpaid)}</b>`);
-          else if (unpaid > 0) subParts.push(`<b style="color:var(--rose);">尚未繳款</b>`);
-          else if (isPaid && amt > 0) subParts.push(`<span style="color:var(--emerald);font-weight:700;">已繳清</span>`);
-          else if (isPaid) subParts.push(`<span style="color:var(--emerald);font-weight:700;">已確認 $0 繳清</span>`);
-          else subParts.push(`<span style="color:var(--gold);font-weight:700;">未出帳／待確認</span>`);
-          if (b.note) subParts.push(CV.esc(b.note));
-          return `
-            <div class="pos-row" style="align-items:flex-start;gap:8px;padding:9px 0;">
-              <div style="min-width:0;flex:1;">
-                <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;">
-                  <span style="font-weight:800;font-size:13.5px;${isPaid ? "text-decoration:line-through;color:var(--muted);" : ""}">${CV.esc(b.bank)} ${CV.esc(b.card_name)}</span>
-                  ${b.autopay ? `<span class="badge badge-primary" style="font-size:9.5px;padding:1px 5px;">自扣</span>` : ""}
-                  ${duePill}
-                </div>
-                <div class="small-muted" style="margin-top:3px;">${subParts.join("・") || "—"}</div>
-              </div>
-              <div style="display:flex;align-items:flex-start;gap:6px;flex-shrink:0;">
-                <div style="text-align:right;min-width:74px;">
-                  <div style="font-weight:800;font-size:14px;font-variant-numeric:tabular-nums;line-height:1.25;color:${unpaid > 0 ? "var(--rose)" : (amt > 0 ? "var(--ink)" : "var(--muted)")};">$${CV.fmt(amt)}</div>
-                  <div style="margin-top:4px;">
-                    <button type="button" class="mini-btn" data-bill-toggle="${b.id}" style="padding:2px 7px;font-size:10.5px;font-weight:700;${isPaid ? "color:var(--muted);" : "background:var(--emerald-soft,rgba(16,185,129,.12));color:var(--emerald);"}">${isPaid ? "↺ 未繳清" : "✅ 已繳清"}</button>
-                  </div>
-                </div>
-                <button type="button" class="del-btn" data-ebill-edit="${b.id}" style="margin-top:-1px;" title="編輯帳單">✏️</button>
-              </div>
-            </div>`;
-        }).join("") : `<div class="small-muted" style="text-align:center;padding:16px;">${list.length ? "查無符合篩選條件的帳單。" : `${CV.esc(ym)} 尚無帳單紀錄。可點「📋 依清單產生本月」依卡片結帳／繳款規則自動建立（含假日營業日調整）！`}</div>`}
+        ${billsBodyHtml}
         </div>` : ""}
       </div>
     `;
@@ -6527,12 +6732,12 @@
       try {
         const res = await generateBillsForMonth(ym);
         if (!res.totalActive) {
-          CV.toast("目前卡片清單是空的，請先點「⚙️ 管理卡片」新增信用卡！");
+          CV.toast("目前銀行帳單清單是空的，請先點「⚙️ 管理銀行帳單」新增！");
         } else if (!res.created.length) {
-          CV.toast(`${ym} 已包含清單中全部 ${res.totalActive} 張卡片（無須重複建立）`);
+          CV.toast(`${ym} 已包含清單中全部 ${res.totalActive} 筆銀行帳單（無須重複建立）`);
         } else {
           CV.renderAll();
-          CV.toast(`已依卡片清單與營業日規則產生 ${res.created.length} 筆 ${ym} 帳單${res.skipped ? `（保留既有 ${res.skipped} 筆）` : ""} ✓`);
+          CV.toast(`已依清單與營業日規則產生 ${res.created.length} 筆 ${ym} 帳單${res.skipped ? `（保留既有 ${res.skipped} 筆）` : ""} ✓`);
         }
       } catch (err) {
         console.error("Generate bills failed:", err);
@@ -6545,6 +6750,89 @@
       }
     });
 
+    // Per-bank expandable multi-card breakdown handlers (manual total never overwritten!)
+    const bindBcDrawerEvents = (billId) => {
+      const drawer = box.querySelector(`[data-bc-box="${billId}"]`);
+      if (!drawer) return;
+      const updateRefSum = () => {
+        const rows = drawer.querySelectorAll(".bc-item-row");
+        let sum = 0;
+        rows.forEach(r => {
+          const v = parseFloat(r.querySelector(".bc-amt").value);
+          if (Number.isFinite(v)) sum += v;
+        });
+        const refEl = drawer.querySelector(`[data-bc-refsum="${billId}"]`);
+        if (refEl) refEl.textContent = `NT$ ${CV.fmt(sum)}`;
+      };
+      drawer.addEventListener("input", e => {
+        if (e.target && e.target.classList.contains("bc-amt")) updateRefSum();
+      });
+      drawer.addEventListener("click", e => {
+        const delBtn = e.target && e.target.closest ? e.target.closest(".bc-del") : null;
+        if (delBtn) {
+          const row = delBtn.closest(".bc-item-row");
+          if (row) row.remove();
+          updateRefSum();
+        }
+      });
+    };
+
+    box.querySelectorAll("[data-bill-cards-toggle]").forEach(btn => btn.addEventListener("click", () => {
+      const id = btn.dataset.billCardsToggle;
+      if (expandedBillIds.has(id)) expandedBillIds.delete(id);
+      else expandedBillIds.add(id);
+      renderBillsPanel();
+    }));
+
+    box.querySelectorAll("[data-bc-box]").forEach(el => bindBcDrawerEvents(el.dataset.bcBox));
+
+    box.querySelectorAll("[data-bc-add]").forEach(btn => btn.addEventListener("click", () => {
+      const billId = btn.dataset.bcAdd;
+      const wrap = box.querySelector(`[data-bc-rows="${billId}"]`);
+      if (!wrap) return;
+      const row = document.createElement("div");
+      row.className = "bc-item-row";
+      row.style.cssText = "display:flex;gap:5px;align-items:center;";
+      row.innerHTML = `
+        <input type="text" class="inp bc-name" value="" placeholder="卡別名稱（例：Unicard）" style="flex:1.25;padding:5px 8px;font-size:12px;" />
+        <input type="number" step="1" class="inp bc-amt" value="" placeholder="選填金額" style="flex:1;padding:5px 8px;font-size:12px;" />
+        <button type="button" class="del-btn bc-del" title="移除" style="padding:2px 5px;font-size:12px;">✕</button>`;
+      wrap.appendChild(row);
+      const inp = row.querySelector(".bc-name");
+      if (inp) inp.focus();
+    }));
+
+    box.querySelectorAll("[data-bc-save]").forEach(btn => btn.addEventListener("click", async () => {
+      const billId = btn.dataset.bcSave;
+      const item = W.bills.find(x => x.id === billId);
+      const drawer = box.querySelector(`[data-bc-box="${billId}"]`);
+      if (!item || !drawer) return;
+      const cardItems = [];
+      drawer.querySelectorAll(".bc-item-row").forEach(r => {
+        const name = (r.querySelector(".bc-name").value || "").trim();
+        const rawAmt = (r.querySelector(".bc-amt").value || "").trim();
+        if (!name && !rawAmt) return;
+        const amtNum = rawAmt === "" ? "" : (Number.isFinite(parseFloat(rawAmt)) ? parseFloat(rawAmt) : "");
+        if (name && amtNum !== "") cardItems.push({ name, amount: amtNum });
+      });
+      const totalInp = drawer.querySelector(`[data-bc-total="${billId}"]`);
+      const manualAmt = totalInp ? (parseFloat(totalInp.value) || 0) : (Number(item.amount) || 0);
+      const paid = Number(item.paid_amount) || 0;
+      const newUnpaid = Math.max(0, manualAmt - paid - (Number(item.prepaid_amount) || 0));
+      const nextPaidDate = manualAmt > 0
+        ? (newUnpaid <= 0 ? (item.paid_date || CV.localToday()) : "")
+        : (item.paid_date || "");
+      const nextNote = setBillCardItemsNote(item.note, cardItems);
+      await upsertRow("fin_monthly_bills", "bills", Object.assign({}, item, {
+        amount: manualAmt,
+        unpaid_amount: newUnpaid,
+        paid_date: nextPaidDate,
+        note: nextNote
+      }));
+      CV.renderAll();
+      CV.toast(`已儲存「${formatBillDisplayTitle(item)}」明細與帳單總額 NT$${CV.fmt(manualAmt)} ✓`);
+    }));
+
     box.querySelectorAll("[data-bill-toggle]").forEach(btn => btn.addEventListener("click", async () => {
       const b = W.bills.find(x => x.id === btn.dataset.billToggle);
       if (!b) return;
@@ -6556,12 +6844,17 @@
         paid_date: markPaid ? CV.localToday() : ""
       }));
       CV.renderAll();
+      const lbl = formatBillDisplayTitle(b);
       CV.toast(markPaid
-        ? (amt > 0 ? `${b.bank} ${b.card_name} 已標記繳清 ✓` : `${b.bank} ${b.card_name} 已確認 $0 繳清 ✓`)
-        : `${b.bank} ${b.card_name} 已改回未繳清`);
+        ? (amt > 0 ? `${lbl} 已標記繳清 ✓` : `${lbl} 已確認 $0 繳清 ✓`)
+        : `${lbl} 已改回未繳清`);
     }));
     box.querySelectorAll("[data-ebill-edit]").forEach(b => b.addEventListener("click", () => { editingBillId = b.dataset.ebillEdit; renderBillsPanel(); }));
     box.querySelectorAll("[data-ebill-cancel]").forEach(b => b.addEventListener("click", () => { editingBillId = null; renderBillsPanel(); }));
+    box.querySelectorAll("[data-ebill-cat]").forEach(b => b.addEventListener("click", () => {
+      const inp = document.getElementById("ebillCard");
+      if (inp) inp.value = b.dataset.ebillCat;
+    }));
     box.querySelectorAll("[data-ebill-save]").forEach(b => b.addEventListener("click", async () => {
       const item = W.bills.find(x => x.id === b.dataset.ebillSave);
       if (!item) return;
@@ -6571,6 +6864,8 @@
       const nextPaidDate = amt > 0
         ? (newUnpaid <= 0 ? (item.paid_date || CV.localToday()) : "")
         : (item.paid_date || "");
+      const prevMeta = (CV.getMeta && item.note) ? CV.getMeta(item) : {};
+      const nextNote = CV.joinMeta ? CV.joinMeta(document.getElementById("ebillNote").value.trim(), prevMeta) : document.getElementById("ebillNote").value.trim();
       await upsertRow("fin_monthly_bills", "bills", Object.assign({}, item, {
         bank: document.getElementById("ebillBank").value.trim(),
         card_name: document.getElementById("ebillCard").value.trim(),
@@ -6578,12 +6873,12 @@
         amount: amt, paid_amount: paid, unpaid_amount: newUnpaid, paid_date: nextPaidDate,
         statement_date: document.getElementById("ebillStmt").value,
         due_date: document.getElementById("ebillDue").value,
-        note: document.getElementById("ebillNote").value.trim()
+        note: nextNote
       }));
       editingBillId = null; CV.renderAll(); CV.toast("已更新帳單 ✓");
     }));
     box.querySelectorAll("[data-ebill-del]").forEach(b => b.addEventListener("click", async () => {
-      if (!confirm("確定刪除此筆帳單？（若要未來月份也不再出現，請在「⚙️ 管理卡片」移除）")) return;
+      if (!confirm("確定刪除此筆帳單？（若要未來月份也不再出現，請在「⚙️ 管理銀行帳單」移除）")) return;
       await deleteRow("fin_monthly_bills", "bills", b.dataset.ebillDel);
       editingBillId = null; CV.renderAll(); CV.toast("已刪除帳單");
     }));
@@ -6598,13 +6893,14 @@
       const { isSeeded, list: allTpls } = getBillTemplates({ includeInactive: true });
       const activeTpls = allTpls.filter(t => t.active !== false);
       const inactiveTpls = allTpls.filter(t => t.active === false);
-      document.getElementById("waTitle").textContent = "⚙️ 帳單卡片清單與結帳／繳款規則";
+      const dupTplSet = buildDupBankCatSet(activeTpls);
+      document.getElementById("waTitle").textContent = "⚙️ 管理銀行帳單與結帳／繳款規則";
 
       if (formMode === "add" || formMode === "edit") {
         const curTpl = formMode === "edit"
           ? allTpls.find(t => t.id === editingId)
           : {
-            bank: "", card_name: "", autopay: true,
+            bank: "", card_name: "信用卡帳單", autopay: true,
             stmt_day: 25, stmt_offset: "auto", stmt_rule: "prev_biz",
             due_day: 10, due_rule: "next_biz",
             default_amount: 0, note: ""
@@ -6612,9 +6908,15 @@
         if (!curTpl) { formMode = "list"; renderManager(); return; }
 
         const walletCards = (CV.getStore && CV.getStore() && Array.isArray(CV.getStore().cards)) ? CV.getStore().cards : [];
-        const existingActiveKeys = new Set(activeTpls.map(t => billCardKey(t.bank, t.card_name)));
+        const existingCcBanks = new Set(activeTpls.filter(t => isCreditCardBill(t)).map(t => normBankName(t.bank)));
+        const seenQuickBanks = new Set();
         const importableWalletCards = formMode === "add"
-          ? walletCards.filter(c => !existingActiveKeys.has(billCardKey(c.bank, c.name)))
+          ? walletCards.filter(c => {
+            const bk = normBankName(c && c.bank);
+            if (!bk || existingCcBanks.has(bk) || seenQuickBanks.has(bk)) return false;
+            seenQuickBanks.add(bk);
+            return true;
+          })
           : [];
 
         const futureYms = Array.from(new Set(W.bills.map(b => b.ym).filter(y => y && y >= curYm))).sort();
@@ -6622,20 +6924,23 @@
 
         document.getElementById("waBody").innerHTML = `
           <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;">
-            <b style="font-size:13.5px;">${formMode === "add" ? "➕ 新增信用卡／常駐帳單項目" : `✏️ 編輯：${CV.esc(curTpl.bank)} ${CV.esc(curTpl.card_name)}`}</b>
+            <b style="font-size:13.5px;">${formMode === "add" ? "➕ 新增銀行帳單項目" : `✏️ 編輯：${CV.esc(formatBillDisplayTitle(curTpl, dupTplSet))}`}</b>
             <button id="btBackListBtn" type="button" class="mini-btn">← 返回清單</button>
           </div>
           ${importableWalletCards.length ? `
             <div style="margin-bottom:8px;padding:7px 9px;border-radius:9px;background:var(--surface-soft);border:1px solid var(--border);">
-              <label class="lbl" style="margin-bottom:3px;">💳 快速從卡夾帶入（可選）</label>
+              <label class="lbl" style="margin-bottom:3px;">💳 快速從卡夾帶入銀行（可選）</label>
               <select id="btWalletQuickSel" class="sel" style="padding:5px 8px;font-size:12px;">
-                <option value="">— 手動輸入或選擇卡夾中的信用卡 —</option>
-                ${importableWalletCards.map(c => `<option value="${CV.esc(c.id)}">${CV.esc(c.bank)} ${CV.esc(c.name)}（結帳 ${c.statement_day || 15}日）</option>`).join("")}
+                <option value="">— 手動輸入或選擇卡夾中的銀行 —</option>
+                ${importableWalletCards.map(c => `<option value="${CV.esc(c.id)}">${CV.esc(c.bank)} 信用卡帳單（結帳 ${c.statement_day || 15}日）</option>`).join("")}
               </select>
             </div>` : ""}
           <div class="form-2">
-            <div><label class="lbl">銀行 *</label><input id="btBank" class="inp" type="text" value="${CV.esc(curTpl.bank)}" placeholder="例：富邦" /></div>
-            <div><label class="lbl">卡片／項目名稱 *</label><input id="btCard" class="inp" type="text" value="${CV.esc(curTpl.card_name)}" placeholder="例：Costco 聯名卡" /></div>
+            <div><label class="lbl">銀行 *</label><input id="btBank" class="inp" type="text" value="${CV.esc(curTpl.bank)}" placeholder="例：華南" /></div>
+            <div><label class="lbl">帳單類別 *</label><input id="btCard" class="inp" type="text" value="${CV.esc(curTpl.card_name)}" placeholder="例：信用卡帳單、信貸、房貸" /></div>
+          </div>
+          <div style="display:flex;gap:5px;flex-wrap:wrap;margin:-2px 0 8px;">
+            ${["信用卡帳單", "房貸", "信貸", "保費"].map(cat => `<button type="button" class="mini-btn" data-bt-cat="${cat}" style="padding:2px 8px;font-size:11px;">${cat}</button>`).join("")}
           </div>
           <div class="form-2" style="align-items:center;">
             <div><label class="lbl">每月固定金額 NT$（信用卡填 0）</label><input id="btDefAmt" class="inp" type="number" step="1" min="0" value="${Number(curTpl.default_amount) || 0}" /></div>
@@ -6684,8 +6989,13 @@
             <input id="btSyncFuture" type="checkbox" checked />
             <span><b>同步套用至未繳與未來月份</b>（${CV.esc(futureHint)}）</span>
           </label>
-          <button id="btSaveBtn" type="button" class="primary-btn">💾 儲存卡片設定</button>
+          <button id="btSaveBtn" type="button" class="primary-btn">💾 儲存銀行帳單設定</button>
         `;
+
+        document.querySelectorAll("[data-bt-cat]").forEach(btn => btn.addEventListener("click", () => {
+          const inp = document.getElementById("btCard");
+          if (inp) inp.value = btn.dataset.btCat;
+        }));
 
         function readFormDraft() {
           const offVal = document.getElementById("btStmtOff").value;
@@ -6735,7 +7045,7 @@
           if (!c) return;
           const meta = CV.getMeta ? CV.getMeta(c) : {};
           document.getElementById("btBank").value = c.bank || "";
-          document.getElementById("btCard").value = c.name || "";
+          document.getElementById("btCard").value = "信用卡帳單";
           if (c.statement_day) document.getElementById("btStmtDay").value = c.statement_day;
           if (meta.due_day) document.getElementById("btDueDay").value = meta.due_day;
           else if (c.statement_day) document.getElementById("btDueDay").value = ((Number(c.statement_day) + 14) % 28) + 1;
@@ -6752,7 +7062,7 @@
         document.getElementById("btSaveBtn").addEventListener("click", async () => {
           const btn = document.getElementById("btSaveBtn");
           const draft = readFormDraft();
-          if (!draft.bank || !draft.card_name) { CV.toast("請填寫銀行與卡片／項目名稱"); return; }
+          if (!draft.bank || !draft.card_name) { CV.toast("請填寫銀行與帳單類別"); return; }
           if (!draft.due_day) { CV.toast("請輸入每月繳款日（1–31）"); return; }
 
           btn.disabled = true;
@@ -6792,12 +7102,12 @@
             editingId = null;
             CV.renderAll();
             renderManager();
-            CV.toast(`已儲存「${draft.bank} ${draft.card_name}」${syncMsg} ✓`);
+            CV.toast(`已儲存「${formatBillDisplayTitle(draft)}」${syncMsg} ✓`);
           } catch (err) {
             console.error("Save bill template failed:", err);
             CV.toast(`⚠️ 儲存失敗：${err && err.message ? err.message : err}`);
             btn.disabled = false;
-            btn.textContent = "💾 儲存卡片設定";
+            btn.textContent = "💾 儲存銀行帳單設定";
           }
         });
         return;
@@ -6806,7 +7116,7 @@
       // ---- List Mode ----
       document.getElementById("waBody").innerHTML = `
         <div class="row-btns" style="margin-bottom:9px;">
-          <button id="btAddNewBtn" type="button" class="primary-btn" style="flex:1;padding:8px 10px;font-size:12.5px;">➕ 新增信用卡／項目</button>
+          <button id="btAddNewBtn" type="button" class="primary-btn" style="flex:1;padding:8px 10px;font-size:12.5px;">➕ 新增銀行帳單</button>
           <button id="btRecalcCurYmBtn" type="button" class="ghost-btn" style="padding:8px 10px;font-size:12px;">🔄 重算 ${CV.esc(curYm)} 日期</button>
         </div>
         <div id="btListWrap" style="max-height:330px;overflow-y:auto;display:flex;flex-direction:column;gap:6px;">
@@ -6822,7 +7132,7 @@
                 <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
                   <div style="min-width:0;">
                     <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;">
-                      <b style="font-size:13px;">${CV.esc(t.bank)} ${CV.esc(t.card_name)}</b>
+                      <b style="font-size:13px;">${CV.esc(formatBillDisplayTitle(t, dupTplSet))}</b>
                       ${t.autopay ? `<span class="badge badge-primary" style="font-size:9.5px;padding:1px 5px;">自扣</span>` : ""}
                       ${Number(t.default_amount) > 0 ? `<span class="badge badge-gold" style="font-size:9.5px;padding:1px 5px;">固定 $${CV.fmt(t.default_amount)}</span>` : ""}
                     </div>
@@ -6837,15 +7147,15 @@
                   </div>
                 </div>
               </div>`;
-          }).join("") : `<div class="small-muted" style="text-align:center;padding:18px;">清單目前沒有卡片，請點上方「➕ 新增信用卡／項目」。</div>`}
+          }).join("") : `<div class="small-muted" style="text-align:center;padding:18px;">清單目前沒有銀行帳單，請點上方「➕ 新增銀行帳單」。</div>`}
         </div>
         ${inactiveTpls.length ? `
           <details style="margin-top:9px;padding-top:8px;border-top:1px solid var(--border);">
-            <summary style="cursor:pointer;font-size:11.5px;font-weight:700;color:var(--muted);">已移除／停用卡片 (${inactiveTpls.length})</summary>
+            <summary style="cursor:pointer;font-size:11.5px;font-weight:700;color:var(--muted);">已移除／停用項目 (${inactiveTpls.length})</summary>
             <div style="display:flex;flex-direction:column;gap:5px;margin-top:6px;">
               ${inactiveTpls.map(t => `
                 <div class="tl-row" style="padding:5px 8px;background:var(--surface-soft);border-radius:8px;font-size:12px;">
-                  <span style="color:var(--muted);text-decoration:line-through;">${CV.esc(t.bank)} ${CV.esc(t.card_name)}</span>
+                  <span style="color:var(--muted);text-decoration:line-through;">${CV.esc(formatBillDisplayTitle(t))}</span>
                   <button type="button" class="mini-btn" data-bt-restore="${CV.esc(t.id)}" style="color:var(--emerald);padding:3px 7px;font-size:11px;">↩️ 恢復</button>
                 </div>`).join("")}
             </div>
@@ -6864,7 +7174,7 @@
           CV.toast(`${curYm} 沒有未繳清的帳單可重算日期`);
           return;
         }
-        if (!confirm(`確定依卡片清單的結帳／繳款假日規則，重新計算 ${curYm} 尚未繳清帳單的結帳日與繳款截止日？\n（已繳清的帳單不受影響）`)) return;
+        if (!confirm(`確定依銀行帳單清單的結帳／繳款假日規則，重新計算 ${curYm} 尚未繳清帳單的結帳日與繳款截止日？\n（已繳清的帳單不受影響）`)) return;
         const tplByKey = new Map(activeTpls.map(t => [billCardKey(t.bank, t.card_name), t]));
         const dirty = [];
         curMonthBills.forEach(b => {
@@ -6899,6 +7209,7 @@
       document.querySelectorAll("[data-bt-del]").forEach(btn => btn.addEventListener("click", async () => {
         const tpl = activeTpls.find(t => t.id === btn.dataset.btDel);
         if (!tpl) return;
+        const tplTitle = formatBillDisplayTitle(tpl, dupTplSet);
         const tKey = billCardKey(tpl.bank, tpl.card_name);
         const removableFutureBills = W.bills.filter(b =>
           b.ym >= curYm &&
@@ -6909,8 +7220,8 @@
         );
         const extraHint = removableFutureBills.length
           ? `\n\n偵測到 ${curYm} 起共有 ${removableFutureBills.length} 筆尚未入帳（$0）的空帳單（${Array.from(new Set(removableFutureBills.map(x => x.ym))).sort().join("、")}），將一併移除（歷史或已有金額的帳單會完整保留）。`
-          : "\n\n（歷史帳單會完整保留，之後產生的月份將不再列出此卡）";
-        if (!confirm(`確定從帳單卡片清單移除「${tpl.bank} ${tpl.card_name}」？${extraHint}`)) return;
+          : "\n\n（歷史帳單會完整保留，之後產生的月份將不再列出此項）";
+        if (!confirm(`確定從銀行帳單清單移除「${tplTitle}」？${extraHint}`)) return;
 
         btn.disabled = true;
         try {
@@ -6932,7 +7243,7 @@
           }
           CV.renderAll();
           renderManager();
-          CV.toast(`已移除「${tpl.bank} ${tpl.card_name}」${removableFutureBills.length ? `並清理 ${removableFutureBills.length} 筆未來空帳單` : ""} ✓`);
+          CV.toast(`已移除「${tplTitle}」${removableFutureBills.length ? `並清理 ${removableFutureBills.length} 筆未來空帳單` : ""} ✓`);
         } catch (err) {
           console.error("Remove bill template failed:", err);
           CV.toast(`⚠️ 移除失敗：${err && err.message ? err.message : err}`);
@@ -6947,7 +7258,7 @@
         await upsertRow("fin_transactions", "transactions", nextRow);
         CV.renderAll();
         renderManager();
-        CV.toast(`已恢復「${tpl.bank} ${tpl.card_name}」至帳單卡片清單 ✓`);
+        CV.toast(`已恢復「${formatBillDisplayTitle(tpl)}」至銀行帳單清單 ✓`);
       }));
     }
 
@@ -11346,11 +11657,14 @@
   function openAddBillModal() {
     const ym = CV.getUi().ym;
     const prevYm = addMonthsToYm(ym, -1);
-    document.getElementById("waTitle").textContent = `➕ 新增 ${ym} 帳單`;
+    document.getElementById("waTitle").textContent = `➕ 新增 ${ym} 銀行帳單`;
     document.getElementById("waBody").innerHTML = `
       <div class="form-2">
-        <div><label class="lbl">銀行 *</label><input id="nbillBank" class="inp" type="text" placeholder="例：台新" /></div>
-        <div><label class="lbl">卡片／項目 *</label><input id="nbillCard" class="inp" type="text" placeholder="例：主力信用卡" /></div>
+        <div><label class="lbl">銀行 *</label><input id="nbillBank" class="inp" type="text" placeholder="例：華南" /></div>
+        <div><label class="lbl">帳單類別 *</label><input id="nbillCard" class="inp" type="text" value="信用卡帳單" placeholder="例：信用卡帳單、信貸、房貸" /></div>
+      </div>
+      <div style="display:flex;gap:5px;flex-wrap:wrap;margin:-2px 0 8px;">
+        ${["信用卡帳單", "房貸", "信貸", "保費"].map(cat => `<button type="button" class="mini-btn" data-nbill-cat="${cat}" style="padding:2px 8px;font-size:11px;">${cat}</button>`).join("")}
       </div>
       <div class="form-2" style="align-items:center;">
         <div><label class="lbl">應繳金額 NT$</label><input id="nbillAmt" class="inp" type="number" value="0" /></div>
@@ -11365,7 +11679,7 @@
       <div style="background:var(--surface-soft);border:1px solid var(--border);border-radius:10px;padding:8px 10px;margin-bottom:10px;">
         <label style="display:flex;align-items:center;gap:6px;font-size:12px;font-weight:700;cursor:pointer;">
           <input id="nbillAddToTpl" type="checkbox" />
-          <span>同步加入常駐帳單卡片清單（未來月份自動套用）</span>
+          <span>同步加入常駐銀行帳單清單（未來月份自動套用）</span>
         </label>
         <div id="nbillTplRulesWrap" style="display:none;margin-top:8px;padding-top:8px;border-top:1px dashed var(--border);">
           <div class="form-2">
@@ -11389,6 +11703,10 @@
         </div>
       </div>
       <button id="nbillSaveBtn" type="button" class="primary-btn">加入本月帳單</button>`;
+    document.querySelectorAll("[data-nbill-cat]").forEach(btn => btn.addEventListener("click", () => {
+      const inp = document.getElementById("nbillCard");
+      if (inp) inp.value = btn.dataset.nbillCat;
+    }));
     const addToTplChk = document.getElementById("nbillAddToTpl");
     const tplRulesWrap = document.getElementById("nbillTplRulesWrap");
     addToTplChk.addEventListener("change", () => {
@@ -11397,7 +11715,7 @@
     document.getElementById("nbillSaveBtn").addEventListener("click", async () => {
       const bank = document.getElementById("nbillBank").value.trim();
       const card = document.getElementById("nbillCard").value.trim();
-      if (!bank || !card) { CV.toast("請填寫銀行與卡片名稱"); return; }
+      if (!bank || !card) { CV.toast("請填寫銀行與帳單類別"); return; }
       const amt = parseFloat(document.getElementById("nbillAmt").value) || 0;
       const autopay = document.getElementById("nbillAutopay").checked;
       const stmtDt = document.getElementById("nbillStmt").value || "";
@@ -11430,7 +11748,7 @@
         await upsertRow("fin_transactions", "transactions", buildBillTplTxRow(tpl, dupTx));
         const nextYm = addMonthsToYm(ym, 1);
         const sRes = await syncTemplateToMonths(tpl, "", nextYm, { addMissing: true, updateUnpaid: false });
-        tplMsg = sRes.added ? `，並加入常駐清單及 ${sRes.added} 個未來月份` : "，並已加入常駐卡片清單";
+        tplMsg = sRes.added ? `，並加入常駐清單及 ${sRes.added} 個未來月份` : "，並已加入常駐銀行帳單清單";
       }
       wAddModal.classList.remove("open"); CV.renderAll(); CV.toast(`已新增帳單${tplMsg} ✓`);
     });
