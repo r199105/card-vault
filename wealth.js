@@ -85,6 +85,7 @@
   ];
   const ACCT_GROUPS = [
     { id: "cash", icon: "💵", title: "台幣活存", types: ["cash"], isDebt: false },
+    { id: "broker", icon: "🏛️", title: "券商帳戶", types: [], isDebt: false, isBrokerGroup: true },
     { id: "twd_cd", icon: "🏦", title: "台幣定存（未到期）", types: ["twd_cd"], isDebt: false, txLink: "twd_cd" },
     { id: "fx_cd", icon: "💱", title: "外幣定存（未到期）", types: ["fx_cd"], isDebt: false, txLink: "fx_cd" },
     { id: "insurance", icon: "🛡️", title: "儲蓄險（台幣＆外幣）", types: ["insurance"], isDebt: false, txLink: "insurance" },
@@ -160,7 +161,7 @@
   let acctHideZeroCash = true;
   let acctSearchQ = "";
   let acctGroupOpen = {
-    cash: false, twd_cd: false, fx_cd: false, insurance: false,
+    cash: false, broker: false, twd_cd: false, fx_cd: false, insurance: false,
     property: false, debt: false
   };
   const FOLD_KEY = "wealth_fold_pref_v1";
@@ -214,7 +215,11 @@
 
   // ---- Helpers: Date, Symbol Normalization, XIRR ----
   function normSym(s) {
-    return String(s || "").replace(/^[A-Z]+:/i, "").toUpperCase().trim();
+    return String(s || "")
+      .replace(/^[A-Z]+:/i, "")
+      .replace(/\s*[\(（][^)）]*[\)）]\s*$/, "")
+      .toUpperCase()
+      .trim();
   }
   function nextYmOf(ym) {
     const [y, m] = String(ym || CV.localYm()).split("-").map(Number);
@@ -255,6 +260,10 @@
   function isBrokerCashPos(p) {
     if (!p) return false;
     return Boolean((p.meta && p.meta.is_broker_cash) || normSym(p.symbol) === "USD-CASH");
+  }
+  function isFuturesMarginAcct(a) {
+    if (!a) return false;
+    return Boolean((a.meta && a.meta.is_futures_margin) || (a.acct_type === "other_asset" && /期貨.*保證金|保證金/i.test(a.name || "")));
   }
   function isThirdPartyTx(tx) {
     if (!tx) return false;
@@ -1611,7 +1620,7 @@
 
   function isTxOpen(tx) {
     if (["dividend", "ipo", "cashflow", "income", "expense", "transfer", "bk_recurring", "rsu_grant", "fire_plan", "etf_target", "policy_cov", "bill_tpl", "bk_payroll", "mom_cf"].includes(tx.tx_type)) return false;
-    return !tx.sell_date;
+    return !String(tx.sell_date || "").trim();
   }
 
   function getTxSettleDate(tx) {
@@ -2229,7 +2238,7 @@
     let fixedAssets = 0, pensionTwd = 0, futuresMargin = 0;
     let fixedDebt = 0, loanDebt = 0, otherDebt = 0;
     W.accounts.forEach(a => {
-      if (staleCdIds.has(a.id)) return; // Auto-exclude CDs already closed in 交易配息!
+      if (staleCdIds.has(a.id)) return; // Auto-exclude CDs already closed in 交易明細!
       if (DEBT_TYPES.has(a.acct_type)) {
         const effBal = (a.acct_type === "mortgage" || a.acct_type === "loan")
           ? getEffectiveLoanInfo(a, ym, nextYm).effectiveBal
@@ -2242,7 +2251,7 @@
         const twd = getAccountAssetBalance(a) * fxRate(a.currency);
         if (a.acct_type === "property") fixedAssets += twd;
         else if (a.acct_type === "pension") pensionTwd += twd;
-        else if (a.meta && a.meta.is_futures_margin) futuresMargin += twd;
+        else if (isFuturesMarginAcct(a)) futuresMargin += twd;
         else if (a.acct_type === "twd_cd") twdCdTwd += twd;
         else if (a.acct_type === "fx_cd") fxCdTwd += twd;
         else if (a.acct_type === "insurance") insTwd += twd;
@@ -2853,72 +2862,126 @@
     return { action: "none", pos: null, needQuote: false };
   }
 
+  function getEffectiveTxShares(tx) {
+    if (!tx) return 0;
+    const sh = Number(tx.shares || 0);
+    if (sh > 0) return sh;
+    const amt = Number(tx.amount || 0);
+    const pr = Number(tx.price || 0);
+    if (amt > 0 && pr > 0) return Number((amt / pr).toFixed(6));
+    return 0;
+  }
+
   let reconcilingMissingPos = false;
-  async function reconcileMissingPositionsFromOpenTxs(autoFetchQuotes = true) {
+  let lastAutoReconcileTxCount = -1;
+  async function reconcileMissingPositionsFromOpenTxs(autoFetchQuotes = true, opts = {}) {
     if (reconcilingMissingPos) return [];
     reconcilingMissingPos = true;
+    const manual = Boolean(opts && opts.manual);
     try {
       const openEquityTxs = (W.transactions || []).filter(tx =>
         isTxOpen(tx) &&
         AUTO_RECONCILE_TX_TYPES.has(tx.tx_type) &&
-        Number(tx.shares || 0) > 0 &&
+        getEffectiveTxShares(tx) > 0 &&
         normSym(tx.symbol)
       );
-      if (!openEquityTxs.length) return [];
+      lastAutoReconcileTxCount = (W.transactions || []).length;
+      if (!openEquityTxs.length) {
+        if (manual) CV.toast("所有未平倉交易均已同步至「投資部位」✓");
+        return [];
+      }
 
       const missingGroups = new Map();
       openEquityTxs.forEach(tx => {
-        if (findPositionForTx(tx)) return;
+        const existing = findPositionForTx(tx);
+        // Skip only if an active (>0 shares) position already exists!
+        // If existing position has 0 shares (e.g. legacy empty row / watchlist), allow recovering recent (2026+) or manual open lots!
+        if (existing && Number(existing.shares || 0) > 0) return;
         const spec = inferPositionSpecFromTx(tx);
         const gk = `${spec.is3p ? "3p" : "me"}|${spec.market === "FUTURES" ? "FUT" : "EQ"}|${spec.symbol}`;
-        if (!missingGroups.has(gk)) missingGroups.set(gk, { spec, lots: [] });
+        if (!missingGroups.has(gk)) missingGroups.set(gk, { spec, existing: existing || null, lots: [] });
         missingGroups.get(gk).lots.push(tx);
       });
-      if (!missingGroups.size) return [];
+      if (!missingGroups.size) {
+        if (manual) CV.toast("所有未平倉交易均已存在於「投資部位」✓");
+        return [];
+      }
 
-      const createdList = [];
+      // Process newest trades first (e.g. recent AVGO buys) and isolate each upsert so one error never blocks others
+      const orderedGroups = Array.from(missingGroups.values()).map(g => {
+        g.lots.sort((a, b) => String(b.tx_date || "").localeCompare(String(a.tx_date || "")));
+        g.latestDate = String((g.lots[0] && g.lots[0].tx_date) || "");
+        return g;
+      }).sort((a, b) => b.latestDate.localeCompare(a.latestDate));
+
+      const syncedList = [];
       let nextOrder = W.positions.length + 1;
-      for (const { spec, lots } of missingGroups.values()) {
-        lots.sort((a, b) => String(b.tx_date || "").localeCompare(String(a.tx_date || "")));
-        const totalSh = Number(lots.reduce((s, l) => s + (Number(l.shares) || 0), 0).toFixed(6));
+      for (const { spec, existing, lots, latestDate } of orderedGroups) {
+        // For pre-existing 0-share legacy rows, only auto-reactivate if there is a 2026+ open lot or user clicked manual sync
+        if (existing && !manual && latestDate < "2026-01-01") continue;
+        const totalSh = Number(lots.reduce((s, l) => s + getEffectiveTxShares(l), 0).toFixed(6));
         if (totalSh <= 0) continue;
-        const totalCost = lots.reduce((s, l) => s + (Number(l.amount) || (Number(l.shares || 0) * Number(l.price || 0))), 0);
+        const totalCost = lots.reduce((s, l) => {
+          const effSh = getEffectiveTxShares(l);
+          return s + (Number(l.amount) || (effSh * Number(l.price || 0)));
+        }, 0);
         const latest = lots[0];
         const avgCost = totalCost > 0 ? Number((totalCost / totalSh).toFixed(4)) : (Number(latest.price) || 0);
         const initPx = Number(latest.price) > 0 ? Number(latest.price) : avgCost;
-        const bestName = (lots.find(l => l.name && normSym(l.name) !== spec.symbol) || latest).name || spec.symbol;
-        const bestBroker = (lots.find(l => l.broker) || latest).broker || "";
-        const pos = {
-          id: CV.uuid(),
-          market: spec.market,
-          broker: bestBroker,
-          symbol: spec.symbol,
-          quote_symbol: spec.quote_symbol,
-          name: bestName,
-          currency: spec.currency,
-          shares: totalSh,
-          avg_cost: avgCost,
-          last_price: initPx,
-          multiplier: spec.multiplier,
-          manual_price: false,
-          meta: Object.assign({ auto_created_from_tx: true }, spec.is3p ? { exclude_from_net_worth: true } : {}),
-          sort_order: nextOrder++
-        };
-        await upsertRow("fin_positions", "positions", pos);
-        createdList.push(pos);
-      }
-
-      if (createdList.length) {
-        CV.renderAll();
-        const names = createdList.map(p => p.symbol).join("、");
-        CV.toast(`🔄 已自動將交易明細中尚未入帳的持股同步至「持股期貨」：${names}`);
-        if (autoFetchQuotes) {
-          fetchLiveQuotesForPositions(createdList, { silent: false });
+        const parenM = String(latest.symbol || "").match(/[\(（]([^)）]+)[\)）]/);
+        const bestName = (lots.find(l => l.name && normSym(l.name) !== spec.symbol) || latest).name
+          || (parenM ? parenM[1].trim() : "")
+          || spec.symbol;
+        const bestBroker = (lots.find(l => l.broker) || latest).broker || (existing && existing.broker) || "";
+        const pos = existing
+          ? Object.assign({}, existing, {
+              shares: totalSh,
+              avg_cost: avgCost || Number(existing.avg_cost || 0),
+              last_price: Number(existing.last_price) > 0 ? Number(existing.last_price) : initPx,
+              quote_symbol: existing.quote_symbol || spec.quote_symbol,
+              name: existing.name || bestName,
+              broker: existing.broker || bestBroker
+            })
+          : {
+              id: CV.uuid(),
+              market: spec.market,
+              broker: bestBroker,
+              symbol: spec.symbol,
+              quote_symbol: spec.quote_symbol,
+              name: bestName,
+              currency: spec.currency,
+              shares: totalSh,
+              avg_cost: avgCost,
+              last_price: initPx,
+              multiplier: spec.multiplier,
+              manual_price: false,
+              meta: Object.assign({ auto_created_from_tx: true }, spec.is3p ? { exclude_from_net_worth: true } : {}),
+              sort_order: nextOrder++
+            };
+        try {
+          await upsertRow("fin_positions", "positions", pos);
+          syncedList.push(pos);
+        } catch (itemErr) {
+          console.warn("reconcile pos cloud upsert warning:", spec.symbol, itemErr);
+          // Even if cloud upsert errored transiently, keep locally pushed row visible & report
+          if (W.positions.some(x => x.id === pos.id)) syncedList.push(pos);
         }
       }
-      return createdList;
+
+      if (syncedList.length) {
+        CV.renderAll();
+        const names = syncedList.map(p => `${p.symbol}(${p.shares}股)`).join("、");
+        CV.toast(`🔄 已自動將交易明細同步至「投資部位」：${names}`);
+        if (autoFetchQuotes) {
+          fetchLiveQuotesForPositions(syncedList, { silent: false });
+        }
+      } else if (manual) {
+        CV.toast("所有未平倉交易均已同步至「投資部位」✓");
+      }
+      return syncedList;
     } catch (e) {
       console.warn("reconcileMissingPositionsFromOpenTxs:", e);
+      if (manual) CV.toast("同步交易持股失敗：" + (e && e.message ? e.message : e));
       return [];
     } finally {
       reconcilingMissingPos = false;
@@ -3470,15 +3533,18 @@
 
     let bodyHtml = "";
     if (assetsSub === "positions") {
+      // Auto-reconcile any newly added open equity/ETF/RSU/futures trades (e.g. AVGO) if transaction count changed
+      if ((W.transactions || []).length > 0 && (W.transactions || []).length !== lastAutoReconcileTxCount && !reconcilingMissingPos) {
+        setTimeout(() => reconcileMissingPositionsFromOpenTxs(true).catch(() => {}), 0);
+      }
       // Investment & Pension Breakdown Card (債券 / 福儲 / 台股 / 期貨 / 美股 / 3家ETF — 同試算表綜覽!)
       const pensionAcct = W.accounts.find(a => a.acct_type === "pension");
-      const marginAcct = W.accounts.find(a => a.meta && a.meta.is_futures_margin);
       const invBuckets = [
         { icon: "🇺🇸", label: "債券(嘉信)",     twd: t.usBondTwd,                    sub: `USD ${CV.fmt(t.usBondUsd)}（含即時內含息）`, filter: "BOND" },
         { icon: "🏢", label: "Google福儲帳戶", twd: t.pensionTwd,                   sub: "公司福儲提撥帳戶", acctEditId: pensionAcct ? pensionAcct.id : "" },
         { icon: "🇹🇼", label: "股票(TPE)",      twd: t.twStockTwd,                   sub: "台股現股市值", filter: "TW" },
-        { icon: "📉", label: "期貨(TPE)",      twd: t.futuresMargin + t.futFloatTwd, sub: `保證金 NT$${CV.fmt(t.futuresMargin)} ${t.futFloatTwd >= 0 ? "+" : "−"} 浮動 NT$${CV.fmt(Math.abs(t.futFloatTwd))}`, filter: "FUTURES", acctEditId: marginAcct ? marginAcct.id : "" },
-        { icon: "🇺🇸", label: "股票(嘉信)",     twd: t.usSchwabStockTwd,             sub: t.momOwedUsd !== 0 ? `美股個股（含代墊 ${t.momOwedUsd >= 0 ? "+" : ""}USD ${CV.fmt(t.momOwedUsd)}）` : "美股個股（嘉信）", filter: "US" },
+        { icon: "📉", label: "期貨(TPE)",      twd: t.futuresMargin + t.futFloatTwd, sub: `保證金 NT$${CV.fmt(t.futuresMargin)} ${t.futFloatTwd >= 0 ? "+" : "−"} 浮動 NT$${CV.fmt(Math.abs(t.futFloatTwd))}`, filter: "FUTURES" },
+        { icon: "🇺🇸", label: "股票(嘉信)",     twd: t.usSchwabStockTwd,             sub: t.momOwedUsd !== 0 ? `美股個股（含現金與代墊 ${t.momOwedUsd >= 0 ? "+" : ""}USD ${CV.fmt(t.momOwedUsd)}）` : "美股個股（嘉信）", filter: "US" },
         { icon: "📈", label: "ETF(嘉信)",      twd: t.usSchwabEtfTwd,               sub: "美股 ETF（嘉信）", filter: "US" },
         { icon: "🌍", label: "ETF(盈透)",      twd: t.ibkrEtfTwd,                   sub: "愛爾蘭 ETF（IBKR）", filter: "UK_ETF" },
         { icon: "🏛️", label: "ETF(HSBC)",      twd: t.hsbcEtfTwd,                   sub: "美股 ETF（匯豐）", filter: "US" }
@@ -3579,32 +3645,17 @@
 
       const posQ = posSearchQ.trim().toLowerCase();
       const list = W.positions.filter(p => {
+        if (isBrokerCashPos(p)) return false; // Broker cash accounts are unified in 現金負債 → 券商帳戶
         if (posMarketFilter !== "all" && p.market !== posMarketFilter) return false;
-        if (posHideZero && Number(p.shares) === 0 && !isBrokerCashPos(p)) return false;
+        if (posHideZero && Number(p.shares) === 0) return false;
         if (posHideThirdParty && isThirdPartyPos(p)) return false;
         if (posQ && !`${p.symbol || ""} ${p.name || ""} ${p.broker || ""}`.toLowerCase().includes(posQ)) return false;
         return true;
       });
-      const thirdPartyCnt = W.positions.filter(p => isThirdPartyPos(p) && Number(p.shares) !== 0).length;
-      const showMomAdvRow = (posMarketFilter === "all" || posMarketFilter === "US") && (!posQ || "媽媽嘉信代墊款應收schwab".includes(posQ));
-      const listTwdSum = list.reduce((s, p) => s + (isThirdPartyPos(p) ? 0 : posValueTwd(p)), 0) + (showMomAdvRow ? t.momOwedTwd : 0);
-      const momAdvRowHtml = showMomAdvRow ? `
-        <div style="border-bottom:1px solid var(--border);padding:4px 0;background:color-mix(in srgb,var(--emerald) 5%,transparent);border-radius:8px;margin:2px 0;padding-left:6px;padding-right:4px;">
-          <div class="pos-row" style="border-bottom:none;">
-            <div style="min-width:0;flex:1;">
-              <div style="font-weight:800;font-size:13.5px;display:flex;align-items:center;gap:5px;flex-wrap:wrap;">
-                <span>🤝 ${t.momOwedUsd >= 0 ? "媽媽嘉信代墊款（應收）" : "媽媽嘉信預收款（應付）"}</span>
-                <span class="badge ${t.momOwedUsd >= 0 ? "badge-emerald" : "badge-rose"}" style="font-size:10px;padding:1px 6px;">併入美股資產</span>
-              </div>
-              <div class="small-muted">媽媽嘉信對帳・${t.momCfCount} 筆現金流（淨流 ${t.momCfNetFlowUsd >= 0 ? "+" : ""}USD ${CV.fmt(t.momCfNetFlowUsd)}）</div>
-            </div>
-            <div style="text-align:right;flex-shrink:0;">
-              <div style="font-weight:800;font-size:13.5px;color:${t.momOwedTwd < 0 ? "var(--rose)" : "var(--ink)"};">NT$ ${CV.fmt(t.momOwedTwd)}</div>
-              <div class="small-muted">USD ${CV.fmt(t.momOwedUsd)}</div>
-            </div>
-            <button type="button" class="del-btn" data-open-mom-cf title="編輯媽媽嘉信現金流">✏️</button>
-          </div>
-        </div>` : "";
+      const thirdPartyCnt = W.positions.filter(p => !isBrokerCashPos(p) && isThirdPartyPos(p) && Number(p.shares) !== 0).length;
+      const hasFuturesInList = list.some(p => p.market === "FUTURES");
+      const firstFuturesId = (list.find(p => p.market === "FUTURES") || {}).id || "";
+      const listTwdSum = list.reduce((s, p) => s + (isThirdPartyPos(p) ? 0 : posValueTwd(p)), 0) + (hasFuturesInList ? t.futuresMargin : 0);
 
       const quoteTimeShort = W.quotes_updated_at ? String(W.quotes_updated_at).slice(0, 5) : "";
       bodyHtml = `
@@ -3639,9 +3690,11 @@
                 </label>
                 ${thirdPartyCnt > 0 ? `<label style="font-size:12px;color:var(--muted);display:inline-flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" id="posHide3pChk" ${posHideThirdParty ? "checked" : ""} /> 隱藏代買 (${thirdPartyCnt})</label>` : ""}
               </div>
-              <button type="button" class="mini-btn" id="openAddPosBtn">➕ 新增持股</button>
+              <div style="display:flex;gap:5px;align-items:center;">
+                <button type="button" class="mini-btn" id="syncMissingPosBtn" style="color:var(--primary);" title="從交易明細補建未平倉持股並抓市價">🔄 同步交易</button>
+                <button type="button" class="mini-btn" id="openAddPosBtn">➕ 新增持股</button>
+              </div>
             </div>
-          ${momAdvRowHtml}
           ${list.length ? list.map(p => {
             const nat = posValueNative(p);
             const twd = posValueTwd(p);
@@ -3811,6 +3864,17 @@
                 </div>`;
             }
 
+            const isFutRow = p.market === "FUTURES";
+            const futIncludeMargin = isFutRow && p.id === firstFuturesId;
+            const dispTwd = futIncludeMargin ? (t.futuresMargin + twd) : twd;
+            const dispSubHtml = is3p
+              ? "僅供代管對帳"
+              : (p.currency !== "TWD"
+                ? `${p.currency} ${CV.fmt(nat)}`
+                : (futIncludeMargin
+                  ? `保證金 ${CV.fmt(t.futuresMargin)} ${twd >= 0 ? "+" : "−"} 損益 ${CV.fmt(Math.abs(twd))}`
+                  : (isFutRow ? `浮動損益 ${twd >= 0 ? "+" : ""}${CV.fmt(twd)}` : "")));
+
             return `
               <div style="border-bottom:1px solid var(--border);padding:2px 0;${is3p ? "opacity:0.78;border-left:3px solid var(--gold);padding-left:7px;" : ""}">
                 <div class="pos-row" style="border-bottom:none;">
@@ -3836,14 +3900,14 @@
                       </div>`}
                   </div>
                   <div style="text-align:right;flex-shrink:0;">
-                    <div style="font-weight:800;font-size:13.5px;color:${twd < 0 ? "var(--rose)" : (is3p ? "var(--muted)" : "var(--ink)")};">NT$ ${CV.fmt(twd)}</div>
-                    <div class="small-muted">${is3p ? "僅供代管對帳" : (p.currency !== "TWD" ? `${p.currency} ${CV.fmt(nat)}` : (p.market === "FUTURES" ? "浮動損益" : ""))}</div>
+                    <div style="font-weight:800;font-size:13.5px;color:${dispTwd < 0 ? "var(--rose)" : (is3p ? "var(--muted)" : "var(--ink)")};">NT$ ${CV.fmt(dispTwd)}</div>
+                    <div class="small-muted">${dispSubHtml}</div>
                   </div>
                   <button type="button" class="del-btn" data-ep-edit="${p.id}">✏️</button>
                 </div>
                 ${drawerHtml}
               </div>`;
-          }).join("") : `<div class="small-muted" style="text-align:center;padding:16px;">尚無持股資料。請至底部「⚙️ 設定」匯入歷史總表！</div>`}
+          }).join("") : `<div class="small-muted" style="text-align:center;padding:16px;">${(posSearchQ || posMarketFilter !== "all") ? `找不到符合「${CV.esc(posSearchQ || MARKET_LABELS[posMarketFilter] || "")}」的部位（可取消「僅顯示庫存」或點上方「🔄 同步交易」）。` : "尚無持股資料。請至底部「⚙️ 設定」匯入歷史總表！"}</div>`}
           </div>` : ""}
         </div>
         ${(() => {
@@ -4141,29 +4205,122 @@
         }
 
         const isCdRow = a.acct_type === "twd_cd" || a.acct_type === "fx_cd";
+        const isFutMarginRow = isFuturesMarginAcct(a);
         return `
           <div style="border-bottom:1px solid var(--border);padding:7px 0;">
             <div class="pos-row" style="border-bottom:none;padding:0;">
               <div style="min-width:0;flex:1;">
                 <div style="font-weight:700;font-size:13.5px;display:flex;align-items:center;gap:4px;flex-wrap:wrap;">
-                  <span>${CV.esc(a.name)}</span>
+                  <span>${isFutMarginRow ? "📉 " : ""}${CV.esc(a.name)}</span>
+                  ${isFutMarginRow ? `<span class="badge badge-primary" style="font-size:9.5px;padding:1px 5px;">併入期貨權益</span>` : ""}
                   ${isCdRow && Number(m.roll_count) > 0 ? `<span class="badge badge-primary" style="font-size:9.5px;padding:1px 5px;">🔄 轉期#${m.roll_count}</span>` : ""}
                 </div>
-                <div class="small-muted">${subLine}</div>
+                <div class="small-muted">${subLine}${isFutMarginRow ? `${subLine ? "・" : ""}投資部位期貨自動加計浮動損益` : ""}</div>
               </div>
               <div style="font-weight:800;font-size:13.5px;color:${DEBT_TYPES.has(a.acct_type) ? "var(--rose)" : "var(--ink)"};flex-shrink:0;">NT$ ${CV.fmt(twd)}</div>
               ${isCdRow ? `<button type="button" class="mini-btn" data-cd-roll-acct="${a.id}" style="padding:3px 7px;font-size:11px;color:var(--primary);" title="定存一鍵轉期：結算本期損益並開立新一期">🔄轉期</button>` : ""}
-              ${isCdRow ? `<button type="button" class="mini-btn" data-cd-settle="${a.id}" style="padding:3px 7px;font-size:11px;color:var(--emerald);" title="標記到期並同步平倉交易配息">✅結清</button>` : ""}
+              ${isCdRow ? `<button type="button" class="mini-btn" data-cd-settle="${a.id}" style="padding:3px 7px;font-size:11px;color:var(--emerald);" title="標記到期並同步平倉交易明細">✅結清</button>` : ""}
               <button type="button" class="del-btn" data-ea-edit="${a.id}">✏️</button>
             </div>
             ${extraHtml}
           </div>`;
       };
 
+      const renderBrokerCashRow = p => {
+        const nat = posValueNative(p);
+        const twd = posValueTwd(p);
+        if (editingPosId === p.id) {
+          return `
+            <div class="inline-edit" style="margin:6px 0;">
+              <div style="font-weight:800;font-size:13px;margin-bottom:6px;">💵 編輯券商交割現金：${CV.esc(p.name)}</div>
+              <div class="form-2">
+                <div><label class="lbl">美元現金餘額 (${CV.esc(p.currency)})</label><input id="epShares" class="inp" type="number" step="0.01" value="${p.shares}" /></div>
+                <div><label class="lbl">券商歸屬</label><input id="epQsym" class="inp" type="text" value="${CV.esc(p.broker || "嘉信(個股)")}" /></div>
+              </div>
+              <input id="epPrice" type="hidden" value="1" />
+              <input id="epCost" type="hidden" value="1" />
+              <input id="epManual" type="checkbox" checked style="display:none;" />
+              <div class="small-muted" style="font-size:11px;margin-bottom:7px;">自動併入「美股總資產 (USD)」與總淨資產，賣股／領配息留在券商的現金直接更新此餘額即可。</div>
+              <div class="row-btns">
+                <button type="button" class="primary-btn" style="flex:1;" data-ep-save="${p.id}">💾 儲存餘額</button>
+                <button type="button" class="ghost-btn" data-ep-cancel>取消</button>
+              </div>
+            </div>`;
+        }
+        return `
+          <div style="border-bottom:1px solid var(--border);padding:7px 0;">
+            <div class="pos-row" style="border-bottom:none;padding:0;">
+              <div style="min-width:0;flex:1;">
+                <div style="font-weight:700;font-size:13.5px;display:flex;align-items:center;gap:5px;flex-wrap:wrap;">
+                  <span>💵 ${CV.esc(p.name)}</span>
+                  <span class="badge badge-emerald" style="font-size:9.5px;padding:1px 5px;">券商交割現金</span>
+                </div>
+                <div class="small-muted">${CV.esc(p.broker || "嘉信(個股)")}・${p.currency} ${CV.fmt(Number(p.shares || 0))}（併入美股資產）</div>
+              </div>
+              <div style="text-align:right;flex-shrink:0;">
+                <div style="font-weight:800;font-size:13.5px;color:${twd < 0 ? "var(--rose)" : "var(--ink)"};">NT$ ${CV.fmt(twd)}</div>
+                <div class="small-muted">${p.currency} ${CV.fmt(nat)}</div>
+              </div>
+              <button type="button" class="del-btn" data-ep-edit="${p.id}" title="修改美元現金餘額">✏️</button>
+            </div>
+          </div>`;
+      };
+
       const staleCdIds = findStaleCdAccountIds();
       const acctQ = acctSearchQ.trim().toLowerCase();
       const groupsHtml = ACCT_GROUPS.map(g => {
-        const allItems = W.accounts.filter(a => g.types.includes(a.acct_type) && !staleCdIds.has(a.id));
+        if (g.isBrokerGroup) {
+          const allBrokerCash = W.positions.filter(p => isBrokerCashPos(p));
+          const allMarginAccts = W.accounts.filter(a => isFuturesMarginAcct(a) && !staleCdIds.has(a.id));
+          const brokerCashItems = allBrokerCash.filter(p => !acctQ || `${p.name || ""} ${p.broker || ""} ${p.currency || ""} 券商帳戶 美股現金 美元現金`.toLowerCase().includes(acctQ));
+          const marginItems = allMarginAccts.filter(a => !acctQ || `${a.name || ""} ${a.institution || ""} ${a.currency || ""} 券商帳戶 期貨保證金`.toLowerCase().includes(acctQ));
+          const showMomItem = !acctQ || `媽媽嘉信代墊款應收預收schwab 券商帳戶 usd`.includes(acctQ);
+          const totalCount = allBrokerCash.length + allMarginAccts.length + 1;
+          const matchedCount = brokerCashItems.length + marginItems.length + (showMomItem ? 1 : 0);
+          if (acctQ && !matchedCount) return "";
+          const grpSum = allBrokerCash.reduce((s, p) => s + posValueTwd(p), 0) + t.momOwedTwd + allMarginAccts.reduce((s, a) => s + getAccountAssetBalance(a) * fxRate(a.currency), 0);
+          const isOpen = acctQ ? true : !!acctGroupOpen[g.id];
+          const momRowHtml = showMomItem ? `
+            <div style="border-bottom:1px solid var(--border);padding:7px 0;">
+              <div class="pos-row" style="border-bottom:none;padding:0;">
+                <div style="min-width:0;flex:1;">
+                  <div style="font-weight:700;font-size:13.5px;display:flex;align-items:center;gap:5px;flex-wrap:wrap;">
+                    <span>🤝 ${t.momOwedUsd >= 0 ? "媽媽嘉信代墊款（應收）" : "媽媽嘉信預收款（應付）"}</span>
+                    <span class="badge ${t.momOwedUsd >= 0 ? "badge-emerald" : "badge-rose"}" style="font-size:9.5px;padding:1px 5px;">併入美股資產</span>
+                  </div>
+                  <div class="small-muted">媽媽嘉信對帳・${t.momCfCount} 筆現金流（淨流 ${t.momCfNetFlowUsd >= 0 ? "+" : ""}USD ${CV.fmt(t.momCfNetFlowUsd)}）</div>
+                </div>
+                <div style="text-align:right;flex-shrink:0;">
+                  <div style="font-weight:800;font-size:13.5px;color:${t.momOwedTwd < 0 ? "var(--rose)" : "var(--ink)"};">NT$ ${CV.fmt(t.momOwedTwd)}</div>
+                  <div class="small-muted">USD ${CV.fmt(t.momOwedUsd)}</div>
+                </div>
+                <button type="button" class="del-btn" data-open-mom-cf title="編輯媽媽嘉信現金流">✏️</button>
+              </div>
+            </div>` : "";
+          return `
+            <div class="acct-grp">
+              <button type="button" class="acct-grp-hd" data-agrp-toggle="${g.id}">
+                <div style="display:flex;align-items:center;gap:6px;min-width:0;">
+                  <span style="font-size:15px;">${g.icon}</span>
+                  <span style="font-weight:800;font-size:13.5px;">${g.title}</span>
+                  <span class="badge badge-primary" style="font-size:10px;padding:1px 6px;">${totalCount}</span>
+                </div>
+                <div style="display:flex;align-items:center;gap:8px;flex-shrink:0;">
+                  <b style="font-size:13.5px;color:${grpSum < 0 ? "var(--rose)" : "var(--ink)"};">NT$ ${CV.fmt(grpSum)}</b>
+                  <span style="color:var(--muted);font-size:12px;">${isOpen ? "▴" : "▾"}</span>
+                </div>
+              </button>
+              ${isOpen ? `
+                <div class="acct-grp-bd">
+                  <div class="small-muted" style="font-size:11px;padding:4px 0 6px;">美股交割現金、媽媽代墊款與期貨保證金統一於此編輯（自動計入投資總市值，不重複計算）。</div>
+                  ${marginItems.map(renderAcctRow).join("")}
+                  ${momRowHtml}
+                  ${brokerCashItems.map(renderBrokerCashRow).join("")}
+                </div>` : ""}
+            </div>`;
+        }
+
+        const allItems = W.accounts.filter(a => g.types.includes(a.acct_type) && !staleCdIds.has(a.id) && !isFuturesMarginAcct(a));
         let hiddenZeroCnt = 0;
         const items = allItems.filter(a => {
           if (g.id === "cash" && acctHideZeroCash && Number(a.balance || 0) === 0 && !acctQ) { hiddenZeroCnt++; return false; }
@@ -4254,7 +4411,7 @@
           </label>
           ${staleCdIds.size > 0 ? `
             <div style="margin-top:8px;background:var(--gold-soft);border:1px solid color-mix(in srgb,var(--gold) 30%,transparent);border-radius:10px;padding:8px 10px;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
-              <span style="font-size:12px;font-weight:700;">🧹 偵測到 <b>${staleCdIds.size}</b> 筆定存已在「交易配息」平倉，已自動隱藏不計入總資產。</span>
+              <span style="font-size:12px;font-weight:700;">🧹 偵測到 <b>${staleCdIds.size}</b> 筆定存已在「交易明細」平倉，已自動隱藏不計入總資產。</span>
               <button type="button" id="purgeStaleCdBtn" class="mini-btn" style="background:var(--surface);color:var(--rose);font-weight:700;">🗑️ 從資料庫永久清理</button>
             </div>` : ""}
         </div>
@@ -4639,9 +4796,9 @@
         <div class="kpi-tile"><small>📉 總負債（含兩月帳單）</small><b style="color:var(--rose);">NT$ ${CV.fmt(t.totalDebt)}</b></div>
       </div>
       <div class="seg-tabs">
-        <button type="button" class="seg-btn ${assetsSub === "positions" ? "active" : ""}" data-asub="positions">📈 持股期貨</button>
+        <button type="button" class="seg-btn ${assetsSub === "positions" ? "active" : ""}" data-asub="positions">📈 投資部位</button>
         <button type="button" class="seg-btn ${assetsSub === "accounts" ? "active" : ""}" data-asub="accounts">🏦 現金負債</button>
-        <button type="button" class="seg-btn ${assetsSub === "tx" ? "active" : ""}" data-asub="tx">📜 交易配息</button>
+        <button type="button" class="seg-btn ${assetsSub === "tx" ? "active" : ""}" data-asub="tx">📜 交易明細</button>
       </div>
       ${bodyHtml}
     `;
@@ -4658,6 +4815,8 @@
     }));
     const hz = document.getElementById("posHideZeroChk"); if (hz) hz.addEventListener("change", () => { posHideZero = hz.checked; renderAssets(); });
     const h3p = document.getElementById("posHide3pChk"); if (h3p) h3p.addEventListener("change", () => { posHideThirdParty = h3p.checked; renderAssets(); });
+    const syncPosBtn = document.getElementById("syncMissingPosBtn");
+    if (syncPosBtn) syncPosBtn.addEventListener("click", () => reconcileMissingPositionsFromOpenTxs(true, { manual: true }));
     const addPosBtn = document.getElementById("openAddPosBtn"); if (addPosBtn) addPosBtn.addEventListener("click", openAddPosModal);
     const addAcctBtn = document.getElementById("openAddAcctBtn"); if (addAcctBtn) addAcctBtn.addEventListener("click", openAddAcctModal);
     const addTxBtn = document.getElementById("openAddTxBtn"); if (addTxBtn) addTxBtn.addEventListener("click", () => openEditTxModal(null));
@@ -4779,7 +4938,7 @@
       const m = a.meta || {};
       const matDate = m.maturity_date || CV.localToday();
       const expInt = Number(m.expected_interest) || 0;
-      if (!confirm(`確定結清「${a.name}」並移至已到期紀錄？\n（將從現金負債移除，並把交易配息標記到期日 ${matDate}、利息 ${a.currency} ${expInt}）`)) return;
+      if (!confirm(`確定結清「${a.name}」並移至已到期紀錄？\n（將從現金負債移除，並把交易明細標記到期日 ${matDate}、利息 ${a.currency} ${expInt}）`)) return;
       const matchTx = findMatchingCdTxForAccount(a);
       if (matchTx) {
         const divVal = Number(matchTx.dividend) > 0 ? Number(matchTx.dividend) : expInt;
@@ -4807,7 +4966,7 @@
       }
       await deleteRow("fin_accounts", "accounts", a.id);
       CV.renderAll();
-      CV.toast(`已結清「${a.name}」並同步平倉交易配息 ✓`);
+      CV.toast(`已結清「${a.name}」並同步平倉交易明細 ✓`);
     }));
     mount.querySelectorAll("[data-jump-txtype]").forEach(b => b.addEventListener("click", () => {
       txStatusFilter = "all"; txTypeFilter = b.dataset.jumpTxtype; txSymbolFilter = "all"; txShowLimit = 100; assetsSub = "tx"; renderAssets();
@@ -8992,7 +9151,7 @@
             <b>${c.chainRealizedPnlTwd >= 0 ? "+" : ""}NT$ ${CV.fmt(c.chainRealizedPnlTwd)}</b>
           </div>` : ""}
         <div class="small-muted" style="margin-top:5px;padding-top:5px;border-top:1px solid color-mix(in srgb,var(--primary) 20%,transparent);font-size:11px;">
-          將同步更新：①「交易配息」結算本期並開立新一期 ②「現金負債」更新為新一期定存（${CV.esc(s.newStartDate)} → ${CV.esc(s.newMatDate || "未選")}）
+          將同步更新：①「交易明細」結算本期並開立新一期 ②「現金負債」更新為新一期定存（${CV.esc(s.newStartDate)} → ${CV.esc(s.newMatDate || "未選")}）
         </div>`;
     }
 
@@ -9810,7 +9969,7 @@
       </div>
       <div id="etxSyncPosWrap" style="display:${POS_SYNC_TX_TYPES.has(o.tx_type) ? "block" : "none"};margin-bottom:8px;">
         <label style="font-size:12px;display:inline-flex;align-items:center;gap:6px;cursor:pointer;font-weight:700;color:var(--primary);">
-          <input type="checkbox" id="etxSyncPosChk" checked /> 同步建立／更新「持股期貨」股數與市價
+          <input type="checkbox" id="etxSyncPosChk" checked /> 同步建立／更新「投資部位」股數與市價
         </label>
       </div>
       <div class="row-btns">
@@ -10133,10 +10292,10 @@
       if (shouldSyncPos || (prevSnapshot && POS_SYNC_TX_TYPES.has(prevSnapshot.tx_type) && (!syncPosChk || syncPosChk.checked))) {
         const syncRes = await syncPositionFromTxChange(prevSnapshot, row);
         if (syncRes.action === "created") {
-          posSyncMsg = "，並已自動建立「持股期貨」與抓取市價";
+          posSyncMsg = "，並已自動建立「投資部位」與抓取市價";
           quoteSyncPos = syncRes.pos;
         } else if (syncRes.action === "updated") {
-          posSyncMsg = "，並已同步更新「持股期貨」股數";
+          posSyncMsg = "，並已同步更新「投資部位」股數";
           if (syncRes.needQuote) quoteSyncPos = syncRes.pos;
         }
       }
@@ -10197,7 +10356,7 @@
       const msg = isStockDivScheduleRow(o)
         ? "確定僅刪除此筆配息排程紀錄？\n（提示：若要同步扣回各筆持股明細已分攤的配息，請改點「批次扣回刪除」）"
         : (canDeductPos
-          ? `確定刪除此筆交易明細？\n（將同步扣除「持股期貨」中 ${o.symbol} ${o.shares} ${unitLbl}）`
+          ? `確定刪除此筆交易明細？\n（將同步扣除「投資部位」中 ${o.symbol} ${o.shares} ${unitLbl}）`
           : "確定刪除此筆交易明細？");
       if (!confirm(msg)) return;
       const syncPosChk = document.getElementById("etxSyncPosChk");
@@ -12334,7 +12493,7 @@
         currency: ccy, balance: bal,
         rate, meta, sort_order: W.accounts.length + 1
       });
-      wAddModal.classList.remove("open"); CV.renderAll(); CV.toast(isCd ? "已新增定存並同步至交易配息 ✓" : "已新增帳戶 ✓");
+      wAddModal.classList.remove("open"); CV.renderAll(); CV.toast(isCd ? "已新增定存並同步至交易明細 ✓" : "已新增帳戶 ✓");
     });
     wAddModal.classList.add("open");
   }
