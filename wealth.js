@@ -1442,6 +1442,8 @@
         saveW();
         // Auto-post any due recurring subscriptions / installments (idempotent via dedup_key)
         runDueRecurringRules(true).catch(() => {});
+        // Auto-create any missing holdings in fin_positions for open stock/ETF/RSU/futures trades (e.g. newly bought AVGO) & fetch live quotes
+        reconcileMissingPositionsFromOpenTxs(true).catch(() => {});
       }
     } catch (e) {
       console.warn("wealth cloudLoad:", e);
@@ -2584,6 +2586,342 @@
       CV.toast(`已更新 ${stockCnt} 檔股價${extraParts.length ? "、" + extraParts.join("、") : ""}與${fxSourceLabel()}（USD ${fxRate("USD")}${bonusStr}）✓`);
     } catch (err) {
       CV.toast("雲端報價尚未部署或失敗：" + (err.message || err));
+    }
+  }
+
+  // ---- Auto Transaction -> Position Sync & Targeted Live Quote Fetch (v63) ----
+  const POS_SYNC_TX_TYPES = new Set(["us_stock", "us_etf", "rsu", "tw_stock", "tw_futures", "bond"]);
+  const AUTO_RECONCILE_TX_TYPES = new Set(["us_stock", "us_etf", "rsu", "tw_stock", "tw_futures"]);
+  const UK_ETF_SYMS = new Set(["CSPX", "VWRA", "VWCE", "IWDA", "SWRD", "VUAA", "EIMI", "WSML", "AGGU", "ISAC", "EQQQ"]);
+
+  function inferPositionSpecFromTx(tx) {
+    const tp = String((tx && tx.tx_type) || "");
+    const rawSym = String((tx && tx.symbol) || "").trim();
+    const ns = normSym(rawSym);
+    const baseSym = ns.replace(/\.(TW|TWO|L)$/i, "");
+    const broker = String((tx && tx.broker) || "").trim();
+    const isUkEtf = (tp === "us_etf" || tp === "us_stock") &&
+      (UK_ETF_SYMS.has(baseSym) || /\.L$/i.test(rawSym) || (/盈透|IBKR/i.test(broker) && tp === "us_etf"));
+    let market = "US";
+    if (tp === "tw_stock") market = "TW";
+    else if (tp === "tw_futures") market = "FUTURES";
+    else if (tp === "bond") market = "BOND";
+    else if (isUkEtf) market = "UK_ETF";
+    const currency = (tx && tx.currency) || ((market === "TW" || market === "FUTURES") ? "TWD" : "USD");
+    let quote_symbol = ns;
+    if (market === "UK_ETF") quote_symbol = ns.includes(".") ? ns : `${ns}.L`;
+    else if (market === "TW") quote_symbol = ns.includes(".") ? ns : `${ns}.TW`;
+    const symbol = (market === "TW" || market === "UK_ETF") ? baseSym : ns;
+    const multiplier = market === "FUTURES" ? 50 : 1;
+    const is3p = isThirdPartyTx(tx);
+    return { market, currency, symbol, quote_symbol, broker, multiplier, is3p };
+  }
+
+  function findPositionForTx(tx) {
+    if (!tx) return null;
+    const tp = String(tx.tx_type || "");
+    const ns = normSym(tx.symbol);
+    const is3p = isThirdPartyTx(tx);
+    if (tp === "bond") {
+      const sh = Number(tx.shares || 0);
+      return W.positions.find(p => p.market === "BOND" && p.meta && p.meta.tx_id === tx.id)
+        || W.positions.find(p => p.market === "BOND" && p.name === tx.name && p.broker === tx.broker && Math.abs(Number(p.shares) - sh) < 1)
+        || (ns ? W.positions.find(p => p.market === "BOND" && normSym(p.symbol) === ns && p.name === tx.name) : null)
+        || null;
+    }
+    if (!ns) return null;
+    const wantFut = tp === "tw_futures";
+    const exact = W.positions.find(p =>
+      normSym(p.symbol) === ns &&
+      isThirdPartyPos(p) === is3p &&
+      (wantFut ? p.market === "FUTURES" : (p.market !== "FUTURES" && p.market !== "BOND"))
+    );
+    if (exact) return exact;
+    return W.positions.find(p =>
+      normSym(p.symbol) === ns &&
+      (wantFut ? p.market === "FUTURES" : (p.market !== "FUTURES" && p.market !== "BOND"))
+    ) || null;
+  }
+
+  async function fetchLiveQuotesForPositions(posList, opts = {}) {
+    const targets = (posList || []).filter(p => p && !p.manual_price && !isBrokerCashPos(p));
+    if (!targets.length) return 0;
+    const sb = CV.getSb();
+    if (!sb || !CV.isCloud()) return 0;
+    const syms = [...new Set(targets.filter(p => p.market !== "BOND" && (p.quote_symbol || p.symbol)).map(p => p.quote_symbol || p.symbol))];
+    const bondReqs = targets
+      .filter(p => p.market === "BOND" && p.meta && p.meta.maturity_date)
+      .map(p => ({ id: p.id, coupon: Number(p.meta.coupon) || 0, maturity_date: p.meta.maturity_date }));
+    if (!syms.length && !bondReqs.length) return 0;
+    try {
+      const { data, error } = await sb.functions.invoke("market-quotes", {
+        body: { symbols: syms, options: [], bonds: bondReqs, fx: false }
+      });
+      if (error || !data || !data.ok) return 0;
+      const quotes = data.quotes || {};
+      const bondQuotes = data.bonds || {};
+      const updatedPos = [];
+      const cacheRows = [];
+      targets.forEach(t => {
+        const p = W.positions.find(x => x.id === t.id) || t;
+        if (p.manual_price) return;
+        if (p.market === "BOND") {
+          const bq = bondQuotes[p.id];
+          if (bq && Number(bq.clean_decimal) > 0) {
+            p.last_price = Number(bq.clean_decimal);
+            p.meta = Object.assign({}, p.meta || {}, {
+              curve_price: bq.clean_decimal,
+              curve_quote: bq.clean_quote,
+              curve_ytm: bq.ytm,
+              curve_date: bq.curve_date,
+              curve_source: bq.source,
+              quote_source: bq.source,
+              quote_updated_at: data.updated_at || new Date().toISOString()
+            });
+            updatedPos.push(p);
+          }
+          return;
+        }
+        const key = p.quote_symbol || p.symbol;
+        const q = quotes[key] || quotes[p.symbol] || quotes[normSym(key)] || quotes[normSym(p.symbol)];
+        if (q && Number(q.price) > 0) {
+          p.last_price = Number(q.price);
+          p.meta = Object.assign({}, p.meta || {}, {
+            change_pct: q.change_pct,
+            prev_close: q.prev_close,
+            quote_source: q.source || "yahoo",
+            quote_updated_at: data.updated_at || new Date().toISOString()
+          });
+          updatedPos.push(p);
+        }
+      });
+      Object.values(quotes).forEach(q => {
+        if (q && q.symbol && Number(q.price) > 0) {
+          cacheRows.push({
+            symbol: q.symbol, price: q.price, prev_close: q.prev_close || q.price,
+            change_pct: q.change_pct || 0, currency: q.currency || "USD", source: q.source || "yahoo",
+            meta: q.meta || {}, updated_at: new Date().toISOString()
+          });
+        }
+      });
+      if (updatedPos.length) {
+        saveW();
+        await batchUpsert("fin_positions", updatedPos);
+        if (cacheRows.length) await batchUpsert("fin_quotes_cache", cacheRows, "symbol");
+        CV.renderAll();
+        if (!opts.silent) {
+          const labels = updatedPos.map(p => `${p.symbol} ${p.currency} ${p.market === "BOND" ? bondDisplayQuote(p.last_price) : p.last_price}`).join("、");
+          CV.toast(`📈 已同步即時市價：${labels} ✓`);
+        }
+      }
+      return updatedPos.length;
+    } catch (e) {
+      console.warn("fetchLiveQuotesForPositions:", e);
+      return 0;
+    }
+  }
+
+  function calcTxUnitCost(tx) {
+    if (!tx) return 0;
+    const sh = Number(tx.shares || 0);
+    if (tx.tx_type === "bond") return bondQuoteFactor(tx.price);
+    const amt = Number(tx.amount || 0);
+    if (sh > 0 && amt > 0) return Number((amt / sh).toFixed(4));
+    return Number(tx.price || 0);
+  }
+
+  async function syncPositionFromTxChange(prevTx, nextTx) {
+    const prevSync = !!(prevTx && POS_SYNC_TX_TYPES.has(prevTx.tx_type));
+    const nextSync = !!(nextTx && POS_SYNC_TX_TYPES.has(nextTx.tx_type));
+    if (!prevSync && !nextSync) return { action: "none", pos: null, needQuote: false };
+
+    const prevOpenSh = (prevSync && isTxOpen(prevTx)) ? Math.max(0, Number(prevTx.shares || 0)) : 0;
+    const nextOpenSh = (nextSync && isTxOpen(nextTx)) ? Math.max(0, Number(nextTx.shares || 0)) : 0;
+    const prevPos = prevSync ? findPositionForTx(prevTx) : null;
+    const nextPos = nextSync ? findPositionForTx(nextTx) : null;
+
+    // If user renamed symbol or switched market/account on an open lot, deduct from old position first
+    if (prevPos && prevOpenSh > 0 && (!nextPos || prevPos.id !== nextPos.id)) {
+      const reducedSh = Math.max(0, Number((Number(prevPos.shares || 0) - prevOpenSh).toFixed(6)));
+      await upsertRow("fin_positions", "positions", Object.assign({}, prevPos, { shares: reducedSh }));
+    }
+
+    if (!nextSync) {
+      return { action: prevPos && prevOpenSh > 0 ? "updated" : "none", pos: prevPos, needQuote: false };
+    }
+
+    // Bond metadata sync when bond is open & matches an existing position
+    if (nextTx.tx_type === "bond") {
+      const m = nextTx.meta || {};
+      if (nextPos) {
+        const deltaSh = (prevPos && prevPos.id === nextPos.id) ? (nextOpenSh - prevOpenSh) : nextOpenSh;
+        const nextSh = Math.max(0, Number((Number(nextPos.shares || 0) + deltaSh).toFixed(6)));
+        const pm = Object.assign({}, nextPos.meta || {}, { paid_interest: Number(nextTx.dividend || 0) });
+        if (m.maturity_date) pm.maturity_date = m.maturity_date;
+        if (Number(m.coupon) > 0) pm.coupon = Number(m.coupon);
+        const updated = Object.assign({}, nextPos, { shares: nextSh, meta: pm });
+        await upsertRow("fin_positions", "positions", updated);
+        return { action: "updated", pos: updated, needQuote: nextSh > 0 && !updated.manual_price && !(Number(updated.last_price) > 0) };
+      }
+      if (nextOpenSh > 0) {
+        const spec = inferPositionSpecFromTx(nextTx);
+        const cleanDec = bondQuoteFactor(nextTx.price);
+        const created = {
+          id: CV.uuid(),
+          market: "BOND",
+          broker: spec.broker,
+          symbol: spec.symbol,
+          quote_symbol: spec.quote_symbol,
+          name: nextTx.name || spec.symbol,
+          currency: spec.currency,
+          shares: nextOpenSh,
+          avg_cost: cleanDec,
+          last_price: cleanDec,
+          multiplier: 1,
+          manual_price: false,
+          meta: Object.assign({
+            auto_created_from_tx: true,
+            tx_id: nextTx.id,
+            buy_date: nextTx.tx_date || "",
+            paid_interest: Number(nextTx.dividend || 0)
+          }, m.maturity_date ? { maturity_date: m.maturity_date } : {}, Number(m.coupon) > 0 ? { coupon: Number(m.coupon) } : {}, spec.is3p ? { exclude_from_net_worth: true } : {}),
+          sort_order: W.positions.length + 1
+        };
+        await upsertRow("fin_positions", "positions", created);
+        return { action: "created", pos: created, needQuote: Boolean(m.maturity_date) };
+      }
+      return { action: "none", pos: null, needQuote: false };
+    }
+
+    // Equity / ETF / RSU / Futures sync
+    if (nextPos) {
+      const samePos = prevPos && prevPos.id === nextPos.id;
+      const deltaSh = samePos ? (nextOpenSh - prevOpenSh) : nextOpenSh;
+      if (Math.abs(deltaSh) < 1e-8) {
+        return { action: "none", pos: nextPos, needQuote: false };
+      }
+      const curSh = Number(nextPos.shares || 0);
+      const nextSh = Math.max(0, Number((curSh + deltaSh).toFixed(6)));
+      let nextAvg = Number(nextPos.avg_cost || 0);
+      const { openLots } = getPositionLots(nextPos);
+      const matchingOpenLots = openLots.filter(l => isThirdPartyTx(l) === isThirdPartyPos(nextPos));
+      const lotsSh = matchingOpenLots.reduce((s, l) => s + (Number(l.shares) || 0), 0);
+      if (nextSh > 0 && Math.abs(lotsSh - nextSh) < 0.001) {
+        const lotsCost = matchingOpenLots.reduce((s, l) => s + (Number(l.amount) || (Number(l.shares || 0) * Number(l.price || 0))), 0);
+        if (lotsCost > 0) nextAvg = Number((lotsCost / nextSh).toFixed(4));
+      } else if (deltaSh > 0 && nextSh > 0) {
+        const unitCost = calcTxUnitCost(nextTx);
+        if (unitCost > 0) {
+          nextAvg = Number((((Math.max(0, curSh) * nextAvg) + (deltaSh * unitCost)) / nextSh).toFixed(4));
+        }
+      }
+      const updated = Object.assign({}, nextPos, {
+        shares: nextSh,
+        avg_cost: nextAvg,
+        last_price: Number(nextPos.last_price) > 0 ? Number(nextPos.last_price) : (Number(nextTx.price) || nextAvg || 0)
+      });
+      await upsertRow("fin_positions", "positions", updated);
+      const needQuote = nextSh > 0 && !updated.manual_price && (curSh <= 0 || !(Number(nextPos.last_price) > 0) || !(nextPos.meta && nextPos.meta.quote_source));
+      return { action: "updated", pos: updated, needQuote };
+    }
+
+    // No matching position exists yet -> auto-create when transaction is open!
+    if (nextOpenSh > 0) {
+      const spec = inferPositionSpecFromTx(nextTx);
+      const unitCost = calcTxUnitCost(nextTx);
+      const initPx = Number(nextTx.price) > 0 ? Number(nextTx.price) : unitCost;
+      const created = {
+        id: CV.uuid(),
+        market: spec.market,
+        broker: spec.broker,
+        symbol: spec.symbol,
+        quote_symbol: spec.quote_symbol,
+        name: nextTx.name || spec.symbol,
+        currency: spec.currency,
+        shares: nextOpenSh,
+        avg_cost: unitCost || initPx,
+        last_price: initPx,
+        multiplier: spec.multiplier,
+        manual_price: false,
+        meta: Object.assign({ auto_created_from_tx: true }, spec.is3p ? { exclude_from_net_worth: true } : {}),
+        sort_order: W.positions.length + 1
+      };
+      await upsertRow("fin_positions", "positions", created);
+      return { action: "created", pos: created, needQuote: true };
+    }
+
+    return { action: "none", pos: null, needQuote: false };
+  }
+
+  let reconcilingMissingPos = false;
+  async function reconcileMissingPositionsFromOpenTxs(autoFetchQuotes = true) {
+    if (reconcilingMissingPos) return [];
+    reconcilingMissingPos = true;
+    try {
+      const openEquityTxs = (W.transactions || []).filter(tx =>
+        isTxOpen(tx) &&
+        AUTO_RECONCILE_TX_TYPES.has(tx.tx_type) &&
+        Number(tx.shares || 0) > 0 &&
+        normSym(tx.symbol)
+      );
+      if (!openEquityTxs.length) return [];
+
+      const missingGroups = new Map();
+      openEquityTxs.forEach(tx => {
+        if (findPositionForTx(tx)) return;
+        const spec = inferPositionSpecFromTx(tx);
+        const gk = `${spec.is3p ? "3p" : "me"}|${spec.market === "FUTURES" ? "FUT" : "EQ"}|${spec.symbol}`;
+        if (!missingGroups.has(gk)) missingGroups.set(gk, { spec, lots: [] });
+        missingGroups.get(gk).lots.push(tx);
+      });
+      if (!missingGroups.size) return [];
+
+      const createdList = [];
+      let nextOrder = W.positions.length + 1;
+      for (const { spec, lots } of missingGroups.values()) {
+        lots.sort((a, b) => String(b.tx_date || "").localeCompare(String(a.tx_date || "")));
+        const totalSh = Number(lots.reduce((s, l) => s + (Number(l.shares) || 0), 0).toFixed(6));
+        if (totalSh <= 0) continue;
+        const totalCost = lots.reduce((s, l) => s + (Number(l.amount) || (Number(l.shares || 0) * Number(l.price || 0))), 0);
+        const latest = lots[0];
+        const avgCost = totalCost > 0 ? Number((totalCost / totalSh).toFixed(4)) : (Number(latest.price) || 0);
+        const initPx = Number(latest.price) > 0 ? Number(latest.price) : avgCost;
+        const bestName = (lots.find(l => l.name && normSym(l.name) !== spec.symbol) || latest).name || spec.symbol;
+        const bestBroker = (lots.find(l => l.broker) || latest).broker || "";
+        const pos = {
+          id: CV.uuid(),
+          market: spec.market,
+          broker: bestBroker,
+          symbol: spec.symbol,
+          quote_symbol: spec.quote_symbol,
+          name: bestName,
+          currency: spec.currency,
+          shares: totalSh,
+          avg_cost: avgCost,
+          last_price: initPx,
+          multiplier: spec.multiplier,
+          manual_price: false,
+          meta: Object.assign({ auto_created_from_tx: true }, spec.is3p ? { exclude_from_net_worth: true } : {}),
+          sort_order: nextOrder++
+        };
+        await upsertRow("fin_positions", "positions", pos);
+        createdList.push(pos);
+      }
+
+      if (createdList.length) {
+        CV.renderAll();
+        const names = createdList.map(p => p.symbol).join("、");
+        CV.toast(`🔄 已自動將交易明細中尚未入帳的持股同步至「持股期貨」：${names}`);
+        if (autoFetchQuotes) {
+          fetchLiveQuotesForPositions(createdList, { silent: false });
+        }
+      }
+      return createdList;
+    } catch (e) {
+      console.warn("reconcileMissingPositionsFromOpenTxs:", e);
+      return [];
+    } finally {
+      reconcilingMissingPos = false;
     }
   }
 
@@ -9470,6 +9808,11 @@
       <div style="margin-bottom:8px;">
         <label class="lbl">備註</label><input id="etxNote" class="inp" type="text" value="${CV.esc(o.note || "")}" />
       </div>
+      <div id="etxSyncPosWrap" style="display:${POS_SYNC_TX_TYPES.has(o.tx_type) ? "block" : "none"};margin-bottom:8px;">
+        <label style="font-size:12px;display:inline-flex;align-items:center;gap:6px;cursor:pointer;font-weight:700;color:var(--primary);">
+          <input type="checkbox" id="etxSyncPosChk" checked /> 同步建立／更新「持股期貨」股數與市價
+        </label>
+      </div>
       <div class="row-btns">
         <button id="etxSaveBtn" type="button" class="primary-btn" style="flex:1;">💾 儲存明細</button>
         ${!isNew && !o.sell_date && (o.tx_type === "twd_cd" || o.tx_type === "fx_cd") ? `<button id="etxCdRollBtn" type="button" class="mini-btn" style="color:var(--primary);">🔄 一鍵轉期</button>` : ""}
@@ -9493,6 +9836,8 @@
       if (bp) bp.style.display = isBond ? "block" : "none";
       const cp = document.getElementById("etxCdPanel");
       if (cp) cp.style.display = isCd ? "block" : "none";
+      const spw = document.getElementById("etxSyncPosWrap");
+      if (spw) spw.style.display = POS_SYNC_TX_TYPES.has(tp) ? "block" : "none";
       const cfx = document.getElementById("etxCdFxRow");
       if (cfx) cfx.style.display = tp === "fx_cd" ? "grid" : "none";
       const bsc = document.getElementById("etxBondSyncCpnBtn");
@@ -9720,10 +10065,11 @@
     }
 
     document.getElementById("etxSaveBtn").addEventListener("click", async () => {
-      const sym = document.getElementById("etxSym").value.trim();
+      const rawSym = document.getElementById("etxSym").value.trim();
       const dt = document.getElementById("etxDate").value || CV.localToday();
-      if (!sym) { CV.toast("請輸入代號"); return; }
+      if (!rawSym) { CV.toast("請輸入代號"); return; }
       const tp = document.getElementById("etxType").value;
+      const sym = AUTO_RECONCILE_TX_TYPES.has(tp) && /^[A-Za-z0-9.:&_ -]+$/.test(rawSym) ? rawSym.toUpperCase() : rawSym;
       const sh = parseFloat(document.getElementById("etxShares").value) || 0;
       const pr = parseFloat(document.getElementById("etxPrice").value) || 0;
       const amt = parseFloat(document.getElementById("etxAmt").value) || (sh * pr);
@@ -9760,6 +10106,7 @@
         newMeta.rate = rateVal;
       }
       const finalAmt = parseFloat(document.getElementById("etxAmt").value) || (tp === "bond" ? sh * bondQuoteFactor(pr) + (newMeta.buy_accrued || 0) + (newMeta.buy_fee || 0) : sh * pr);
+      const prevSnapshot = isNew ? null : Object.assign({}, o);
 
       const row = {
         id: isNew ? CV.uuid() : o.id,
@@ -9778,14 +10125,19 @@
       };
       await upsertRow("fin_transactions", "transactions", row);
 
-      // Sync open US Bond position's paid_interest / maturity_date / coupon when updated in bond editor
-      if (tp === "bond" && !sd) {
-        const matchPos = W.positions.find(p => p.market === "BOND" && p.name === row.name && p.broker === row.broker && Math.abs(Number(p.shares) - sh) < 1);
-        if (matchPos) {
-          const pm = Object.assign({}, matchPos.meta || {}, { paid_interest: row.dividend });
-          if (newMeta.maturity_date) pm.maturity_date = newMeta.maturity_date;
-          if (newMeta.coupon > 0) pm.coupon = newMeta.coupon;
-          await upsertRow("fin_positions", "positions", Object.assign({}, matchPos, { meta: pm }));
+      // Sync fin_positions (auto-create new stock/ETF/RSU/futures/bond holding or delta-update shares + avg_cost) & fetch live quote!
+      let posSyncMsg = "";
+      let quoteSyncPos = null;
+      const syncPosChk = document.getElementById("etxSyncPosChk");
+      const shouldSyncPos = POS_SYNC_TX_TYPES.has(tp) && (!syncPosChk || syncPosChk.checked);
+      if (shouldSyncPos || (prevSnapshot && POS_SYNC_TX_TYPES.has(prevSnapshot.tx_type) && (!syncPosChk || syncPosChk.checked))) {
+        const syncRes = await syncPositionFromTxChange(prevSnapshot, row);
+        if (syncRes.action === "created") {
+          posSyncMsg = "，並已自動建立「持股期貨」與抓取市價";
+          quoteSyncPos = syncRes.pos;
+        } else if (syncRes.action === "updated") {
+          posSyncMsg = "，並已同步更新「持股期貨」股數";
+          if (syncRes.needQuote) quoteSyncPos = syncRes.pos;
         }
       }
 
@@ -9821,7 +10173,10 @@
 
       wAddModal.classList.remove("open");
       CV.renderAll();
-      CV.toast((isNew ? "已新增明細" : "已更新明細與 IRR") + cdRemovedMsg + " ✓");
+      CV.toast((isNew ? "已新增明細" : "已更新明細與 IRR") + posSyncMsg + cdRemovedMsg + " ✓");
+      if (quoteSyncPos) {
+        fetchLiveQuotesForPositions([quoteSyncPos], { silent: false });
+      }
     });
 
     const cdRollBtn = document.getElementById("etxCdRollBtn");
@@ -9837,13 +10192,24 @@
 
     const delBtn = document.getElementById("etxDelBtn");
     if (delBtn) delBtn.addEventListener("click", async () => {
+      const canDeductPos = POS_SYNC_TX_TYPES.has(o.tx_type) && isTxOpen(o) && Number(o.shares || 0) > 0 && !!findPositionForTx(o);
+      const unitLbl = o.tx_type === "tw_futures" ? "口" : (o.tx_type === "bond" ? "面額" : "股");
       const msg = isStockDivScheduleRow(o)
         ? "確定僅刪除此筆配息排程紀錄？\n（提示：若要同步扣回各筆持股明細已分攤的配息，請改點「批次扣回刪除」）"
-        : "確定刪除此筆交易明細？";
+        : (canDeductPos
+          ? `確定刪除此筆交易明細？\n（將同步扣除「持股期貨」中 ${o.symbol} ${o.shares} ${unitLbl}）`
+          : "確定刪除此筆交易明細？");
       if (!confirm(msg)) return;
+      const syncPosChk = document.getElementById("etxSyncPosChk");
+      const prevSnapshot = Object.assign({}, o);
       await deleteRow("fin_transactions", "transactions", o.id);
+      let delPosMsg = "";
+      if (canDeductPos && (!syncPosChk || syncPosChk.checked)) {
+        const res = await syncPositionFromTxChange(prevSnapshot, null);
+        if (res.action === "updated") delPosMsg = "，並已同步扣除持股股數";
+      }
       wAddModal.classList.remove("open");
-      CV.renderAll(); CV.toast("已刪除明細");
+      CV.renderAll(); CV.toast("已刪除明細" + delPosMsg);
     });
     wAddModal.classList.add("open");
   }
@@ -11869,15 +12235,18 @@
       if (!sym) { CV.toast("請輸入代號"); return; }
       const ccy = (mkt === "TW" || mkt === "FUTURES") ? "TWD" : "USD";
       const qsym = mkt === "UK_ETF" ? `${sym}.L` : (mkt === "TW" && !sym.includes(".") ? `${sym}.TW` : sym);
-      await upsertRow("fin_positions", "positions", {
+      const newPos = {
+        id: CV.uuid(),
         market: mkt, broker: document.getElementById("npBroker").value.trim(),
         symbol: sym, quote_symbol: qsym, name: document.getElementById("npName").value.trim() || sym,
         currency: ccy, shares: parseFloat(document.getElementById("npSh").value) || 0,
         avg_cost: parseFloat(document.getElementById("npPr").value) || 0,
         last_price: parseFloat(document.getElementById("npPr").value) || 0,
         multiplier: mkt === "FUTURES" ? 50 : 1, manual_price: mkt === "BOND", meta: {}, sort_order: W.positions.length + 1
-      });
+      };
+      await upsertRow("fin_positions", "positions", newPos);
       wAddModal.classList.remove("open"); CV.renderAll(); CV.toast("已新增標的 ✓");
+      if (!newPos.manual_price) fetchLiveQuotesForPositions([newPos], { silent: false });
     });
     wAddModal.classList.add("open");
   }

@@ -1,5 +1,5 @@
 {
-  "version": "v62",
-  "releasedAt": "2026-12-27",
-  "notes": "徹底修復每次開啟被迫重新登入問題：改用獨立 IndexedDB＋localStorage 雙重持久憑證（避免 iOS 5MB 額度或跨 App 搶鎖）、修正啟動載入失敗誤踢登出、避開 WebKit navigator.locks 卡死並支援離線／弱網快取解鎖與自動記憶信箱"
+  "version": "v63",
+  "releasedAt": "2026-12-28",
+  "notes": "交易配息新增／編輯／平倉／刪除股票、ETF、RSU、期貨與美債明細時，自動同步建立或更新「持股期貨」股數與平均成本並即時抓取最新市價；啟動時也會自動補建已存在交易中尚未入帳的持股（如 AVGO）"
 }
