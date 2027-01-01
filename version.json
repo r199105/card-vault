@@ -1,5 +1,5 @@
 {
-  "version": "v67",
+  "version": "v68",
   "releasedAt": "2027-01-01",
-  "notes": "修正 RSU 自動歸屬寫入雲端時 sell_date 空字串導致 Postgres date 格式錯誤的問題，並於雲端儲存層統一將空白日期欄位正規化為 null"
+  "notes": "修正更新市價與 RSU 自動歸屬時未同步更新月快照 rsu_usd 導致「RSU 損益為負、美股損益虛增」的問題，開啟當月時亦會自動校正未鎖定月份的 RSU 市值與損益分項"
 }

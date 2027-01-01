@@ -673,14 +673,30 @@
     return dirty.length;
   }
 
+  function calcLiveRsuUsd() {
+    const rsuPos = W.transactions.filter(x => x.tx_type === "rsu" && isTxOpen(x));
+    const googPos = W.positions.find(p => normSym(p.symbol) === "GOOG" && !isThirdPartyPos(p));
+    const googPx = googPos && Number(googPos.last_price) > 0 ? Number(googPos.last_price) : 0;
+    return Number(rsuPos.reduce((sum, x) => sum + (Number(x.shares) || 0) * (googPx || Number(x.price) || 0), 0).toFixed(2));
+  }
+
   let ensuredCurMonthYm = "";
   let ensuringCurMonthPromise = null;
   // Auto-create current month's PnL snapshot whenever entering a new calendar month (e.g. 2027-01)
   async function ensureCurrentMonthSnapshot(syncCloud = true) {
     const curYm = CV.localYm();
     if (!curYm || !/^\d{4}-\d{2}$/.test(curYm)) return false;
-    if (W.snapshots.some(s => s.ym === curYm && !s.is_forecast)) {
+    const existReal = W.snapshots.find(s => s.ym === curYm && !s.is_forecast);
+    if (existReal) {
       ensuredCurMonthYm = curYm;
+      // Self-heal unlocked current month if rsu_usd is stale relative to live open RSU lots (e.g. after v66/v67 RSU vest or quote refresh)
+      const isLocked = Boolean(existReal.details && existReal.details.settled_locked);
+      const liveRsu = calcLiveRsuUsd();
+      if (!isLocked && liveRsu > 0 && Math.abs((Number(existReal.rsu_usd) || 0) - liveRsu) > 1) {
+        existReal.rsu_usd = liveRsu;
+        await recalcAllSnapshots(Boolean(syncCloud && CV.isCloud()), new Set([curYm]));
+        CV.renderAll();
+      }
       return false;
     }
     if (!W.snapshots.length && !W.positions.length && !W.accounts.length) return false;
@@ -699,10 +715,7 @@
         const hasLiveAssets = W.positions.length > 0 || W.accounts.length > 0;
         const t = computeTotals();
         const fx = fxRate("USD") || (prevSnap && Number(prevSnap.fx_usd)) || 31.5;
-        const rsuPos = W.transactions.filter(x => x.tx_type === "rsu" && isTxOpen(x));
-        const googPos = W.positions.find(p => normSym(p.symbol) === "GOOG");
-        const googPx = googPos && Number(googPos.last_price) > 0 ? Number(googPos.last_price) : 0;
-        const rsuLiveUsd = rsuPos.reduce((sum, x) => sum + (Number(x.shares) || 0) * (googPx || Number(x.price) || 0), 0);
+        const rsuLiveUsd = calcLiveRsuUsd();
 
         const row = {
           id: existForecast ? existForecast.id : CV.uuid(),
@@ -1400,11 +1413,24 @@
       }
     }
 
-    if ((postedTx > 0 || postedCf > 0) && !silent) {
+    if (postedTx > 0 || postedCf > 0) {
+      // Sync unlocked target month snapshot's us_stock_usd & rsu_usd immediately so RSU vs US Stock PnL splits accurately
+      const snap = W.snapshots.find(s => s.ym === ym && !s.is_forecast);
+      if (snap && !(snap.details && snap.details.settled_locked)) {
+        const tot = computeTotals();
+        const liveRsu = calcLiveRsuUsd();
+        snap.us_stock_usd = Number((tot.usStockUsd + tot.usBondUsd).toFixed(2));
+        snap.us_bond_usd = Number(tot.usBondUsd.toFixed(2));
+        if (liveRsu > 0) snap.rsu_usd = liveRsu;
+        snap.net_worth = Math.round(tot.netWorth);
+        snap.total_assets = Math.round(tot.totalAssets);
+        snap.total_debt = Math.round(tot.totalDebt);
+        await recalcAllSnapshots(true, new Set([ym, nextYmOf(ym)]));
+      }
       CV.renderAll();
-      CV.toast(`🎁 已自動歸屬 ${ym} RSU：交易明細 ${postedTx} 筆（GOOG +${postedShares} 股）、資金調度 ${postedCf} 筆 ✓`);
-    } else if (postedTx > 0 || postedCf > 0) {
-      CV.renderAll();
+      if (!silent) {
+        CV.toast(`🎁 已自動歸屬 ${ym} RSU：交易明細 ${postedTx} 筆（GOOG +${postedShares} 股）、資金調度 ${postedCf} 筆 ✓`);
+      }
     }
     return { postedTx, postedCf, postedShares };
   }
@@ -2887,9 +2913,11 @@
         }
         if (targetSnap) {
           const tot = computeTotals();
+          const liveRsu = calcLiveRsuUsd();
           targetSnap.fx_usd = fxRate("USD");
           targetSnap.us_stock_usd = Math.round((tot.usStockUsd + tot.usBondUsd) * 100) / 100;
           targetSnap.us_bond_usd = Math.round(tot.usBondUsd * 100) / 100;
+          if (liveRsu > 0) targetSnap.rsu_usd = liveRsu;
           targetSnap.tw_stock_twd = Math.round(tot.twStockTwd);
           targetSnap.tw_futures_twd = Math.round(tot.futuresMargin + tot.futFloatTwd);
           targetSnap.pension_twd = Math.round(tot.pensionTwd);
