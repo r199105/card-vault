@@ -1275,6 +1275,140 @@
     return res.upserted;
   }
 
+  // Auto-post due RSU vesting lots (ev.date <= today) to 交易明細 (tx_type:"rsu"), 投資部位 (GOOG shares), and 資金調度 (bucket:"rsu")
+  async function syncDueRsuVestsToAssets(ym, opts = {}) {
+    const { onlyDueUpToToday = true, silent = true, syncCashflow = true } = opts;
+    if (!ym || !/^\d{4}-\d{2}$/.test(ym)) return { postedTx: 0, postedCf: 0, postedShares: 0 };
+    const cfg = getPayrollConfig();
+    if (onlyDueUpToToday && !cfg.auto_rsu) return { postedTx: 0, postedCf: 0, postedShares: 0 };
+
+    const today = CV.localToday();
+    const grants = W.transactions.filter(tx => tx.tx_type === "rsu_grant");
+    if (!grants.length) return { postedTx: 0, postedCf: 0, postedShares: 0 };
+
+    const dueEvents = [];
+    grants.forEach(g => {
+      const m = g.meta || {};
+      const grantId = String(m.grant_id || g.symbol || g.name || "").trim() || "RSU";
+      const costUsd = Number(m.cost_usd || g.price) || 0;
+      const sched = Array.isArray(m.schedule) ? m.schedule : [];
+      sched.forEach(ev => {
+        const dt = String(ev.date || "").slice(0, 10);
+        const sh = Number(ev.shares) || 0;
+        if (!dt.startsWith(ym) || sh <= 0) return;
+        if (onlyDueUpToToday && dt > today) return;
+        dueEvents.push({ grantId, costUsd, date: dt, shares: sh });
+      });
+    });
+    if (!dueEvents.length) return { postedTx: 0, postedCf: 0, postedShares: 0 };
+
+    dueEvents.sort((a, b) => a.date.localeCompare(b.date) || a.grantId.localeCompare(b.grantId));
+    const sampleRsuTx = W.transactions.find(x => x.tx_type === "rsu" && x.broker);
+    const googPos = W.positions.find(p => normSym(p.symbol) === "GOOG" && !isThirdPartyPos(p));
+    const defaultBroker = (sampleRsuTx && sampleRsuTx.broker) || (googPos && googPos.broker) || "Google RSU";
+    const hasManualMonthCf = W.transactions.some(x =>
+      x.tx_type === "cashflow" &&
+      ((x.meta && x.meta.bucket === "rsu") || x.symbol === "rsu") &&
+      (x.tx_date || "").startsWith(ym) &&
+      !String(x.dedup_key || "").startsWith("rsu_cf|")
+    );
+
+    let postedTx = 0;
+    let postedCf = 0;
+    let postedShares = 0;
+    const fx = fxRate("USD");
+
+    for (const ev of dueEvents) {
+      const txDedupKey = `rsu_vest|${ev.grantId}|${ev.date}`;
+      const hasAutoTx = W.transactions.some(x => x.dedup_key === txDedupKey);
+      const hasManualTx = W.transactions.some(x => {
+        if (x.tx_type !== "rsu" || !(x.tx_date || "").startsWith(ym)) return false;
+        if (String(x.dedup_key || "").startsWith("rsu_vest|")) return false;
+        const sameGrant = ev.grantId && `${x.name || ""} ${x.note || ""}`.toLowerCase().includes(ev.grantId.toLowerCase());
+        const sameDateAndShares = String(x.tx_date || "").slice(0, 10) === ev.date && Math.abs((Number(x.shares) || 0) - ev.shares) < 0.001;
+        return sameGrant || sameDateAndShares;
+      });
+      const amtUsd = Number((ev.shares * ev.costUsd).toFixed(2));
+
+      if (!hasAutoTx && !hasManualTx) {
+        const rsuRow = {
+          id: CV.uuid(),
+          tx_type: "rsu",
+          tx_date: ev.date,
+          sell_date: "",
+          symbol: "GOOG",
+          name: `GOOG RSU (${ev.grantId})`,
+          broker: defaultBroker,
+          currency: "USD",
+          shares: ev.shares,
+          price: ev.costUsd,
+          sell_price: 0,
+          amount: amtUsd,
+          realized_pnl: 0,
+          dividend: 0,
+          dedup_key: txDedupKey,
+          note: `[RSU自動歸屬] ${ev.grantId}・${ev.shares} 股 × $${ev.costUsd}`,
+          meta: {
+            grant_id: ev.grantId,
+            vest_date: ev.date,
+            auto_vest: true,
+            cost_usd: ev.costUsd
+          }
+        };
+        await upsertRow("fin_transactions", "transactions", rsuRow);
+        await syncPositionFromTxChange(null, rsuRow);
+        postedTx += 1;
+        postedShares = Number((postedShares + ev.shares).toFixed(6));
+      }
+
+      if (syncCashflow && !hasManualMonthCf && amtUsd > 0) {
+        const cfDedupKey = `rsu_cf|${ev.grantId}|${ev.date}`;
+        const hasAutoCf = W.transactions.some(x => x.dedup_key === cfDedupKey);
+        if (!hasAutoCf) {
+          const twd = Math.round(amtUsd * fx);
+          const cfRow = {
+            id: CV.uuid(),
+            tx_type: "cashflow",
+            tx_date: ev.date,
+            sell_date: ev.date,
+            symbol: "rsu",
+            name: `🎁 美股 RSU 入金 (${ev.grantId})`,
+            broker: "RSU歸屬排程",
+            currency: "USD",
+            shares: 1,
+            price: amtUsd,
+            sell_price: 0,
+            amount: amtUsd,
+            realized_pnl: 0,
+            dividend: 0,
+            dedup_key: cfDedupKey,
+            note: `[RSU自動歸屬] ${ev.grantId} × ${ev.shares} 股（成本 $${amtUsd}）`,
+            meta: {
+              bucket: "rsu",
+              twd_amount: twd,
+              fx_rate: fx,
+              direction: "in",
+              sync_snap: true,
+              grant_id: ev.grantId,
+              auto_vest: true
+            }
+          };
+          await upsertRow("fin_transactions", "transactions", cfRow);
+          await applyCashflowToSnapshot(ym, "rsu", amtUsd, twd);
+          postedCf += 1;
+        }
+      }
+    }
+
+    if ((postedTx > 0 || postedCf > 0) && !silent) {
+      CV.renderAll();
+      CV.toast(`🎁 已自動歸屬 ${ym} RSU：交易明細 ${postedTx} 筆（GOOG +${postedShares} 股）、資金調度 ${postedCf} 筆 ✓`);
+    } else if (postedTx > 0 || postedCf > 0) {
+      CV.renderAll();
+    }
+    return { postedTx, postedCf, postedShares };
+  }
+
   async function backfillHistoryPayrollToBookkeeping() {
     const realSnaps = W.snapshots.filter(s => !s.is_forecast).sort((a, b) => a.ym.localeCompare(b.ym));
     const allRows = [];
@@ -1356,7 +1490,7 @@
           <input id="psAutoPay" type="checkbox" ${cfg.auto_payroll ? "checked" : ""} /> 發薪日自動同步（薪資／福儲／預扣）
         </label>
         <label style="display:flex;align-items:center;gap:6px;cursor:pointer;font-weight:700;">
-          <input id="psAutoRsu" type="checkbox" ${cfg.auto_rsu ? "checked" : ""} /> RSU 歸屬日自動同步收入
+          <input id="psAutoRsu" type="checkbox" ${cfg.auto_rsu ? "checked" : ""} /> RSU 歸屬日自動入帳（交易明細＋GOOG 持股＋資金調度＋記帳）
         </label>
         <div class="small-muted" style="font-size:11px;padding-top:4px;border-top:1px dashed var(--border);">
           🎁 ${CV.esc(ym)} RSU：${rsuCur ? `<b style="color:var(--emerald);">+NT$ ${CV.fmt(rsuCur.twd)}</b>（${CV.esc(rsuCur.label)}）` : "本月無歸屬"}
@@ -1388,12 +1522,16 @@
       const btn = document.getElementById("psRunCurBtn");
       btn.disabled = true; btn.textContent = "⏳ 同步中...";
       try {
-        await savePayrollConfig(readCfg());
+        const nextCfg = readCfg();
+        await savePayrollConfig(nextCfg);
+        if (nextCfg.auto_rsu) {
+          await syncDueRsuVestsToAssets(ym, { onlyDueUpToToday: false, silent: true, syncCashflow: true });
+        }
         await syncDuePayrollAndRsuToBookkeeping(ym, { onlyDueUpToToday: false, silent: false });
         wAddModal.classList.remove("open");
       } catch (err) {
         CV.toast(`⚠️ 同步失敗：${err && err.message ? err.message : err}`);
-        btn.disabled = false; btn.textContent = `⚡ 立即同步 ${ym} 至記帳簿`;
+        btn.disabled = false; btn.textContent = `⚡ 同步 ${ym}`;
       }
     });
 
@@ -1443,7 +1581,13 @@
       const led = sumMonthCashflows(ym);
       const rsuTwd = led.rsu_twd > 0 ? led.rsu_twd : Math.max(0, Math.round((Number(d.cf.rsu_usd) || 0) * fx));
       if (rsuTwd > 0) d.inc.rsu = rsuTwd;
+      const latestRsuDt = W.transactions
+        .filter(tx => tx.tx_type === "cashflow" && ((tx.meta && tx.meta.bucket === "rsu") || tx.symbol === "rsu") && (tx.tx_date || "").startsWith(ym) && Number(tx.amount) > 0)
+        .map(tx => String(tx.tx_date || "").slice(0, 10))
+        .sort()
+        .pop() || "";
       await syncPayrollItemsToBookkeeping(ym, { rsu: rsuTwd }, {
+        rsuDate: latestRsuDt,
         respectManual: true, deleteIfZero: true, syncPnl: false,
         notePrefix: "[資金調度同步]", fxUsd: fx, rsuUsd: Math.max(0, Number(d.cf.rsu_usd) || 0)
       }).catch(() => {});
@@ -1574,10 +1718,10 @@
         W.snapshots = snapshots;
         W.bills = bills;
         saveW();
-        // Auto-post any due recurring subscriptions / installments (idempotent via dedup_key)
-        runDueRecurringRules(true).catch(() => {});
-        // Auto-create current month's PnL row whenever entering a new calendar month (e.g. 2027-01)
-        ensureCurrentMonthSnapshot(true).catch(() => {});
+        // Ensure current calendar month snapshot exists BEFORE auto-posting due recurring/RSU cashflows!
+        ensureCurrentMonthSnapshot(true)
+          .catch(() => {})
+          .finally(() => { runDueRecurringRules(true).catch(() => {}); });
         // Auto-create any missing holdings in fin_positions for open stock/ETF/RSU/futures trades (e.g. newly bought AVGO) & fetch live quotes
         reconcileMissingPositionsFromOpenTxs(true).catch(() => {});
       }
@@ -12410,10 +12554,10 @@
       const syncBkRowHtml = curRsu
         ? `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;background:rgba(16,185,129,.1);border:1px solid rgba(16,185,129,.35);border-radius:10px;padding:8px 10px;margin-bottom:8px;">
             <div style="font-size:11.5px;min-width:0;">
-              <b style="color:var(--emerald);">🎁 ${CV.esc(curYm)} 偵測到 RSU 歸屬收入</b>
+              <b style="color:var(--emerald);">🎁 ${CV.esc(curYm)} RSU 歸屬（到期自動入帳）</b>
               <div class="small-muted">${CV.esc(curRsu.label)} ≈ <b>NT$ ${CV.fmt(curRsu.twd)}</b></div>
             </div>
-            <button type="button" id="wrSyncCurBkBtn" class="mini-btn" style="background:var(--emerald);color:#fff;border:none;padding:6px 10px;font-weight:700;flex-shrink:0;">📒 寫入記帳簿</button>
+            <button type="button" id="wrSyncCurBkBtn" class="mini-btn" style="background:var(--emerald);color:#fff;border:none;padding:6px 10px;font-weight:700;flex-shrink:0;white-space:nowrap;">⚡ 同步明細＆記帳</button>
           </div>`
         : "";
 
@@ -12499,6 +12643,7 @@
     if (syncCurRsuBtn && curRsu) syncCurRsuBtn.addEventListener("click", async () => {
       syncCurRsuBtn.disabled = true; syncCurRsuBtn.textContent = "同步中...";
       try {
+        const vestRes = await syncDueRsuVestsToAssets(curYm, { onlyDueUpToToday: false, silent: true, syncCashflow: true });
         await syncPayrollItemsToBookkeeping(curYm, { rsu: curRsu.twd }, {
           rsuDate: curRsu.vestDate,
           respectManual: false,
@@ -12509,11 +12654,12 @@
           rsuUsd: curRsu.costUsd
         });
         CV.renderAll();
-        CV.toast(`已將 ${curYm} RSU 歸屬收入（NT$${CV.fmt(curRsu.twd)}）同步至記帳簿與月損益 ✓`);
-        syncCurRsuBtn.textContent = "✓ 已寫入";
+        const extra = vestRes.postedTx > 0 ? `、交易明細 +${vestRes.postedTx} 筆（GOOG +${vestRes.postedShares} 股）` : "";
+        CV.toast(`已同步 ${curYm} RSU（記帳 NT$${CV.fmt(curRsu.twd)}${extra}）✓`);
+        syncCurRsuBtn.textContent = "✓ 已同步";
       } catch (err) {
         CV.toast(`⚠️ 同步失敗：${err && err.message ? err.message : err}`);
-        syncCurRsuBtn.disabled = false; syncCurRsuBtn.textContent = "📒 寫入記帳簿";
+        syncCurRsuBtn.disabled = false; syncCurRsuBtn.textContent = "⚡ 同步明細＆記帳";
       }
     });
     mount.querySelectorAll("[data-wr-delgrant]").forEach(b => b.addEventListener("click", async () => {
@@ -13956,13 +14102,15 @@
       const today = CV.localToday();
       const curYm = today.slice(0, 7);
       const loanPosted = await syncLoanScheduleToBookkeeping(curYm, { onlyDueUpToToday: true, silent: true }).catch(() => 0);
+      const rsuVestRes = await syncDueRsuVestsToAssets(curYm, { onlyDueUpToToday: true, silent: true, syncCashflow: true }).catch(() => ({ postedTx: 0, postedCf: 0, postedShares: 0 }));
       const payrollPosted = await syncDuePayrollAndRsuToBookkeeping(curYm, { onlyDueUpToToday: true, silent: true }).catch(() => 0);
-      const autoExtra = loanPosted + payrollPosted;
+      const autoExtra = loanPosted + payrollPosted + rsuVestRes.postedTx + rsuVestRes.postedCf;
       if (!rules.length) {
         if (!silent) {
           const parts = [];
           if (loanPosted > 0) parts.push(`房信貸 ${loanPosted} 筆`);
-          if (payrollPosted > 0) parts.push(`薪資／福儲／預扣／RSU ${payrollPosted} 筆`);
+          if (rsuVestRes.postedTx > 0) parts.push(`RSU 歸屬 ${rsuVestRes.postedTx} 筆（GOOG +${rsuVestRes.postedShares} 股）`);
+          if (payrollPosted > 0) parts.push(`薪資／福儲／預扣／RSU 記帳 ${payrollPosted} 筆`);
           CV.toast(parts.length ? `⚡ 已自動補入本月到期 ${parts.join("、")} ✓` : "目前沒有到期固定收支、薪資或房信貸需補入");
         }
         return autoExtra;
