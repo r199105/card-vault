@@ -2607,6 +2607,34 @@
       investTotalTwd += twd;
     });
 
+    // Include open personal US options mark-to-market value (openVal: negative liability for short, positive asset for long)
+    // Premium cash is already in broker USD cash; adding openVal yields true Schwab/broker Net Liquidating Value and tracks mark-to-market option PnL!
+    let usOpenOptUsd = 0, usOpenOptTwd = 0, usOpenOptCount = 0;
+    W.transactions.forEach(tx => {
+      if (tx.tx_type !== "option" || !isTxOpen(tx) || isThirdPartyTx(tx)) return;
+      const meta = tx.meta || {};
+      const side = meta.side || (/\bbuy\b/i.test(tx.name || "") ? "buy" : "sell");
+      const optType = meta.opt_type || (/\bput\b/i.test(tx.name || "") ? "put" : "call");
+      const buyPx = meta.buy_price !== undefined ? Number(meta.buy_price) : (Number(tx.price) || 0);
+      const sellPx = meta.sell_price !== undefined ? Number(meta.sell_price) : (Number(tx.sell_price) || 0);
+      const feeDisc = Number(meta.fee_discount) || 0;
+      const premOv = (meta.premium !== undefined && meta.premium !== null) ? Number(meta.premium) : (Number(tx.amount) || null);
+      const om = calcOptionMetrics({ side, optType, contracts: Number(tx.shares) || 0, buyPrice: buyPx, sellPrice: sellPx, isOpen: true, expired: false, feeDiscount: feeDisc, premiumOverride: premOv });
+      const ov = Number(om.openVal) || 0;
+      const ccy = tx.currency || "USD";
+      const twd = ov * fxRate(ccy);
+      usOpenOptCount += 1;
+      usOpenOptUsd += ov;
+      usOpenOptTwd += twd;
+      usStockUsd += ov;
+      const brk = String(tx.broker || "");
+      if (/盈透|IBKR|IB/i.test(brk)) ibkrEtfTwd += twd;
+      else if (/匯豐|滙豐|HSBC/i.test(brk)) hsbcEtfTwd += twd;
+      else usSchwabStockTwd += twd;
+      investTotalTwd += twd;
+    });
+    usOpenOptUsd = Number(usOpenOptUsd.toFixed(2));
+
     // If momCashUsd > 0 and no CS cash row exists yet, still deduct momCashUsd from US Schwab stock total
     if (!csCashDeducted && momCashUsd >= 0.01) {
       usStockUsd -= momCashUsd;
@@ -2663,6 +2691,7 @@
       cashTwd: safeCashTotal, cashOnlyTwd: cashTwd, twdCdTwd, fxCdTwd, insTwd,
       fixedAssets, pensionTwd, futuresMargin,
       usStockUsd, usBondUsd, usBondTwd, twStockTwd, futFloatTwd,
+      usOpenOptUsd, usOpenOptTwd, usOpenOptCount,
       usSchwabStockTwd, usSchwabEtfTwd, ibkrEtfTwd, hsbcEtfTwd,
       momSchwabUsd, momSchwabTwd, momSchwabHoldUsd: Number(momSchwabHoldUsd.toFixed(2)), momSchwabHoldTwd, momPosCount,
       momOwedUsd, momOwedTwd, momCashUsd, momCashTwd, momNetUsd, momNetTwd,
@@ -3895,7 +3924,10 @@
         { icon: "🏢", label: "Google福儲帳戶", twd: t.pensionTwd,                   sub: "公司福儲提撥帳戶", acctEditId: pensionAcct ? pensionAcct.id : "" },
         { icon: "🇹🇼", label: "股票(TPE)",      twd: t.twStockTwd,                   sub: "台股現股市值", filter: "TW" },
         { icon: "📉", label: "期貨(TPE)",      twd: t.futuresMargin + t.futFloatTwd, sub: `保證金 NT$${CV.fmt(t.futuresMargin)} ${t.futFloatTwd >= 0 ? "+" : "−"} 浮動 NT$${CV.fmt(Math.abs(t.futFloatTwd))}`, filter: "FUTURES" },
-        { icon: "🇺🇸", label: "股票(嘉信)",     twd: t.usSchwabStockTwd,             sub: t.momOwedUsd > 0 ? `美股個股（含現金與代墊 +USD ${CV.fmt(t.momOwedUsd)}）` : (t.momCashUsd > 0 ? `美股個股（已扣媽媽現金 USD ${CV.fmt(t.momCashUsd)}）` : "美股個股（嘉信）"), filter: "US" },
+        { icon: "🇺🇸", label: "股票(嘉信)",     twd: t.usSchwabStockTwd,             sub: [
+            t.momOwedUsd > 0 ? `含代墊 +USD ${CV.fmt(t.momOwedUsd)}` : (t.momCashUsd > 0 ? `已扣媽媽現金 USD ${CV.fmt(t.momCashUsd)}` : "美股個股（嘉信）"),
+            t.usOpenOptCount > 0 ? `含未平倉選擇權 ${t.usOpenOptUsd >= 0 ? "+" : ""}$${CV.fmt(t.usOpenOptUsd)}` : ""
+          ].filter(Boolean).join("・"), filter: "US" },
         { icon: "📈", label: "ETF(嘉信)",      twd: t.usSchwabEtfTwd,               sub: "美股 ETF（嘉信）", filter: "US" },
         { icon: "🌍", label: "ETF(盈透)",      twd: t.ibkrEtfTwd,                   sub: "愛爾蘭 ETF（IBKR）", filter: "UK_ETF" },
         { icon: "🏛️", label: "ETF(HSBC)",      twd: t.hsbcEtfTwd,                   sub: "美股 ETF（匯豐）", filter: "US" }
@@ -12186,6 +12218,7 @@
             <div>🎁 RSU 市值：<b>$${CV.fmt(rsuLiveUsd)}</b></div>
             <div>📉 期貨權益：<b>NT$${CV.fmt(t.futuresMargin + t.futFloatTwd)}</b></div>
           </div>
+          ${t.usOpenOptCount > 0 ? `<div class="small-muted" style="font-size:10.5px;margin-bottom:4px;">⚡ 含未平倉選擇權 (${t.usOpenOptCount} 筆)：<b style="color:${t.usOpenOptUsd >= 0 ? "var(--emerald)" : "var(--rose)"};">${t.usOpenOptUsd >= 0 ? "+" : ""}$${CV.fmt(t.usOpenOptUsd)}</b></div>` : ""}
           <label style="font-size:11.5px;display:inline-flex;align-items:center;gap:5px;cursor:pointer;font-weight:700;">
             <input type="checkbox" id="wizSyncValChk" checked /> 帶入以上資產頁市值、匯率與總淨資產（<span id="wizNwVal">NT$${CV.fmt(t.netWorth)}</span>）
           </label>
