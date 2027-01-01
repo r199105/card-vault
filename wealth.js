@@ -196,7 +196,7 @@
   let pnlYearFilter = "real"; // real | all | forecast | YYYY
   let annualViewYear = CV.localYm().slice(0, 4);
   let cfBucketFilter = "all";
-  let cfYearFilter = "all";
+  let cfYearFilter = "cur_ym"; // cur_ym | all | YYYY
   let cfMonthFilter = "all";
   let cfDirFilter = "all"; // all | in | out
   let cfSearchQ = "";
@@ -410,7 +410,8 @@
   }
   function calcBondAccrued(shares, couponRate, maturityDate, asOfDate) {
     const face = Number(shares) || 0;
-    const cpn = Number(couponRate) || 0;
+    const rawCpn = Number(couponRate) || 0;
+    const cpn = rawCpn > 1 ? rawCpn / 100 : rawCpn;
     if (face <= 0 || cpn <= 0 || !maturityDate) return null;
     const asOf = (asOfDate || CV.localToday()).slice(0, 10);
     const lastCpn = lastBondCouponDate(maturityDate, asOf);
@@ -422,7 +423,8 @@
 
   function generateBondCouponSchedule(face, couponRate, maturityDate, buyDate, endDate) {
     const f = Number(face) || 0;
-    const cpn = Number(couponRate) || 0;
+    const rawCpn = Number(couponRate) || 0;
+    const cpn = rawCpn > 1 ? rawCpn / 100 : rawCpn;
     if (f <= 0 || cpn <= 0 || !maturityDate || maturityDate.length < 10) return { logs: [], total: 0 };
     const [my, mm, md] = maturityDate.slice(0, 10).split("-").map(Number);
     if (!my || !mm || !md) return { logs: [], total: 0 };
@@ -542,6 +544,75 @@
       }
     }
     return null;
+  }
+
+  // Linearly interpolate savings insurance surrender value between bracketing schedule dates (e.g. 2026-12-30 -> 2027-12-30 as of today)
+  function calcInsuranceInterpolatedValue(acctOrMeta, asOfDate) {
+    const m = (acctOrMeta && acctOrMeta.meta) ? acctOrMeta.meta : (acctOrMeta || {});
+    const fallbackVal = (acctOrMeta && acctOrMeta.balance !== undefined) ? (Number(acctOrMeta.balance) || 0) : 0;
+    const rawSched = Array.isArray(m.schedule) ? m.schedule : [];
+    const sched = rawSched
+      .filter(r => r && r.date && String(r.date).length >= 10 && Number(r.value) > 0)
+      .map(r => Object.assign({}, r, { date: String(r.date).slice(0, 10), value: Number(r.value) }))
+      .sort((a, b) => a.date.localeCompare(b.date));
+    if (!sched.length) return { value: fallbackVal, interpolated: false, prevRow: null, nextRow: null, elapsedDays: 0, totalDays: 0 };
+    const asOf = String(asOfDate || CV.localToday()).slice(0, 10);
+    if (asOf <= sched[0].date) {
+      return { value: sched[0].value, interpolated: false, prevRow: sched[0], nextRow: sched[1] || null, elapsedDays: 0, totalDays: 0 };
+    }
+    const last = sched[sched.length - 1];
+    if (asOf >= last.date) {
+      return { value: last.value, interpolated: false, prevRow: last, nextRow: null, elapsedDays: 0, totalDays: 0 };
+    }
+    for (let i = 0; i < sched.length - 1; i++) {
+      const p = sched[i], n = sched[i + 1];
+      if (p.date <= asOf && asOf <= n.date) {
+        const totalDays = Math.max(1, daysBetween(p.date, n.date));
+        const elapsedDays = Math.max(0, Math.min(totalDays, daysBetween(p.date, asOf)));
+        const val = Number((p.value + (n.value - p.value) * (elapsedDays / totalDays)).toFixed(2));
+        return { value: val, interpolated: elapsedDays > 0 && elapsedDays < totalDays, prevRow: p, nextRow: n, elapsedDays, totalDays };
+      }
+    }
+    return { value: fallbackVal || last.value, interpolated: false, prevRow: last, nextRow: null, elapsedDays: 0, totalDays: 0 };
+  }
+
+  // Compute monthly savings-insurance surrender-value gain for month ym (end of ym minus end of prevYm, net of any premium paid in ym)
+  function calcInsuranceMonthlyGain(ym) {
+    const out = { twdInsTwd: 0, fxInsTwd: 0, totalTwd: 0, items: [] };
+    if (!ym || !/^\d{4}-\d{2}$/.test(ym)) return out;
+    const endDt = lastDayOfYm(ym);
+    const prevEndDt = lastDayOfYm(prevYmOf(ym));
+    W.accounts.forEach(a => {
+      if (a.acct_type !== "insurance") return;
+      const m = a.meta || {};
+      const sched = Array.isArray(m.schedule) ? m.schedule : [];
+      if (sched.length < 2) return;
+      const vEnd = calcInsuranceInterpolatedValue(a, endDt).value;
+      const vPrev = calcInsuranceInterpolatedValue(a, prevEndDt).value;
+      if (!(vEnd > 0 && vPrev > 0)) return;
+      // Subtract any scheduled annual premium falling inside ym so only real interest gain counts
+      let premInYm = 0;
+      const paidYears = Number(m.paid_years) || 1;
+      const annPrem = Number(m.annual_premium) || 0;
+      const rebate = Number(m.cc_rebate) || 0;
+      if (m.buy_date && paidYears > 1 && annPrem > 0) {
+        for (let y = 0; y < paidYears; y++) {
+          if (addYearsYmd(m.buy_date, y).slice(0, 7) === ym) {
+            premInYm += annPrem * (1 - rebate);
+          }
+        }
+      }
+      const deltaNat = Number((vEnd - vPrev - premInYm).toFixed(2));
+      if (deltaNat <= 0) return;
+      const fx = fxRate(a.currency);
+      const gainTwd = Math.round(deltaNat * fx);
+      if (gainTwd <= 0) return;
+      if (a.currency === "TWD") out.twdInsTwd += gainTwd;
+      else out.fxInsTwd += gainTwd;
+      out.totalTwd += gainTwd;
+      out.items.push({ id: a.id, name: a.name, ccy: a.currency, vPrev, vEnd, deltaNat, gainTwd });
+    });
+    return out;
   }
 
   function calcInsuranceCashflows(meta, ccy, targetDate, targetVal, inTwd) {
@@ -802,7 +873,12 @@
       const twd = Number((tx.meta && tx.meta.twd_amount) || 0);
       out.count++;
       if (b === "us_stock") { out.us_stock_usd += amt; out.us_stock_twd += twd || (amt * fxRate("USD")); }
-      else if (b === "us_bond") out.us_bond_usd += amt;
+      else if (b === "us_bond") {
+        const bTwd = twd || (amt * fxRate("USD"));
+        out.us_bond_usd += amt;
+        out.us_stock_usd += amt;
+        out.us_stock_twd += bTwd;
+      }
       else if (b === "rsu") {
         const rTwd = twd || (amt * fxRate("USD"));
         out.rsu_usd += amt;
@@ -1590,6 +1666,10 @@
       d.cf.us_stock_twd = Number(((Number(d.cf.us_stock_twd) || 0) + (deltaTwd || deltaAmt * fx)).toFixed(2));
     } else if (bucket === "us_bond") {
       d.cf.us_bond_usd = Number(((Number(d.cf.us_bond_usd) || 0) + deltaAmt).toFixed(2));
+      if (d.us_includes_bond_rsu !== false) {
+        d.cf.us_stock_usd = Number(((Number(d.cf.us_stock_usd) || 0) + deltaAmt).toFixed(2));
+        d.cf.us_stock_twd = Number(((Number(d.cf.us_stock_twd) || 0) + (deltaTwd || deltaAmt * fx)).toFixed(2));
+      }
     } else if (bucket === "rsu") {
       d.cf.rsu_usd = Number(((Number(d.cf.rsu_usd) || 0) + deltaAmt).toFixed(2));
       if (d.us_includes_bond_rsu !== false) {
@@ -1606,7 +1686,7 @@
     if (bucket === "rsu") {
       const led = sumMonthCashflows(ym);
       const rsuTwd = led.rsu_twd > 0 ? led.rsu_twd : Math.max(0, Math.round((Number(d.cf.rsu_usd) || 0) * fx));
-      if (rsuTwd > 0) d.inc.rsu = rsuTwd;
+      d.inc.rsu = rsuTwd;
       const latestRsuDt = W.transactions
         .filter(tx => tx.tx_type === "cashflow" && ((tx.meta && tx.meta.bucket === "rsu") || tx.symbol === "rsu") && (tx.tx_date || "").startsWith(ym) && Number(tx.amount) > 0)
         .map(tx => String(tx.tx_date || "").slice(0, 10))
@@ -2120,9 +2200,10 @@
       simpleRet = origTwd > 0 ? pnlTwd / origTwd : null;
     } else if (tx.tx_type === "insurance") {
       const acct = W.accounts.find(a => a.acct_type === "insurance" && a.name.startsWith(tx.name.slice(0, 8)));
-      const curVal = acct ? Number(acct.balance) : (Number(tx.sell_price) || costNative);
       const m = Object.assign({}, meta, acct ? acct.meta : {}, { buy_date: tx.tx_date });
-      valNative = open ? costNative : curVal;
+      const insInfo = calcInsuranceInterpolatedValue({ meta: m, balance: acct ? acct.balance : (Number(tx.sell_price) || costNative) }, endDate);
+      const curVal = insInfo && insInfo.value > 0 ? insInfo.value : (acct ? Number(acct.balance) : (Number(tx.sell_price) || costNative));
+      valNative = curVal;
       pnlNative = curVal - costNative;
       const cfsNat = calcInsuranceCashflows(m, ccy, endDate, curVal, false);
       const cfsT = calcInsuranceCashflows(m, ccy, endDate, curVal, true);
@@ -2520,8 +2601,10 @@
   function getAccountAssetBalance(a) {
     if (!a) return 0;
     const m = a.meta || {};
-    // Before maturity, TWD/FX CDs & Savings Insurance value at principal only (early surrender forfeits interest).
+    // Savings Insurance: interpolate live surrender value between bracketing schedule dates as of today!
     if (a.acct_type === "insurance") {
+      const insInfo = calcInsuranceInterpolatedValue(a, CV.localToday());
+      if (insInfo && insInfo.value > 0) return insInfo.value;
       const paid = Number(m.total_paid) || 0;
       if (paid > 0 && !m.matured) return paid;
     }
@@ -3818,7 +3901,7 @@
               </div>
               ${t.momCashUsd > 0 ? `
                 <div class="tl-row" style="padding:2px 0;font-size:11.5px;color:var(--muted);">
-                  <span>💵 嘉信媽媽帳戶（美元現金・已自 CS 現金扣除）</span>
+                  <span>💵 帳戶（嘉信媽媽）美元現金（已自嘉信現金扣除）</span>
                   <b class="w-amt" style="color:var(--gold);">USD ${fmtUsd2(t.momCashUsd)} <span style="font-weight:600;opacity:0.85;">(NT$${CV.fmt(t.momCashTwd)})</span></b>
                 </div>` : `
                 <div class="tl-row" style="padding:2px 0;font-size:11.5px;color:var(--muted);">
@@ -4511,18 +4594,24 @@
             extraHtml = `<div style="font-size:11px;margin-top:2px;color:${fxPnl >= 0 ? "var(--emerald)" : "var(--rose)"};font-weight:700;">${entryFxDisp ? `匯率 ${entryFxDisp}・` : ""}原台幣成本 NT$${CV.fmt(origTwd)}・到期預估含息匯損益 ${fxPnl >= 0 ? "+" : ""}NT$${CV.fmt(fxPnl)}${fxIrr !== null ? `・台幣XIRR ${fmtPct(fxIrr, 1)}` : ""}</div>`;
           }
         } else if (a.acct_type === "insurance") {
-          const cfsNat = calcInsuranceCashflows(m, a.currency, today, a.balance, false);
-          const cfsTwd = calcInsuranceCashflows(m, a.currency, today, a.balance, true);
+          const insInfo = calcInsuranceInterpolatedValue(a, today);
+          const liveInsVal = (insInfo && insInfo.value > 0) ? insInfo.value : (Number(a.balance) || 0);
+          const cfsNat = calcInsuranceCashflows(m, a.currency, today, liveInsVal, false);
+          const cfsTwd = calcInsuranceCashflows(m, a.currency, today, liveInsVal, true);
           const natIrr = computeXirr(cfsNat) ?? (Number(m.latest_irr) || null);
           const twdIrr = a.currency !== "TWD" ? computeXirr(cfsTwd) : natIrr;
           const totalPaid = Number(m.total_paid) || 0;
           const sched = Array.isArray(m.schedule) ? m.schedule : [];
-          subLine = `投保 ${m.buy_date || ""}・總繳本金 ${a.currency} ${CV.fmt(totalPaid || a.balance)}${m.paid_years > 1 ? ` (${m.paid_years}年期)` : ""}${totalPaid > 0 && Number(a.balance) > 0 ? `・解約金 ${a.currency} ${CV.fmt(a.balance)}` : ""}`;
+          subLine = `投保 ${m.buy_date || ""}・總繳本金 ${a.currency} ${CV.fmt(totalPaid || liveInsVal)}${m.paid_years > 1 ? ` (${m.paid_years}年期)` : ""}・今日解約金 ${a.currency} ${fmtUsd2(liveInsVal)}`;
+          const interpNote = (insInfo && insInfo.interpolated && insInfo.prevRow && insInfo.nextRow)
+            ? `<div class="small-muted" style="font-size:10.5px;margin-top:3px;">📈 依 ${insInfo.prevRow.date} (${CV.fmt(insInfo.prevRow.value)}) → ${insInfo.nextRow.date} (${CV.fmt(insInfo.nextRow.value)}) 內插今日（+${insInfo.elapsedDays}/${insInfo.totalDays}天）</div>`
+            : "";
           extraHtml = `
             <div style="display:flex;gap:5px;flex-wrap:wrap;margin-top:3px;">
               ${natIrr !== null ? `<span class="badge ${natIrr >= 0 ? "badge-emerald" : "badge-rose"}" style="font-size:10px;padding:1px 6px;">${a.currency} IRR ${fmtPct(natIrr, 2)}</span>` : ""}
               ${a.currency !== "TWD" && twdIrr !== null ? `<span class="badge ${twdIrr >= 0 ? "badge-primary" : "badge-rose"}" style="font-size:10px;padding:1px 6px;">台幣實質IRR ${fmtPct(twdIrr, 2)}</span>` : ""}
             </div>
+            ${interpNote}
             ${sched.length ? `
               <details style="margin-top:6px;background:var(--surface-soft);padding:6px 8px;border-radius:9px;">
                 <summary style="font-size:11.5px;color:var(--primary);">📊 逐年解約金＆IRR明細表（共 ${sched.length} 年）</summary>
@@ -4531,7 +4620,7 @@
                     <thead><tr><th>年度</th><th>解約金(${a.currency})</th><th>約合台幣</th><th>宣告利率</th><th>${a.currency === "TWD" ? "IRR" : "原幣/台幣IRR"}</th></tr></thead>
                     <tbody>
                       ${sched.map(row => {
-                        const isCur = row.date && row.date.slice(0, 4) === today.slice(0, 4);
+                        const isCur = (insInfo && insInfo.prevRow && row.date === insInfo.prevRow.date) || (row.date && row.date.slice(0, 4) === today.slice(0, 4));
                         const rNat = computeXirr(calcInsuranceCashflows(m, a.currency, row.date, row.value, false)) ?? (Number(row.irr) || null);
                         const rTwd = a.currency !== "TWD" ? computeXirr(calcInsuranceCashflows(m, a.currency, row.date, row.value, true)) : rNat;
                         return `
@@ -4610,8 +4699,10 @@
       };
 
       const firstCsCashId = (W.positions.find(p => isCsBrokerCashPos(p)) || {}).id || "";
+      const brokerCashDisplayName = p => (isCsBrokerCashPos(p) && p.id === firstCsCashId) ? "帳戶（嘉信）美元現金" : p.name;
       const renderBrokerCashRow = p => {
         const isJointCs = isCsBrokerCashPos(p) && p.id === firstCsCashId;
+        const dispName = brokerCashDisplayName(p);
         const rawUsd = Number(p.shares || 0);
         const momDeduct = isJointCs ? t.momCashUsd : 0;
         const netUsd = Number((rawUsd - momDeduct).toFixed(2));
@@ -4619,9 +4710,9 @@
         if (editingPosId === p.id) {
           return `
             <div class="inline-edit" style="margin:6px 0;">
-              <div style="font-weight:800;font-size:13px;margin-bottom:6px;">💵 編輯券商交割現金：${CV.esc(p.name)}</div>
+              <div style="font-weight:800;font-size:13px;margin-bottom:6px;">💵 編輯券商交割現金：${CV.esc(dispName)}</div>
               <div class="form-2">
-                <div><label class="lbl">${isJointCs ? `CS 聯名美元現金總額 (${CV.esc(p.currency)})` : `美元現金餘額 (${CV.esc(p.currency)})`}</label><input id="epShares" class="inp" type="number" step="0.01" value="${p.shares}" data-mom-cash-deduct="${momDeduct}" /></div>
+                <div><label class="lbl">${isJointCs ? `嘉信聯名美元現金總額 (${CV.esc(p.currency)})` : `美元現金餘額 (${CV.esc(p.currency)})`}</label><input id="epShares" class="inp" type="number" step="0.01" value="${p.shares}" data-mom-cash-deduct="${momDeduct}" /></div>
                 <div><label class="lbl">券商歸屬</label><input id="epQsym" class="inp" type="text" value="${CV.esc(p.broker || "嘉信(個股)")}" /></div>
               </div>
               <input id="epPrice" type="hidden" value="1" />
@@ -4629,9 +4720,9 @@
               <input id="epManual" type="checkbox" checked style="display:none;" />
               ${isJointCs ? `
                 <div id="epCsNetPreview" style="background:var(--primary-soft);border:1px solid color-mix(in srgb,var(--primary) 25%,transparent);border-radius:8px;padding:6px 9px;font-size:11.5px;margin-bottom:7px;">
-                  🧮 聯名總額 USD ${fmtUsd2(rawUsd)} − 嘉信媽媽現金 USD ${fmtUsd2(momDeduct)} ＝ <b style="color:${netUsd < 0 ? "var(--rose)" : "var(--emerald)"};">個人實質 CS 現金 USD ${fmtUsd2(netUsd)}</b>
+                  🧮 聯名總額 USD ${fmtUsd2(rawUsd)} − 帳戶（嘉信媽媽） USD ${fmtUsd2(momDeduct)} ＝ <b style="color:${netUsd < 0 ? "var(--rose)" : "var(--emerald)"};">個人實質嘉信現金 USD ${fmtUsd2(netUsd)}</b>
                 </div>` : ""}
-              <div class="small-muted" style="font-size:11px;margin-bottom:7px;">${isJointCs ? "直接輸入嘉信 App 顯示的聯名美元現金總額，系統會自動扣除「嘉信媽媽帳戶」的美元現金。" : "自動併入「美股總資產 (USD)」與總淨資產，賣股／領配息留在券商的現金直接更新此餘額即可。"}</div>
+              <div class="small-muted" style="font-size:11px;margin-bottom:7px;">${isJointCs ? "輸入嘉信聯名美元現金總額，系統會自動扣除「帳戶（嘉信媽媽）美元現金」。" : "自動併入「美股總資產 (USD)」與總淨資產，賣股／領配息留在券商的現金直接更新此餘額即可。"}</div>
               <div class="row-btns">
                 <button type="button" class="primary-btn" style="flex:1;" data-ep-save="${p.id}">💾 儲存餘額</button>
                 <button type="button" class="ghost-btn" data-ep-cancel>取消</button>
@@ -4643,11 +4734,11 @@
             <div class="pos-row" style="border-bottom:none;padding:0;">
               <div style="min-width:0;flex:1;">
                 <div style="font-weight:700;font-size:13.5px;display:flex;align-items:center;gap:5px;flex-wrap:wrap;">
-                  <span>💵 ${CV.esc(p.name)}</span>
+                  <span>💵 ${CV.esc(dispName)}</span>
                   <span class="badge badge-emerald" style="font-size:9.5px;padding:1px 5px;">${isJointCs ? "聯名・個人淨額" : "券商交割現金"}</span>
                 </div>
                 <div class="small-muted">${isJointCs && momDeduct > 0
-                  ? `${CV.esc(p.broker || "嘉信(個股)")}・聯名 USD ${fmtUsd2(rawUsd)} − 媽媽現金 USD ${fmtUsd2(momDeduct)}`
+                  ? `${CV.esc(p.broker || "嘉信(個股)")}・聯名 USD ${fmtUsd2(rawUsd)} − 帳戶（嘉信媽媽） USD ${fmtUsd2(momDeduct)}`
                   : `${CV.esc(p.broker || "嘉信(個股)")}・${p.currency} ${fmtUsd2(rawUsd)}（併入美股資產${isJointCs ? "・自動扣媽媽現金" : ""}）`}</div>
               </div>
               <div style="text-align:right;flex-shrink:0;">
@@ -4665,10 +4756,12 @@
         if (g.isBrokerGroup) {
           const allBrokerCash = W.positions.filter(p => isBrokerCashPos(p));
           const allMarginAccts = W.accounts.filter(a => isFuturesMarginAcct(a) && !staleCdIds.has(a.id));
-          const brokerCashItems = allBrokerCash.filter(p => !acctQ || `${p.name || ""} ${p.broker || ""} ${p.currency || ""} 券商帳戶 美股現金 美元現金`.toLowerCase().includes(acctQ));
+          const brokerCashItems = allBrokerCash.filter(p => !acctQ || `${brokerCashDisplayName(p)} ${p.name || ""} ${p.broker || ""} ${p.currency || ""} 券商帳戶 美股現金 美元現金`.toLowerCase().includes(acctQ));
+          const otherBrokerCashItems = brokerCashItems.filter(p => !isCsBrokerCashPos(p));
+          const csBrokerCashItems = brokerCashItems.filter(p => isCsBrokerCashPos(p));
           const marginItems = allMarginAccts.filter(a => !acctQ || `${a.name || ""} ${a.institution || ""} ${a.currency || ""} 券商帳戶 期貨保證金`.toLowerCase().includes(acctQ));
-          const showMomAdvance = !acctQ || `媽媽嘉信代墊款應收schwab 券商帳戶 usd`.includes(acctQ);
-          const showMomCash = !acctQ || `嘉信媽媽帳戶美元現金配息代管schwab 券商帳戶 usd`.includes(acctQ);
+          const showMomAdvance = !acctQ || `帳戶（嘉信）美元代墊 媽媽嘉信代墊款應收schwab cs 券商帳戶 usd`.includes(acctQ);
+          const showMomCash = !acctQ || `帳戶（嘉信媽媽）美元現金 嘉信媽媽帳戶美元現金配息代管schwab cs 券商帳戶 usd`.includes(acctQ);
           const totalCount = allBrokerCash.length + allMarginAccts.length + 2;
           const matchedCount = brokerCashItems.length + marginItems.length + (showMomAdvance ? 1 : 0) + (showMomCash ? 1 : 0);
           if (acctQ && !matchedCount) return "";
@@ -4684,7 +4777,7 @@
               <div class="pos-row" style="border-bottom:none;padding:0;">
                 <div style="min-width:0;flex:1;">
                   <div style="font-weight:700;font-size:13.5px;display:flex;align-items:center;gap:5px;flex-wrap:wrap;">
-                    <span>🤝 媽媽嘉信代墊款（應收）</span>
+                    <span>🤝 帳戶（嘉信）美元代墊</span>
                     <span class="badge badge-emerald" style="font-size:9.5px;padding:1px 5px;">併入美股資產</span>
                   </div>
                   <div class="small-muted">${t.momOwedUsd > 0 ? `媽媽嘉信對帳・${t.momCfCount} 筆現金流（尚欠我 USD ${fmtUsd2(t.momOwedUsd)}）` : `已全數抵扣結清（超額配息已歸入下方嘉信媽媽帳戶）`}</div>
@@ -4701,10 +4794,10 @@
               <div class="pos-row" style="border-bottom:none;padding:0;">
                 <div style="min-width:0;flex:1;">
                   <div style="font-weight:700;font-size:13.5px;display:flex;align-items:center;gap:5px;flex-wrap:wrap;">
-                    <span>👩 嘉信媽媽帳戶（美元現金）</span>
+                    <span>👩 帳戶（嘉信媽媽）美元現金</span>
                     <span class="badge badge-gold" style="font-size:9.5px;padding:1px 5px;">🏷️ 代管・不計入個人</span>
                   </div>
-                  <div class="small-muted">${t.momCashUsd > 0 ? `媽媽債息／入帳超額結餘（已自 CS 美元現金自動扣除）` : `代墊款尚待抵扣 USD ${fmtUsd2(t.momOwedUsd)}，超額配息將自動歸入此帳戶`}</div>
+                  <div class="small-muted">${t.momCashUsd > 0 ? `媽媽債息／入帳超額結餘（已自帳戶（嘉信）美元現金自動扣除）` : `代墊款尚待抵扣 USD ${fmtUsd2(t.momOwedUsd)}，超額配息將自動歸入此帳戶`}</div>
                 </div>
                 <div style="text-align:right;flex-shrink:0;">
                   <div style="font-weight:800;font-size:13.5px;color:var(--muted);">NT$ ${CV.fmt(t.momCashTwd)}</div>
@@ -4728,11 +4821,12 @@
               </button>
               ${isOpen ? `
                 <div class="acct-grp-bd">
-                  <div class="small-muted" style="font-size:11px;padding:4px 0 6px;">美股交割現金、媽媽代墊款與期貨保證金統一於此編輯；嘉信媽媽帳戶不計入個人總資產，並自動自 CS 聯名現金扣除。</div>
+                  <div class="small-muted" style="font-size:11px;padding:4px 0 6px;">美股交割現金、美元代墊與期貨保證金統一於此編輯；帳戶（嘉信媽媽）不計入個人總資產，並自動自嘉信聯名現金扣除。</div>
                   ${marginItems.map(renderAcctRow).join("")}
+                  ${otherBrokerCashItems.map(renderBrokerCashRow).join("")}
+                  ${csBrokerCashItems.map(renderBrokerCashRow).join("")}
                   ${momAdvHtml}
                   ${momCashHtml}
-                  ${brokerCashItems.map(renderBrokerCashRow).join("")}
                 </div>` : ""}
             </div>`;
         }
@@ -4954,10 +5048,10 @@
           } else {
             if (tx.tx_type !== "ipo") aggCostTwd += m.costTwd;
             const divNat = Number(m.effDiv ?? tx.dividend) || 0;
-            const isOpenPrincipalOnly = ["twd_cd", "fx_cd", "insurance"].includes(tx.tx_type) && m.open;
+            const isOpenPrincipalOnly = ["twd_cd", "fx_cd"].includes(tx.tx_type) && m.open;
             const isHoldingExDiv = ["us_stock", "us_etf", "rsu", "tw_stock", "bond"].includes(tx.tx_type) && m.open;
             if (isOpenPrincipalOnly) {
-              // Unmatured CDs & Savings Insurance value at principal only (early surrender loses interest); show received interest separately!
+              // Unmatured CDs value at principal only (early break loses interest); show received interest separately!
               ownedPrincipalOnlyCnt += 1;
               rowValNat = m.costNative;
               rowValTwd = m.costNative * m.fx;
@@ -5397,7 +5491,7 @@
         const rawV = parseFloat(epShInp.value) || 0;
         const momD = parseFloat(epShInp.dataset.momCashDeduct) || 0;
         const netV = Number((rawV - momD).toFixed(2));
-        epCsPrev.innerHTML = `🧮 聯名總額 USD ${fmtUsd2(rawV)} − 嘉信媽媽現金 USD ${fmtUsd2(momD)} ＝ <b style="color:${netV < 0 ? "var(--rose)" : "var(--emerald)"};">個人實質 CS 現金 USD ${fmtUsd2(netV)}</b>`;
+        epCsPrev.innerHTML = `🧮 聯名總額 USD ${fmtUsd2(rawV)} − 帳戶（嘉信媽媽） USD ${fmtUsd2(momD)} ＝ <b style="color:${netV < 0 ? "var(--rose)" : "var(--emerald)"};">個人實質嘉信現金 USD ${fmtUsd2(netV)}</b>`;
       });
     }
     const useCurveBtn = document.getElementById("epUseCurveBtn");
@@ -6309,7 +6403,7 @@
             </div>` : ""}
         </div>`;
     } else {
-      // Cashflow & Cross-Bucket Transfers (Point 6!)
+      // Cashflow & Cross-Bucket Transfers (Default: current month, pill-bar consistent with Monthly PnL!)
       const cfQ = cfSearchQ.trim().toLowerCase();
       const cfAll = W.transactions
         .filter(tx => tx.tx_type === "cashflow")
@@ -6320,22 +6414,31 @@
         if (/^\d{4}$/.test(yr)) cfYearMap.set(yr, (cfYearMap.get(yr) || 0) + 1);
       });
       const cfYears = Array.from(cfYearMap.entries()).sort((a, b) => b[0].localeCompare(a[0]));
-      if (cfYearFilter !== "all" && !cfYearMap.has(cfYearFilter)) cfYearFilter = "all";
+      if (cfYearFilter !== "cur_ym" && cfYearFilter !== "all" && !cfYearMap.has(cfYearFilter)) {
+        cfYearFilter = "cur_ym";
+        cfMonthFilter = "all";
+      }
 
       const cfMonthMap = new Map();
-      cfAll.forEach(tx => {
-        const dt = String(tx.tx_date || "");
-        if (cfYearFilter !== "all" && !dt.startsWith(cfYearFilter)) return;
-        const mm = dt.slice(5, 7);
-        if (/^\d{2}$/.test(mm)) cfMonthMap.set(mm, (cfMonthMap.get(mm) || 0) + 1);
-      });
-      const cfMonths = Array.from(cfMonthMap.entries()).sort((a, b) => a[0].localeCompare(b[0]));
+      if (/^\d{4}$/.test(cfYearFilter)) {
+        cfAll.forEach(tx => {
+          const dt = String(tx.tx_date || "");
+          if (!dt.startsWith(cfYearFilter)) return;
+          const mm = dt.slice(5, 7);
+          if (/^\d{2}$/.test(mm)) cfMonthMap.set(mm, (cfMonthMap.get(mm) || 0) + 1);
+        });
+      }
+      const cfMonths = Array.from(cfMonthMap.entries()).sort((a, b) => b[0].localeCompare(a[0]));
       if (cfMonthFilter !== "all" && !cfMonthMap.has(cfMonthFilter)) cfMonthFilter = "all";
 
       const cfList = cfAll.filter(tx => {
         const dt = String(tx.tx_date || "");
-        if (cfYearFilter !== "all" && dt.slice(0, 4) !== cfYearFilter) return false;
-        if (cfMonthFilter !== "all" && dt.slice(5, 7) !== cfMonthFilter) return false;
+        if (cfYearFilter === "cur_ym") {
+          if (!dt.startsWith(ym)) return false;
+        } else if (cfYearFilter !== "all") {
+          if (dt.slice(0, 4) !== cfYearFilter) return false;
+          if (cfMonthFilter !== "all" && dt.slice(5, 7) !== cfMonthFilter) return false;
+        }
         if (cfBucketFilter !== "all" && tx.symbol !== cfBucketFilter && !(tx.meta && tx.meta.bucket === cfBucketFilter)) return false;
         const amt = Number(tx.amount) || 0;
         if (cfDirFilter === "in" && amt < 0) return false;
@@ -6343,6 +6446,22 @@
         if (cfQ && !`${tx.name || ""} ${tx.tx_date || ""} ${tx.broker || ""} ${tx.note || ""} ${tx.currency || ""} ${tx.amount || ""}`.toLowerCase().includes(cfQ)) return false;
         return true;
       });
+
+      const cfHasAdvFilt = Boolean(cfSearchQ || cfBucketFilter !== "all" || cfDirFilter !== "all");
+      const cfAdvCnt = (cfSearchQ ? 1 : 0) + (cfBucketFilter !== "all" ? 1 : 0) + (cfDirFilter !== "all" ? 1 : 0);
+      let cfInTwd = 0, cfOutTwd = 0;
+      cfList.forEach(tx => {
+        const amt = Number(tx.amount) || 0;
+        const twd = (tx.meta && Number(tx.meta.twd_amount)) || (tx.currency === "USD" ? Math.round(amt * (Number(tx.meta && tx.meta.fx_rate) || fxRate("USD"))) : Math.round(amt));
+        if (twd >= 0) cfInTwd += twd;
+        else cfOutTwd += Math.abs(twd);
+      });
+      const cfNetTwd = cfInTwd - cfOutTwd;
+      const cfRangeLbl = cfYearFilter === "cur_ym"
+        ? `${ym} 當月合計`
+        : (cfYearFilter === "all"
+            ? "全部歷年合計"
+            : (cfMonthFilter !== "all" ? `${cfYearFilter}-${cfMonthFilter} 合計` : `${cfYearFilter} 年合計`));
 
       bodyHtml = `
         <div class="card" id="cfFormCard">
@@ -6370,16 +6489,16 @@
           </div>
           <div class="form-2">
             <div>
-              <label class="lbl">USD 匯率（預帶台銀即期買入・可改）</label>
+              <label class="lbl">USD 匯率（預帶即期買入・可改）</label>
               <input id="cfFxInp" class="inp" type="number" step="0.001" value="${fxRate("USD")}" />
             </div>
-            <div><label class="lbl">等值台幣（自動依匯率算・可手改）</label><input id="cfTwdInp" class="inp" type="number" step="any" placeholder="自動換算" /></div>
+            <div><label class="lbl">等值台幣（自動換算・可手改）</label><input id="cfTwdInp" class="inp" type="number" step="any" placeholder="自動換算" /></div>
           </div>
           <div style="margin-bottom:8px;">
-            <label class="lbl">備註</label><input id="cfNoteInp" class="inp" type="text" placeholder="例：銀行匯款買美股、美債配息轉買QQQ、期貨入金" />
+            <label class="lbl">備註</label><input id="cfNoteInp" class="inp" type="text" placeholder="例：匯款買美股、債息轉買 QQQ、期貨入金" />
           </div>
           <label style="font-size:12px;color:var(--muted);display:inline-flex;align-items:center;gap:5px;margin-bottom:7px;cursor:pointer;">
-            <input type="checkbox" id="cfSyncSnapChk" checked /> 同步累加至當月月損益快照（補登已算進月表的歷史紀錄請取消勾選）
+            <input type="checkbox" id="cfSyncSnapChk" checked /> 同步累加至當月損益快照
           </label>
           <div id="cfSnapWarnBox" style="display:none;background:var(--gold-soft);border:1px solid color-mix(in srgb,var(--gold) 35%,transparent);border-radius:9px;padding:7px 9px;margin-bottom:8px;font-size:11.5px;line-height:1.45;"></div>
           <button id="cfSaveBtn" type="button" class="primary-btn">✅ 記錄現金流並自動重算當月損益</button>
@@ -6387,35 +6506,62 @@
 
         <div class="card" style="padding:11px 13px;">
           <button type="button" class="fold-hdr-btn" data-pnl-fold="cfList">
-            <span style="font-size:13.5px;font-weight:800;">📜 歷史現金流紀錄（${cfList.length}${cfList.length !== cfAll.length ? ` / ${cfAll.length}` : ""} 筆）</span>
+            <span style="font-size:13.5px;font-weight:800;">📜 歷史現金流紀錄</span>
             <span style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
-              <span class="small-muted" style="font-size:11.5px;">${foldPref.cfList ? "收合" : "展開"}</span>
+              <span class="badge badge-primary">${cfList.length}${cfList.length !== cfAll.length ? ` / ${cfAll.length}` : ""} 筆</span>
               <span style="color:var(--muted);font-size:12px;">${foldPref.cfList ? "▴" : "▾"}</span>
             </span>
           </button>
           ${foldPref.cfList ? `
             <div style="margin-top:9px;padding-top:9px;border-top:1px solid var(--border);">
-              <div style="display:flex;gap:5px;margin-bottom:6px;align-items:center;flex-wrap:wrap;">
-                <select id="cfYearSel" class="sel" style="width:auto;min-width:104px;padding:6px 8px;font-size:12px;">
-                  <option value="all" ${cfYearFilter === "all" ? "selected" : ""}>📅 全部年份 (${cfAll.length})</option>
-                  ${cfYears.map(([yr, cnt]) => `<option value="${yr}" ${cfYearFilter === yr ? "selected" : ""}>${yr}年 (${cnt}筆)</option>`).join("")}
-                </select>
-                <select id="cfMonthSel" class="sel" style="width:auto;min-width:100px;padding:6px 8px;font-size:12px;">
-                  <option value="all" ${cfMonthFilter === "all" ? "selected" : ""}>🗓️ 全部月份</option>
-                  ${cfMonths.map(([mm, cnt]) => `<option value="${mm}" ${cfMonthFilter === mm ? "selected" : ""}>${Number(mm)}月 (${cnt}筆)</option>`).join("")}
-                </select>
-                <input id="cfSearchInp" class="inp" type="search" value="${CV.esc(cfSearchQ)}" placeholder="🔍 搜尋項目 / 備註 / 金額..." style="flex:1;min-width:130px;padding:6px 9px;font-size:12px;" />
-                ${(cfSearchQ || cfYearFilter !== "all" || cfMonthFilter !== "all" || cfBucketFilter !== "all" || cfDirFilter !== "all") ? `<button type="button" id="cfClearFiltBtn" class="mini-btn" style="color:var(--rose);">清除</button>` : ""}
+              <div class="pill-bar">
+                <button type="button" class="pill sub ${cfYearFilter === "cur_ym" ? "active" : ""}" data-cfyf="cur_ym">📅 當月 (${CV.esc(ym)})</button>
+                <button type="button" class="pill sub ${cfYearFilter === "all" ? "active" : ""}" data-cfyf="all">📋 全部</button>
+                ${cfYears.map(([yr]) => `<button type="button" class="pill sub ${cfYearFilter === yr ? "active" : ""}" data-cfyf="${yr}">${yr}</button>`).join("")}
               </div>
-              <div class="pill-bar" style="padding-bottom:5px;">
-                <button type="button" class="pill sub ${cfDirFilter === "all" ? "active" : ""}" data-cfdir="all">全部流向</button>
-                <button type="button" class="pill sub ${cfDirFilter === "in" ? "active" : ""}" data-cfdir="in">➕ 僅流入</button>
-                <button type="button" class="pill sub ${cfDirFilter === "out" ? "active" : ""}" data-cfdir="out">➖ 僅流出</button>
-              </div>
-              <div class="pill-bar" style="padding-bottom:6px;">
-                <button type="button" class="pill sub ${cfBucketFilter === "all" ? "active" : ""}" data-cfbf="all">全部資產桶</button>
-                ${Object.entries(CF_BUCKETS).map(([k, v]) => `<button type="button" class="pill sub ${cfBucketFilter === k ? "active" : ""}" data-cfbf="${k}">${v.label}</button>`).join("")}
-              </div>
+              ${/^\d{4}$/.test(cfYearFilter) && cfMonths.length > 1 ? `
+                <div class="pill-bar" style="padding-top:2px;padding-bottom:4px;">
+                  <button type="button" class="pill sub ${cfMonthFilter === "all" ? "active" : ""}" data-cfmf="all">全年</button>
+                  ${cfMonths.map(([mm, cnt]) => `<button type="button" class="pill sub ${cfMonthFilter === mm ? "active" : ""}" data-cfmf="${mm}">${Number(mm)}月 (${cnt})</button>`).join("")}
+                </div>` : ""}
+              <details ${cfHasAdvFilt ? "open" : ""} style="background:var(--surface-soft);border:1px solid var(--border);border-radius:10px;padding:6px 9px;margin:4px 0 8px;">
+                <summary style="font-size:12px;font-weight:700;cursor:pointer;display:flex;justify-content:space-between;align-items:center;">
+                  <span>🔍 搜尋與條件篩選${cfAdvCnt ? ` <span class="badge badge-primary" style="font-size:10px;padding:1px 6px;">${cfAdvCnt}</span>` : ""}</span>
+                  ${(cfHasAdvFilt || cfYearFilter !== "cur_ym") ? `<span class="small-muted" style="font-size:11px;">點此調整</span>` : ""}
+                </summary>
+                <div style="margin-top:7px;">
+                  <div style="display:flex;gap:5px;margin-bottom:6px;align-items:center;">
+                    <input id="cfSearchInp" class="inp" type="search" value="${CV.esc(cfSearchQ)}" placeholder="🔍 搜尋項目 / 備註 / 金額..." style="flex:1;padding:6px 9px;font-size:12px;" />
+                    ${(cfHasAdvFilt || cfYearFilter !== "cur_ym") ? `<button type="button" id="cfClearFiltBtn" class="mini-btn" style="color:var(--rose);white-space:nowrap;">重設</button>` : ""}
+                  </div>
+                  <div class="pill-bar" style="padding-bottom:4px;">
+                    <button type="button" class="pill sub ${cfDirFilter === "all" ? "active" : ""}" data-cfdir="all">全部流向</button>
+                    <button type="button" class="pill sub ${cfDirFilter === "in" ? "active" : ""}" data-cfdir="in">➕ 僅流入</button>
+                    <button type="button" class="pill sub ${cfDirFilter === "out" ? "active" : ""}" data-cfdir="out">➖ 僅流出</button>
+                  </div>
+                  <div class="pill-bar" style="padding-bottom:2px;">
+                    <button type="button" class="pill sub ${cfBucketFilter === "all" ? "active" : ""}" data-cfbf="all">全部資產桶</button>
+                    ${Object.entries(CF_BUCKETS).map(([k, v]) => `<button type="button" class="pill sub ${cfBucketFilter === k ? "active" : ""}" data-cfbf="${k}">${v.label}</button>`).join("")}
+                  </div>
+                </div>
+              </details>
+              ${cfList.length ? `
+                <div style="background:var(--surface-soft);border:1px solid var(--border);border-radius:11px;padding:8px 10px;margin:0 0 8px;">
+                  <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:5px;">
+                    <span style="font-size:12px;font-weight:800;">📊 ${CV.esc(cfRangeLbl)}（共 ${cfList.length} 筆）</span>
+                    <b class="w-amt" style="font-size:13px;color:${cfNetTwd >= 0 ? "var(--emerald)" : "var(--rose)"};">${cfNetTwd >= 0 ? "+" : ""}NT$ ${CV.fmt(cfNetTwd)}</b>
+                  </div>
+                  <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;font-size:11.5px;">
+                    <div style="background:var(--surface);border-radius:8px;padding:5px 8px;display:flex;justify-content:space-between;">
+                      <span class="small-muted">➕ 總流入</span>
+                      <b style="color:var(--emerald);">+NT$ ${CV.fmt(cfInTwd)}</b>
+                    </div>
+                    <div style="background:var(--surface);border-radius:8px;padding:5px 8px;display:flex;justify-content:space-between;">
+                      <span class="small-muted">➖ 總流出</span>
+                      <b style="color:var(--rose);">-NT$ ${CV.fmt(cfOutTwd)}</b>
+                    </div>
+                  </div>
+                </div>` : ""}
               ${cfList.slice(0, 80).map(tx => {
                 const amt = Number(tx.amount) || 0;
                 return `
@@ -6431,7 +6577,7 @@
                       <button type="button" class="del-btn" data-cf-del="${tx.id}" title="刪除">✕</button>
                     </div>
                   </div>`;
-              }).join("") || `<div class="small-muted" style="text-align:center;padding:12px;">尚無符合條件的現金流紀錄。</div>`}
+              }).join("") || `<div class="small-muted" style="text-align:center;padding:12px;">${cfYearFilter === "cur_ym" ? `${CV.esc(ym)} 尚無現金流紀錄（可點上方「📋 全部」或年份檢視歷史）。` : "尚無符合條件的現金流紀錄。"}</div>`}
             </div>` : ""}
         </div>`;
     }
@@ -6949,10 +7095,15 @@
     }));
 
     mount.querySelectorAll("[data-cfdir]").forEach(b => b.addEventListener("click", () => { cfDirFilter = b.dataset.cfdir; renderPnl(); }));
-    const cfYearSel = document.getElementById("cfYearSel");
-    if (cfYearSel) cfYearSel.addEventListener("change", e => { cfYearFilter = e.target.value; renderPnl(); });
-    const cfMonthSel = document.getElementById("cfMonthSel");
-    if (cfMonthSel) cfMonthSel.addEventListener("change", e => { cfMonthFilter = e.target.value; renderPnl(); });
+    mount.querySelectorAll("[data-cfyf]").forEach(b => b.addEventListener("click", () => {
+      cfYearFilter = b.dataset.cfyf;
+      cfMonthFilter = "all";
+      renderPnl();
+    }));
+    mount.querySelectorAll("[data-cfmf]").forEach(b => b.addEventListener("click", () => {
+      cfMonthFilter = b.dataset.cfmf;
+      renderPnl();
+    }));
     const cfS = document.getElementById("cfSearchInp");
     if (cfS) cfS.addEventListener("input", e => {
       cfSearchQ = e.target.value;
@@ -6962,7 +7113,7 @@
       if (el2) { el2.focus(); try { el2.setSelectionRange(pos, pos); } catch {} }
     });
     const cfClr = document.getElementById("cfClearFiltBtn");
-    if (cfClr) cfClr.addEventListener("click", () => { cfSearchQ = ""; cfYearFilter = "all"; cfMonthFilter = "all"; cfBucketFilter = "all"; cfDirFilter = "all"; renderPnl(); });
+    if (cfClr) cfClr.addEventListener("click", () => { cfSearchQ = ""; cfYearFilter = "cur_ym"; cfMonthFilter = "all"; cfBucketFilter = "all"; cfDirFilter = "all"; renderPnl(); });
 
     mount.querySelectorAll("[data-cf-clone]").forEach(b => b.addEventListener("click", () => {
       const tx = W.transactions.find(x => x.id === b.dataset.cfClone);
@@ -7002,13 +7153,16 @@
 
     mount.querySelectorAll("[data-cf-del]").forEach(b => b.addEventListener("click", async () => {
       const tx = W.transactions.find(x => x.id === b.dataset.cfDel);
-      if (!tx || !confirm("確定刪除此筆現金流並重算對應月份損益？")) return;
+      if (!tx) return;
+      const wasSynced = !(tx.meta && tx.meta.sync_snap === false);
+      if (!confirm(wasSynced ? "確定刪除此筆現金流並重算對應月份損益？" : "確定刪除此筆補登現金流（不動月損益快照）？")) return;
       const targetYm = (tx.tx_date || "").slice(0, 7);
       const bucket = (tx.meta && tx.meta.bucket) || tx.symbol;
-      const twd = (tx.meta && Number(tx.meta.twd_amount)) || 0;
+      const amt = Number(tx.amount) || 0;
+      const twd = (tx.meta && Number(tx.meta.twd_amount)) || (tx.currency === "USD" ? Math.round(amt * (Number(tx.meta && tx.meta.fx_rate) || fxRate("USD"))) : amt);
       await deleteRow("fin_transactions", "transactions", tx.id);
-      await applyCashflowToSnapshot(targetYm, bucket, -(Number(tx.amount) || 0), -twd);
-      CV.renderAll(); CV.toast("已刪除並重算損益 ✓");
+      if (wasSynced) await applyCashflowToSnapshot(targetYm, bucket, -amt, -twd);
+      CV.renderAll(); CV.toast(wasSynced ? "已刪除並重算損益 ✓" : "已刪除補登現金流 ✓");
     }));
   }
 
@@ -8835,13 +8989,14 @@
 
     const delBtn = document.getElementById("ecfDelBtn");
     if (delBtn && tx) delBtn.addEventListener("click", async () => {
-      if (!confirm(`確定刪除現金流「${tx.name}」並重算對應月份損益？`)) return;
+      const wasSynced = !(tx.meta && tx.meta.sync_snap === false);
+      if (!confirm(wasSynced ? `確定刪除現金流「${tx.name}」並重算對應月份損益？` : `確定刪除補登現金流「${tx.name}」（不動月損益快照）？`)) return;
       const oldYm = (tx.tx_date || "").slice(0, 7);
       const oldBucket = (tx.meta && tx.meta.bucket) || tx.symbol;
       const oldAmt = Number(tx.amount) || 0;
-      const oldTwd = (tx.meta && Number(tx.meta.twd_amount)) || 0;
+      const oldTwd = (tx.meta && Number(tx.meta.twd_amount)) || (tx.currency === "USD" ? Math.round(oldAmt * (Number(tx.meta && tx.meta.fx_rate) || fxRate("USD"))) : oldAmt);
       await deleteRow("fin_transactions", "transactions", tx.id);
-      await applyCashflowToSnapshot(oldYm, oldBucket, -oldAmt, -oldTwd);
+      if (wasSynced) await applyCashflowToSnapshot(oldYm, oldBucket, -oldAmt, -oldTwd);
       wAddModal.classList.remove("open");
       CV.renderAll();
       CV.toast("已刪除現金流並重算損益 ✓");
@@ -11852,9 +12007,8 @@
     const esPullLiveBtn = document.getElementById("esPullLiveBtn");
     if (esPullLiveBtn) esPullLiveBtn.addEventListener("click", () => {
       const t = computeTotals();
-      const googPos = W.positions.find(p => p.symbol === "GOOG");
-      const rsuSh = W.transactions.filter(x => x.tx_type === "rsu" && !x.sell_date).reduce((sum, x) => sum + (Number(x.shares) || 0), 0);
-      const rsuValUsd = googPos ? Math.round(rsuSh * Number(googPos.last_price) * 100) / 100 : (Number(s.rsu_usd) || 0);
+      const liveRsu = calcLiveRsuUsd();
+      const rsuValUsd = liveRsu > 0 ? liveRsu : (Number(s.rsu_usd) || 0);
       document.getElementById("esUs").value = Math.round((t.usStockUsd + t.usBondUsd) * 100) / 100;
       document.getElementById("esBond").value = Math.round(t.usBondUsd * 100) / 100;
       document.getElementById("esRsu").value = rsuValUsd;
@@ -12156,13 +12310,11 @@
     const renderWiz = () => {
       const t = computeTotals();
       const fx = fxRate("USD");
-      const rsuPos = W.transactions.filter(x => x.tx_type === "rsu" && isTxOpen(x));
-      const googPos = W.positions.find(p => normSym(p.symbol) === "GOOG");
-      const googPx = googPos && Number(googPos.last_price) > 0 ? Number(googPos.last_price) : 0;
-      const rsuLiveUsd = rsuPos.reduce((s, x) => s + (Number(x.shares) || 0) * (googPx || Number(x.price) || 0), 0);
+      const rsuLiveUsd = calcLiveRsuUsd();
       const led = sumMonthCashflows(ym);
       const bk = sumMonthBookkeeping(ym);
       const loan = getLoanScheduleForMonth(ym);
+      const insGain = calcInsuranceMonthlyGain(ym);
       const existSnap = W.snapshots.find(s => s.ym === ym && !s.is_forecast);
       const existLocked = Boolean(existSnap && existSnap.details && existSnap.details.settled_locked);
       const prevSnapNow = W.snapshots.find(s => s.ym === prevYm && !s.is_forecast);
@@ -12240,15 +12392,24 @@
 
         <div style="background:var(--surface-soft);border:1px solid var(--border);border-radius:11px;padding:9px 11px;margin-bottom:8px;">
           <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:5px;">
-            <b style="font-size:12.5px;">③ 記帳收支 ＆ 房信貸本息（${bk.count} 筆記帳）</b>
+            <b style="font-size:12.5px;">③ 記帳收支、儲蓄險息 ＆ 房信貸（${bk.count} 筆記帳）</b>
             <span class="badge badge-emerald">收 NT$${CV.fmt(bk.incTot)} / 支 NT$${CV.fmt(bk.expTot)}</span>
           </div>
           <div class="small-muted" style="font-size:11px;margin-bottom:5px;">
             ${loan.items.length ? `房信貸自動攤還：還本 NT$${CV.fmt(loan.mortgage_prin + loan.loan_prin)} ＋ 利息 NT$${CV.fmt(loan.mortgage_int + loan.loan_int)}` : "無待攤還貸款"}
           </div>
           <label style="font-size:11.5px;display:inline-flex;align-items:center;gap:5px;cursor:pointer;font-weight:700;">
-            <input type="checkbox" id="wizSyncBkChk" ${(bk.count > 0 || loan.items.length > 0) ? "checked" : ""} /> 同步記帳分類收支與房信貸攤還本息
+            <input type="checkbox" id="wizSyncBkChk" ${(bk.count > 0 || loan.items.length > 0 || insGain.totalTwd > 0) ? "checked" : ""} /> 同步記帳分類收支與房信貸攤還本息
           </label>
+          ${insGain.totalTwd > 0 ? `
+            <div style="margin-top:5px;padding-top:5px;border-top:1px dashed var(--border);">
+              <label style="font-size:11.5px;display:inline-flex;align-items:center;gap:5px;cursor:pointer;font-weight:700;color:var(--emerald);">
+                <input type="checkbox" id="wizSyncInsGainChk" checked /> 🛡️ 計入本月儲蓄險解約金增值 +NT$${CV.fmt(insGain.totalTwd)}（併入利息收入＆記帳簿）
+              </label>
+              <div class="small-muted" style="font-size:10.5px;margin-top:2px;">
+                ${insGain.items.map(it => `${CV.esc(it.name)}：+${it.ccy} ${fmtUsd2(it.deltaNat)} ≈ NT$${CV.fmt(it.gainTwd)}`).join("；")}
+              </div>
+            </div>` : ""}
         </div>
 
         <label style="display:flex;align-items:center;gap:6px;font-size:11.5px;font-weight:700;margin:0 0 8px;cursor:pointer;">
@@ -12348,7 +12509,62 @@
         const syncVal = document.getElementById("wizSyncValChk").checked;
         const syncCf = document.getElementById("wizSyncCfChk").checked;
         const syncBk = document.getElementById("wizSyncBkChk").checked;
+        const syncInsGain = Boolean(document.getElementById("wizSyncInsGainChk") && document.getElementById("wizSyncInsGainChk").checked);
         const lockFinal = Boolean(document.getElementById("wizLockFinalChk") && document.getElementById("wizLockFinalChk").checked);
+
+        // If user opted in, post monthly savings-insurance surrender-value gain into Bookkeeping (deduped) so Bookkeeping & Monthly PnL stay 100% in sync!
+        if (syncInsGain && insGain.totalTwd > 0) {
+          const endDt = lastDayOfYm(ym);
+          const uid = CV.getUser() ? CV.getUser().id : "local";
+          for (const [pnlKey, amtTwd] of [["int_twd_ins", insGain.twdInsTwd], ["int_fx_ins", insGain.fxInsTwd]]) {
+            if (!(amtTwd > 0)) continue;
+            const dkey = `ins_gain|${ym}|${pnlKey}`;
+            const hasManual = W.transactions.some(tx =>
+              tx.tx_type === "income" && tx.symbol === pnlKey && (tx.tx_date || "").startsWith(ym) && tx.dedup_key !== dkey
+            );
+            if (hasManual) continue;
+            const existAuto = W.transactions.find(tx => tx.dedup_key === dkey);
+            const relItems = insGain.items.filter(it => (pnlKey === "int_twd_ins" ? it.ccy === "TWD" : it.ccy !== "TWD"));
+            const noteStr = `[月結儲蓄險增值] ${relItems.map(it => `${it.name} +${it.ccy} ${fmtUsd2(it.deltaNat)}`).join("、")}`;
+            const row = Object.assign({}, existAuto || {
+              id: CV.uuid(),
+              owner_id: uid,
+              tx_type: "income",
+              symbol: pnlKey,
+              currency: "TWD",
+              shares: 1,
+              sell_price: 0,
+              realized_pnl: 0,
+              dividend: 0,
+              dedup_key: dkey
+            }, {
+              tx_date: endDt,
+              sell_date: endDt,
+              name: "🛡️ 儲蓄險息",
+              broker: ym,
+              price: amtTwd,
+              amount: amtTwd,
+              note: noteStr,
+              meta: Object.assign({}, (existAuto && existAuto.meta) || {}, {
+                sync_pnl: true,
+                auto_ins_gain: true,
+                cat_id: "int_ins",
+                cat_name: "儲蓄險息",
+                pnl_key: pnlKey,
+                member: "自己",
+                account_id: "acct_bank",
+                account_name: "儲蓄險",
+                tag: "儲蓄險增值",
+                orig_ccy: "TWD",
+                orig_amt: amtTwd,
+                fx_rate: 1
+              })
+            });
+            await upsertRow("fin_transactions", "transactions", row);
+          }
+        }
+
+        const bkLive = sumMonthBookkeeping(ym);
         let s = W.snapshots.find(x => x.ym === ym && !x.is_forecast);
         if (!s) {
           s = {
@@ -12386,21 +12602,27 @@
           if (led.rsu_usd > 0) d.inc.rsu = led.rsu_twd || Math.round(led.rsu_usd * s.fx_usd);
         }
         if (syncBk) {
-          if (bk.inc.salary > 0) d.inc.salary = bk.inc.salary;
-          if (bk.inc.rsu > 0) d.inc.rsu = bk.inc.rsu;
-          if (bk.inc.pension_match > 0) { d.inc.pension_match = bk.inc.pension_match; d.cf.pension_twd = bk.inc.pension_match; }
-          if (bk.intSum > 0) d.inc.int_cash = bk.intSum;
-          if (bk.inc.int_card > 0) d.inc.int_card = bk.inc.int_card;
-          if (bk.expCnt > 0) {
-            d.exp.living = bk.exp.living;
-            d.exp.travel = bk.exp.travel;
-            d.exp.tax = bk.exp.tax;
-            d.exp.insurance = bk.exp.insurance;
-            if (bk.exp.withholding > 0) d.exp.withholding = bk.exp.withholding;
-            if (bk.exp.mortgage_int > 0) d.exp.mortgage_int = bk.exp.mortgage_int;
-            if (bk.exp.mortgage_prin > 0) d.exp.mortgage_prin = bk.exp.mortgage_prin;
-            if (bk.exp.loan_int > 0) d.exp.loan_int = bk.exp.loan_int;
-            if (bk.exp.loan_prin > 0) d.exp.loan_prin = bk.exp.loan_prin;
+          if (bkLive.inc.salary > 0) d.inc.salary = bkLive.inc.salary;
+          if (bkLive.inc.rsu > 0) d.inc.rsu = bkLive.inc.rsu;
+          if (bkLive.inc.pension_match > 0) { d.inc.pension_match = bkLive.inc.pension_match; d.cf.pension_twd = bkLive.inc.pension_match; }
+          if (bkLive.intSum > 0) {
+            d.inc.int_cash = bkLive.inc.int_cash || 0;
+            d.inc.int_twd_cd = bkLive.inc.int_twd_cd || 0;
+            d.inc.int_fx_cd = bkLive.inc.int_fx_cd || 0;
+            d.inc.int_twd_ins = bkLive.inc.int_twd_ins || 0;
+            d.inc.int_fx_ins = bkLive.inc.int_fx_ins || 0;
+          }
+          if (bkLive.inc.int_card > 0) d.inc.int_card = bkLive.inc.int_card;
+          if (bkLive.expCnt > 0) {
+            d.exp.living = bkLive.exp.living;
+            d.exp.travel = bkLive.exp.travel;
+            d.exp.tax = bkLive.exp.tax;
+            d.exp.insurance = bkLive.exp.insurance;
+            if (bkLive.exp.withholding > 0) d.exp.withholding = bkLive.exp.withholding;
+            if (bkLive.exp.mortgage_int > 0) d.exp.mortgage_int = bkLive.exp.mortgage_int;
+            if (bkLive.exp.mortgage_prin > 0) d.exp.mortgage_prin = bkLive.exp.mortgage_prin;
+            if (bkLive.exp.loan_int > 0) d.exp.loan_int = bkLive.exp.loan_int;
+            if (bkLive.exp.loan_prin > 0) d.exp.loan_prin = bkLive.exp.loan_prin;
           }
           if (loan.items.length) {
             if (!Number(d.exp.mortgage_prin) && loan.mortgage_prin > 0) d.exp.mortgage_prin = loan.mortgage_prin;
@@ -12473,9 +12695,8 @@
       if (!Number(prevDet.exp.loan_int) && loanSched.loan_int > 0) prevDet.exp.loan_int = loanSched.loan_int;
     }
 
-    const googPos = W.positions.find(p => p.symbol === "GOOG");
-    const rsuSh = W.transactions.filter(x => x.tx_type === "rsu" && !x.sell_date).reduce((s, x) => s + (Number(x.shares) || 0), 0);
-    const rsuValUsd = googPos ? Math.round(rsuSh * Number(googPos.last_price) * 100) / 100 : (exist ? exist.rsu_usd : 0);
+    const liveRsu = calcLiveRsuUsd();
+    const rsuValUsd = liveRsu > 0 ? liveRsu : (exist ? exist.rsu_usd : 0);
 
     const row = {
       id: exist ? exist.id : CV.uuid(), ym, snap_date: ym < CV.localYm() ? lastDayOfYm(ym) : CV.localToday(), is_forecast: false, fx_usd: fx,
