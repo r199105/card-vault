@@ -1335,7 +1335,7 @@
           id: CV.uuid(),
           tx_type: "rsu",
           tx_date: ev.date,
-          sell_date: "",
+          sell_date: null,
           symbol: "GOOG",
           name: `GOOG RSU (${ev.grantId})`,
           broker: defaultBroker,
@@ -1626,12 +1626,14 @@
     return out;
   }
 
+  const DB_DATE_COLS = new Set(["tx_date", "sell_date", "snap_date", "due_date", "statement_date"]);
   function sanitizeDbRow(table, row) {
     const clean = Object.assign({}, row);
     delete clean.created_at;
     if (table !== "fin_quotes_cache") delete clean.updated_at;
     Object.keys(clean).forEach(k => {
       if (clean[k] === undefined) delete clean[k];
+      else if (DB_DATE_COLS.has(k) && typeof clean[k] === "string" && !clean[k].trim()) clean[k] = null;
     });
     return clean;
   }

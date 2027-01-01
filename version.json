@@ -1,5 +1,5 @@
 {
-  "version": "v66",
+  "version": "v67",
   "releasedAt": "2027-01-01",
-  "notes": "RSU 歸屬排程於歸屬日到期當天自動同步入帳至「交易明細（🎁 RSU）」、「投資部位（GOOG 股數）」、「資金調度（RSU 現金流）」與「記帳簿收入」（以 dedup_key 防重複且不覆蓋手動紀錄，未來日期不提前入帳）"
+  "notes": "修正 RSU 自動歸屬寫入雲端時 sell_date 空字串導致 Postgres date 格式錯誤的問題，並於雲端儲存層統一將空白日期欄位正規化為 null"
 }
